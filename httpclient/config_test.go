@@ -97,6 +97,19 @@ func TestConfig_Options(T *testing.T) {
 		test.False(t, ok)
 	})
 
+	T.Run("disabling redirects reaches the client", func(t *testing.T) {
+		t.Parallel()
+
+		refusedRedirect(t, newClient(t, (&Config{DisableRedirects: true}).Options()...))
+	})
+
+	// The field is negative so that this case is the old behavior.
+	T.Run("the zero config follows redirects", func(t *testing.T) {
+		t.Parallel()
+
+		followedRedirect(t, newClient(t, (&Config{}).Options()...))
+	})
+
 	T.Run("appended options override the config", func(t *testing.T) {
 		t.Parallel()
 

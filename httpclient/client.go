@@ -120,8 +120,25 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		transport = &observedTransport{base: transport, obs: obs}
 	}
 
-	return &http.Client{
+	client := &http.Client{
 		Transport: transport,
 		Timeout:   c.timeout,
-	}, nil
+	}
+
+	// http.Client follows a redirect above the transport, so no layer built
+	// here can stop one; each hop is a new request through all of them. Only
+	// CheckRedirect sits where the decision is made. A nil one keeps
+	// http.Client's own policy, which is the default this package promises.
+	if !c.followRedirects {
+		client.CheckRedirect = refuseRedirect
+	}
+
+	return client, nil
+}
+
+// refuseRedirect hands the redirect itself back to the caller as the response,
+// rather than an error: a 3xx is what the server said, and code reading the
+// status should not need a second way to find it.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
