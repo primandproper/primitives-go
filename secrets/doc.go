@@ -1,10 +1,21 @@
 /*
 Package secrets provides a secret retrieval interface with implementations for
-environment variables, GCP Secret Manager, AWS SSM Parameter Store, and
-Kubernetes secrets.
+environment variables, GCP Secret Manager, AWS SSM Parameter Store, Kubernetes
+secrets, and the operating system's credential store (secrets/keyring).
 
 SecretSource is deliberately narrow — read one secret by name, close what was
 opened — so a caller can be handed any provider and a test can be handed a map.
+secrets/mock holds the moq-generated doubles for it and for SecretWriter.
+
+# Writing secrets
+
+SecretWriter is the write end — store a secret by name, remove one — and it is
+separate and optional. The service providers do not implement it, because a
+service should rarely hold permission to write its own secrets. The provider
+that does is secrets/keyring, for a CLI or desktop app that keeps a user's token
+in the operating system's credential store and has to store it after a login and
+remove it on logout. There is no combined interface: a caller that needs both
+asks for both, and *keyring.SecretSource satisfies each.
 
 # Caching, refreshing, and rotation
 
