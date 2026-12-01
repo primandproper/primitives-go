@@ -1,10 +1,10 @@
 // Package slog implements logging.Logger over the standard library's log/slog,
-// emitting JSON to stdout.
+// emitting JSON to stdout, or to the writer WithWriter names.
 //
 // It is the backend with no third-party dependency behind it, which is most of
 // the reason to choose it: the handler is the standard library's, so its output
 // format and its performance are whatever the Go release provides. It is also
-// the one with nothing to shut down — records go to stdout as they are written,
+// the one with nothing to shut down — records go to the writer as they are written,
 // so there is no buffer to flush and nothing is lost when a process exits
 // abruptly. Collection is the deployment's problem rather than the process's.
 //
@@ -24,7 +24,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/primandproper/primitives-go/v2/observability/keys"
@@ -43,8 +42,17 @@ type Logger struct {
 	logger        *slog.Logger
 }
 
-// NewSlogLogger builds a log/slog-backed Logger.
-func NewSlogLogger(lvl logging.Level) *Logger {
+// NewSlogLogger builds a log/slog-backed Logger, writing to os.Stdout unless
+// WithWriter names somewhere else. Every logger derived from it writes to the
+// same place.
+//
+// slog's JSON handler serializes its writes, one lock shared by this logger and
+// everything derived from it, so the writer sees one complete line per Write and
+// need not be safe for concurrent use on this logger's account. Anything else
+// writing to it is the caller's to coordinate.
+func NewSlogLogger(lvl logging.Level, opts ...Option) *Logger {
+	o := newOptions(opts)
+
 	var level slog.Leveler
 	switch lvl {
 	case logging.DebugLevel:
@@ -63,7 +71,7 @@ func NewSlogLogger(lvl logging.Level) *Logger {
 	}
 
 	return &Logger{
-		logger: slog.New(slog.NewJSONHandler(os.Stdout, handlerOptions)),
+		logger: slog.New(slog.NewJSONHandler(o.writer, handlerOptions)),
 	}
 }
 

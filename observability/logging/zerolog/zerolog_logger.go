@@ -19,7 +19,6 @@ package zerolog
 
 import (
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -87,9 +86,9 @@ type Logger struct {
 // Caller() into the logger's context added it to every event and left Error's
 // own Caller() to add a second copy, so an error logged at the warn or error
 // threshold carried two of them.
-func buildZerologger(level logging.Level) zerolog.Logger {
+func buildZerologger(level logging.Level, opts ...Option) zerolog.Logger {
 	var lvl zerolog.Level
-	logger := zerolog.New(os.Stdout).Hook(utcTimestampHook{})
+	logger := zerolog.New(newOptions(opts).writer).Hook(utcTimestampHook{})
 
 	switch level {
 	case logging.DebugLevel:
@@ -105,9 +104,17 @@ func buildZerologger(level logging.Level) zerolog.Logger {
 	return logger.Level(lvl)
 }
 
-// NewZerologLogger builds a zerolog-backed Logger.
-func NewZerologLogger(lvl logging.Level) *Logger {
-	return &Logger{logger: buildZerologger(lvl)}
+// NewZerologLogger builds a zerolog-backed Logger, writing to os.Stdout unless
+// WithWriter names somewhere else. Every logger derived from it writes to the
+// same place.
+//
+// zerolog writes each event in a single Write but takes no lock around it, so
+// two goroutines logging at once — through this logger or any derived from it —
+// call Write concurrently. An *os.File tolerates that; a bytes.Buffer, or most
+// writers built in user space, do not, and must be made safe by the caller, for
+// instance with zerolog.SyncWriter.
+func NewZerologLogger(lvl logging.Level, opts ...Option) *Logger {
+	return &Logger{logger: buildZerologger(lvl, opts...)}
 }
 
 // WithName is our obligatory contract fulfillment function.
