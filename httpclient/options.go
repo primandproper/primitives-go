@@ -46,6 +46,7 @@ type clientConfig struct {
 	maxIdleConns        int
 	maxIdleConnsPerHost int
 	tracing             bool
+	followRedirects     bool
 }
 
 // newClientConfig builds the default client configuration.
@@ -54,6 +55,7 @@ func newClientConfig() *clientConfig {
 		timeout:             defaultTimeout,
 		maxIdleConns:        defaultMaxIdleConns,
 		maxIdleConnsPerHost: defaultMaxIdleConnsPerHost,
+		followRedirects:     true,
 	}
 }
 
@@ -99,6 +101,25 @@ func WithMaxIdleConnsPerHost(n int) Option {
 // has no reason to want the second one suppressed.
 func WithTracing(enabled bool) Option {
 	return func(c *clientConfig) { c.tracing = enabled }
+}
+
+// WithFollowRedirects says whether the client follows a redirect. It follows
+// by default, the way http.Client does, so a client that does not name this
+// behaves as it always has.
+//
+// Turned off, the 3xx comes back to the caller as the response and no second
+// request is made. That is the setting for a client that carries a credential
+// to a host someone configured: http.Client follows a redirect above every
+// layer this package installs, so each hop passes back through all of them,
+// and with WithRequestSigning installed the host the redirect names receives a
+// freshly and validly signed request. Through Exchange, an unfollowed 3xx is a
+// *StatusError whose Location says where the server pointed.
+//
+// It takes a bool rather than being a bare WithoutRedirects so that a later
+// option can turn following back on over an earlier one, Config.Options
+// included.
+func WithFollowRedirects(follow bool) Option {
+	return func(c *clientConfig) { c.followRedirects = follow }
 }
 
 // WithLogger sets the logger the resilience layers write to. Absent, they log

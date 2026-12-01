@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +236,52 @@ func newRequest(ctx context.Context, method, url string, body io.Reader) *http.R
 // transport does when the caller's context is done.
 func get(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
 	return client.Do(newRequest(ctx, http.MethodGet, url, nil))
+}
+
+// redirectPair is two real servers, the first answering every request with a
+// redirect to the second. Real ones rather than a stubbed transport, because
+// http.Client follows redirects above the transport: a stub would see the
+// second request too, and could not say which host it was bound for.
+type redirectPair struct {
+	// origin is the first server's URL, the one a test requests.
+	origin string
+
+	// location is the Location the origin answers with: the target, plus a
+	// query standing in for the token a real redirect carries.
+	location string
+
+	// originHits and targetHits count what each server actually received.
+	originHits atomic.Int32
+	targetHits atomic.Int32
+}
+
+// newRedirectPair starts the two servers and stops them when the test ends.
+func newRedirectPair(t *testing.T) *redirectPair {
+	t.Helper()
+
+	pair := &redirectPair{}
+
+	target := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, _ *http.Request) {
+		pair.targetHits.Add(1)
+		res.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+
+	pair.location = target.URL + "/landing?token=secret"
+
+	// Not http.Redirect, which writes an HTML body naming the target: these
+	// tests are about the Location header, and a body that repeated it would
+	// make "Error does not print Location" unassertable.
+	origin := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, _ *http.Request) {
+		pair.originHits.Add(1)
+		res.Header().Set("Location", pair.location)
+		res.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	pair.origin = origin.URL + "/start"
+
+	return pair
 }
 
 // post sends a POST bound to ctx.

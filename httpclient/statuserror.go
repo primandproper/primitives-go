@@ -47,6 +47,15 @@ type StatusError struct {
 	// answered a gzip stream.
 	ContentType string
 
+	// Location is the response's Location header as the server sent it, empty
+	// when there was none. It is what a caller needs from a 3xx the client was
+	// told not to follow, and it is kept for any status because the header means
+	// the same thing on a 201.
+	//
+	// Error does not print it, for the reason Path leaves out the query string:
+	// a redirect target's query is where a token ends up.
+	Location string
+
 	// StatusCode is the response status code.
 	StatusCode int
 
@@ -98,6 +107,7 @@ func newStatusError(req *http.Request, resp *http.Response, limit int) *StatusEr
 		Path:        req.URL.Path,
 		Status:      resp.Status,
 		ContentType: resp.Header.Get("Content-Type"),
+		Location:    resp.Header.Get("Location"),
 		StatusCode:  resp.StatusCode,
 		BodySize:    len(raw),
 		Truncated:   len(raw) > limit,

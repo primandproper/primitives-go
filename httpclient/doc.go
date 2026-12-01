@@ -189,6 +189,30 @@ middleware, over the same scheme — one configuration governs both directions.
 Every signed request's body is buffered whole, because a MAC over it cannot be
 computed any other way. A client that streams large uploads should not sign them.
 
+# Redirects
+
+A client follows redirects by default, as http.Client does. WithFollowRedirects
+turns that off, and Config.DisableRedirects is the same switch from the
+environment:
+
+	client, err := httpclient.NewHTTPClient(
+		httpclient.WithRequestSigning(signer),
+		httpclient.WithFollowRedirects(false),
+	)
+
+It matters for any client that carries a credential, because http.Client
+follows a redirect above every layer this package installs. Each hop is a new
+request through the whole stack — re-signed, rate limited, retried, and judged
+by the breaker on its own — so a signing client that follows a redirect sends
+a freshly, validly signed request to whatever host the redirect names. A
+leaked header would be the smaller problem.
+
+Not followed, the 3xx is the response the caller gets and no second request is
+made. Through Exchange it is a *StatusError whose StatusCode is the 3xx and
+whose Location is where the server pointed. Error does not print Location, for
+the reason it prints the path and not the query: a redirect target's query
+string is where a token ends up.
+
 # The nesting is fixed
 
 Outermost to innermost: observability, response cache, circuit breaker, retry,

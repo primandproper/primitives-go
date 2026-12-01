@@ -261,6 +261,41 @@ func TestExchangeStatusErrors(t *testing.T) {
 		})
 	}
 
+	// Over a real redirect rather than a stubbed 3xx, because what is asserted
+	// is the whole path: the client refuses to follow, the exchange refuses to
+	// decode, and the error says where the server pointed without saying it to
+	// a log.
+	t.Run("an unfollowed redirect carries its Location and does not print it", func(t *testing.T) {
+		t.Parallel()
+
+		pair := newRedirectPair(t)
+		client := newClient(t, WithFollowRedirects(false))
+
+		got, err := Exchange[claim](t.Context(), client, http.MethodGet, pair.origin, nil)
+		test.EqOp(t, claim{}, got)
+
+		statusErr, ok := errors.AsType[*StatusError](err)
+		must.True(t, ok)
+
+		test.EqOp(t, http.StatusFound, statusErr.StatusCode)
+		test.EqOp(t, pair.location, statusErr.Location)
+		test.StrNotContains(t, statusErr.Error(), pair.location)
+		test.StrNotContains(t, statusErr.Error(), "secret")
+		test.EqOp(t, int32(0), pair.targetHits.Load())
+	})
+
+	t.Run("a refusal without a Location leaves it empty", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &recordingTransport{resp: response(http.StatusNotFound, "")}
+
+		_, err := Exchange[claim](t.Context(), exchangeClient(t, transport), http.MethodGet, "https://leader.example/v1/claim", nil)
+
+		statusErr, ok := errors.AsType[*StatusError](err)
+		must.True(t, ok)
+		test.EqOp(t, "", statusErr.Location)
+	})
+
 	// The other side of the same boundary: the last status that is an answer.
 	t.Run("a 299 is still an answer", func(t *testing.T) {
 		t.Parallel()
