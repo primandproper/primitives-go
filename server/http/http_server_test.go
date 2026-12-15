@@ -397,6 +397,20 @@ func Test_provideStdLibHTTPServer(T *testing.T) {
 		test.EqOp(t, idleTimeout, srv.IdleTimeout)
 		test.NotNil(t, srv.TLSConfig)
 		test.EqOp(t, uint16(tls.VersionTLS12), srv.TLSConfig.MinVersion)
+		test.SliceContains(t, srv.TLSConfig.CurvePreferences, tls.X25519MLKEM768)
+		test.SliceContains(t, srv.TLSConfig.CurvePreferences, tls.X25519)
+	})
+
+	T.Run("requiring post-quantum key exchange drops the classical fallback", func(t *testing.T) {
+		t.Parallel()
+
+		srv := provideStdLibHTTPServer(&Config{RequirePostQuantumKeyExchange: true})
+
+		must.NotNil(t, srv.TLSConfig)
+		test.EqOp(t, uint16(tls.VersionTLS13), srv.TLSConfig.MinVersion)
+		test.SliceContains(t, srv.TLSConfig.CurvePreferences, tls.X25519MLKEM768)
+		test.SliceNotContains(t, srv.TLSConfig.CurvePreferences, tls.X25519)
+		test.SliceNotContains(t, srv.TLSConfig.CurvePreferences, tls.CurveP256)
 	})
 
 	T.Run("write timeout exceeds the router request timeout so it is reachable", func(t *testing.T) {

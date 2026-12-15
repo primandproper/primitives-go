@@ -25,10 +25,18 @@ together and refuses one without the other: naming a certificate and forgetting
 the key is a configuration that looks like TLS and serves cleartext, and startup
 is the only place that is cheap to notice.
 
-When TLS is on it is TLS 1.2 or better with a fixed set of ECDHE cipher suites
-and curves, and no client certificate is requested — this is server
-authentication, not mutual TLS. A deployment needing mTLS needs its own
-credentials, not an option here.
+When TLS is on it is TLS 1.2 or better, and no client certificate is requested
+— this is server authentication, not mutual TLS. A deployment needing mTLS needs
+its own credentials, not an option here.
+
+The key exchange is post-quantum wherever the client can manage it: the server
+offers the hybrid ML-KEM exchanges and crypto/tls prefers them, falling back to
+X25519 or P-256 for a client that has neither. Config.RequirePostQuantumKeyExchange
+removes the fallback and raises the floor to TLS 1.3, so a classical-only client
+fails the handshake instead of negotiating a session that can be recorded now and
+decrypted later. That is opt-in until the next major version, where it becomes
+the default. Neither setting says anything about the certificate, which is
+whatever the deployment supplies. server/http serves on the same policy.
 
 A port of zero is not an error: it asks the OS for an ephemeral one, which is
 what a test wants.

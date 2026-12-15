@@ -60,6 +60,19 @@ reject, and a partially filled one fails validation at startup: paths scoped but
 a TeamID that never made it out of the environment is the case that would
 otherwise validate clean and serve nothing.
 
+# TLS
+
+The server serves HTTPS when Config names both SSL certificate files, and
+plaintext otherwise. Over TLS it is TLS 1.2 or better, and the key exchange is
+post-quantum wherever the client can manage it: the server offers the hybrid
+ML-KEM exchanges and crypto/tls prefers them, falling back to X25519 or P-256
+for a client that has neither. Config.RequirePostQuantumKeyExchange removes the
+fallback and raises the floor to TLS 1.3, so a classical-only client fails the
+handshake instead of negotiating a session that can be recorded now and
+decrypted later. That is opt-in until the next major version, where it becomes
+the default. A server behind a TLS-terminating proxy is not the one doing the
+key exchange, and none of this reaches it. server/grpc serves on the same policy.
+
 # Shutdown
 
 Shutdown drains in-flight requests and flushes their spans. It does not shut the

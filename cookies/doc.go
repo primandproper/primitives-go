@@ -32,6 +32,10 @@ returning it: a wrong-sized key used to build a manager without complaint and
 fail on the first Encode or Decode, which is a startup mistake surfacing at
 whichever request first needed a cookie.
 
+Config.Require256BitBlockKey narrows that to 32 bytes, refusing AES-128 and
+AES-192 keys the same way. It is opt-in until the next major version, where 32
+bytes becomes the only accepted length.
+
 There is one key pair, not a ring. Rotating either key invalidates every
 outstanding cookie at once, and there is no window in which cookies signed under
 the old key still verify.
