@@ -25,10 +25,16 @@ together and refuses one without the other: naming a certificate and forgetting
 the key is a configuration that looks like TLS and serves cleartext, and startup
 is the only place that is cheap to notice.
 
-When TLS is on it is TLS 1.2 or better with a fixed set of ECDHE cipher suites
-and curves, and no client certificate is requested — this is server
-authentication, not mutual TLS. A deployment needing mTLS needs its own
-credentials, not an option here.
+When TLS is on it is TLS 1.2 or better, and no client certificate is requested
+— this is server authentication, not mutual TLS. A deployment needing mTLS needs
+its own credentials, not an option here.
+
+The key exchange is post-quantum wherever the client can manage it: the server
+offers the hybrid ML-KEM exchanges and crypto/tls prefers them, falling back to
+X25519 or P-256 for a client that has neither. A session with such a client can
+be recorded now and decrypted later; refusing it is a breaking change and waits
+for a major version. None of this says anything about the certificate, which is
+whatever the deployment supplies. server/http serves on the same policy.
 
 A port of zero is not an error: it asks the OS for an ephemeral one, which is
 what a test wants.

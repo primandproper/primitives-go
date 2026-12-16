@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v2/observability/tracing"
 	"github.com/primandproper/primitives-go/v2/routing"
 	"github.com/primandproper/primitives-go/v2/server/internal/bound"
+	"github.com/primandproper/primitives-go/v2/server/internal/tlspolicy"
 )
 
 const defaultLoggerName = "api_server"
@@ -261,29 +261,13 @@ func provideStdLibHTTPServer(cfg *Config) *http.Server {
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
 
-	// heavily inspired by https://blog.cloudflare.com/exposing-go-on-the-internet/
 	srv := &http.Server{
 		Protocols:    &protocols,
 		Addr:         fmt.Sprintf(":%d", cfg.Port),
 		ReadTimeout:  readTO,
 		WriteTimeout: writeTO,
 		IdleTimeout:  idleTO,
-		TLSConfig: &tls.Config{
-			// "Only use curves which have assembly implementations"
-			CurvePreferences: []tls.CurveID{
-				tls.CurveP256,
-				tls.X25519,
-			},
-			MinVersion: tls.VersionTLS12,
-			CipherSuites: []uint16{
-				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
-				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
-				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-			},
-		},
+		TLSConfig:    tlspolicy.ServerConfig(),
 	}
 
 	return srv
