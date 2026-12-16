@@ -128,32 +128,6 @@ func TestNewCookieManager(T *testing.T) {
 			test.NotNil(t, m, test.Sprintf("length %d", length))
 		}
 	})
-
-	T.Run("refuses a shorter AES key when a 256-bit one is required", func(t *testing.T) {
-		t.Parallel()
-
-		for _, length := range []int{16, 24} {
-			cfg := buildConfigForTest()
-			cfg.Require256BitBlockKey = true
-			cfg.Base64EncodedBlockKey = base64.StdEncoding.EncodeToString(make([]byte, length))
-
-			m, err := NewCookieManager(cfg)
-			test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue, test.Sprintf("length %d", length))
-			test.Nil(t, m, test.Sprintf("length %d", length))
-			test.StrNotContains(t, err.Error(), cfg.Base64EncodedBlockKey, test.Sprintf("length %d", length))
-		}
-	})
-
-	T.Run("accepts a 256-bit key when one is required", func(t *testing.T) {
-		t.Parallel()
-
-		cfg := buildConfigForTest()
-		cfg.Require256BitBlockKey = true
-
-		m, err := NewCookieManager(cfg)
-		must.NoError(t, err)
-		test.NotNil(t, m)
-	})
 }
 
 type example struct {

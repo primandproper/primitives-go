@@ -63,21 +63,6 @@ type (
 		MaxSendMessageSize int `env:"MAX_SEND_MESSAGE_SIZE" json:"maxSendMessageSize,omitempty" yaml:"maxSendMessageSize,omitempty"`
 
 		Port uint16 `env:"PORT" json:"port,omitempty" yaml:"port,omitempty"`
-
-		// RequirePostQuantumKeyExchange refuses any TLS handshake whose key
-		// exchange does not include ML-KEM, and raises the floor to TLS 1.3,
-		// the only version that can carry one.
-		//
-		// Unset, the server still offers and prefers the hybrid post-quantum
-		// exchanges; what it also does is fall back to a classical curve for a
-		// client that knows no better, and that session can be recorded today
-		// and decrypted by whoever builds the machine. Set this where every
-		// client is known to be current. It means nothing unless TLS is on.
-		//
-		// It is opt-in because turning away clients that connect today is a
-		// breaking change. It becomes the default at the next major version,
-		// where the field is replaced by one that opts back out.
-		RequirePostQuantumKeyExchange bool `env:"REQUIRE_POST_QUANTUM_KEY_EXCHANGE" json:"requirePostQuantumKeyExchange,omitempty" yaml:"requirePostQuantumKeyExchange,omitempty"`
 	}
 
 	Server struct {
@@ -161,7 +146,7 @@ func NewGRPCServer(
 
 		// No client certificate is requested: this is server authentication,
 		// not mutual TLS.
-		config := tlspolicy.ServerConfig(cfg.RequirePostQuantumKeyExchange)
+		config := tlspolicy.ServerConfig()
 		config.Certificates = []tls.Certificate{serverCert}
 
 		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(config)))

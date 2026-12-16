@@ -54,10 +54,6 @@ func sameSiteMode(s string) http.SameSite {
 // AES-128, AES-192, and AES-256 respectively.
 var aesKeyLengths = []int{16, 24, 32}
 
-// aes256KeyLength is the only block-key size Config.Require256BitBlockKey
-// accepts.
-const aes256KeyLength = 32
-
 // NewCookieManager returns a new Manager.
 //
 // The decoded block key is checked against the AES key sizes here rather than
@@ -91,11 +87,6 @@ func NewCookieManager(cfg *Config, opts ...Option) (*SecureCookieManager, error)
 	if !slices.Contains(aesKeyLengths, len(decodedBlockKey)) {
 		return nil, perrors.Wrapf(perrors.ErrUnrecognizedInputValue,
 			"cookie block key decodes to %d bytes, must be 16, 24, or 32", len(decodedBlockKey))
-	}
-
-	if cfg.Require256BitBlockKey && len(decodedBlockKey) != aes256KeyLength {
-		return nil, perrors.Wrapf(perrors.ErrUnrecognizedInputValue,
-			"cookie block key decodes to %d bytes, must be %d when Require256BitBlockKey is set", len(decodedBlockKey), aes256KeyLength)
 	}
 
 	sc := securecookie.New(decodedHashkey, decodedBlockKey)

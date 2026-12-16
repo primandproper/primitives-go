@@ -515,9 +515,10 @@ func TestServer_keyExchange(T *testing.T) {
 
 	// dial handshakes with a served TLS server as a client limited to the given
 	// key exchanges, and reports the one that was negotiated.
-	dial := func(t *testing.T, cfg *Config, clientCurves []tls.CurveID) (tls.CurveID, error) {
+	dial := func(t *testing.T, clientCurves []tls.CurveID) (tls.CurveID, error) {
 		t.Helper()
 
+		cfg := &Config{}
 		cfg.TLSCertificateFile, cfg.TLSCertificateKeyFile = generateTestTLSCerts(t)
 
 		srv, err := NewGRPCServer(t.Context(), cfg, nil, nil, nil)
@@ -556,35 +557,18 @@ func TestServer_keyExchange(T *testing.T) {
 	T.Run("a default client negotiates a post-quantum key exchange", func(t *testing.T) {
 		t.Parallel()
 
-		curve, err := dial(t, &Config{}, nil)
+		curve, err := dial(t, nil)
 
 		must.NoError(t, err)
 		test.EqOp(t, tls.X25519MLKEM768, curve)
 	})
 
-	T.Run("a classical-only client connects unless post-quantum is required", func(t *testing.T) {
+	T.Run("a classical-only client still connects", func(t *testing.T) {
 		t.Parallel()
 
-		curve, err := dial(t, &Config{}, []tls.CurveID{tls.X25519})
+		curve, err := dial(t, []tls.CurveID{tls.X25519})
 
 		must.NoError(t, err)
 		test.EqOp(t, tls.X25519, curve)
-	})
-
-	T.Run("a classical-only client is refused when post-quantum is required", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := dial(t, &Config{RequirePostQuantumKeyExchange: true}, []tls.CurveID{tls.X25519})
-
-		test.Error(t, err)
-	})
-
-	T.Run("a post-quantum client connects when post-quantum is required", func(t *testing.T) {
-		t.Parallel()
-
-		curve, err := dial(t, &Config{RequirePostQuantumKeyExchange: true}, nil)
-
-		must.NoError(t, err)
-		test.EqOp(t, tls.X25519MLKEM768, curve)
 	})
 }

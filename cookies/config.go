@@ -24,18 +24,6 @@ type Config struct {
 	SameSite              string        `env:"SAME_SITE"   json:"sameSite,omitempty"              yaml:"sameSite,omitempty"`
 	Lifetime              time.Duration `env:"LIFETIME"    json:"lifetime,omitempty"              yaml:"lifetime,omitempty"`
 	SecureOnly            bool          `env:"SECURE_ONLY" json:"secureOnly,omitempty"            yaml:"secureOnly,omitempty"`
-
-	// Require256BitBlockKey refuses a block key shorter than 32 bytes, so the
-	// payload is encrypted with AES-256 or the manager does not build.
-	//
-	// AES-128 and AES-192 are not broken, and remain accepted without this. A
-	// 256-bit key is the size that keeps its full margin against a quantum
-	// search, and the one every other key in this module is already held to.
-	//
-	// It is opt-in because refusing a key that works today is a breaking
-	// change. It becomes the rule at the next major version, and this field
-	// goes with it.
-	Require256BitBlockKey bool `env:"REQUIRE_256_BIT_BLOCK_KEY" json:"require256BitBlockKey,omitempty" yaml:"require256BitBlockKey,omitempty"`
 }
 
 const minCookieLifetime = 5 * time.Minute

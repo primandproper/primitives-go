@@ -31,11 +31,9 @@ its own credentials, not an option here.
 
 The key exchange is post-quantum wherever the client can manage it: the server
 offers the hybrid ML-KEM exchanges and crypto/tls prefers them, falling back to
-X25519 or P-256 for a client that has neither. Config.RequirePostQuantumKeyExchange
-removes the fallback and raises the floor to TLS 1.3, so a classical-only client
-fails the handshake instead of negotiating a session that can be recorded now and
-decrypted later. That is opt-in until the next major version, where it becomes
-the default. Neither setting says anything about the certificate, which is
+X25519 or P-256 for a client that has neither. A session with such a client can
+be recorded now and decrypted later; refusing it is a breaking change and waits
+for a major version. None of this says anything about the certificate, which is
 whatever the deployment supplies. server/http serves on the same policy.
 
 A port of zero is not an error: it asks the OS for an ephemeral one, which is

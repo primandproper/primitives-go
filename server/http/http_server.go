@@ -267,7 +267,7 @@ func provideStdLibHTTPServer(cfg *Config) *http.Server {
 		ReadTimeout:  readTO,
 		WriteTimeout: writeTO,
 		IdleTimeout:  idleTO,
-		TLSConfig:    tlspolicy.ServerConfig(cfg.RequirePostQuantumKeyExchange),
+		TLSConfig:    tlspolicy.ServerConfig(),
 	}
 
 	return srv
