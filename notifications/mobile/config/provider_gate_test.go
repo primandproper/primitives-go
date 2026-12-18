@@ -3,8 +3,8 @@ package mobilecfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/apns"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/fcm"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/apns"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/fcm"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/shoenig/test"

@@ -3,7 +3,7 @@ package o11yutils
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"

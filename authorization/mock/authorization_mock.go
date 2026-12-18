@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
+	"github.com/primandproper/primitives-go/v3/authorization"
 )
 
 // Ensure, that PolicyResolverMock does implement authorization.PolicyResolver.

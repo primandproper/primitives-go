@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database/nullable"
+	"github.com/primandproper/primitives-go/v3/database/nullable"
 )
 
 // The conversions between Go values and the sql.Null types live in nullable,

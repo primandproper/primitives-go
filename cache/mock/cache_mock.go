@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/cache"
+	"github.com/primandproper/primitives-go/v3/cache"
 )
 
 // Ensure, that CacheMock does implement cache.Cache.

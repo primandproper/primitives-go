@@ -3,7 +3,7 @@ package redis
 import (
 	"testing"
 
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

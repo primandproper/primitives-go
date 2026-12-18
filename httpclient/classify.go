@@ -4,9 +4,9 @@ import (
 	"errors"
 	"net/http"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/retry"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // Outcome is what one completed exchange taught us about the host it was sent

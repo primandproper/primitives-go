@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"testing"
 
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/email"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/email"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"

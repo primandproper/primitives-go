@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrNoSuchMember is returned by SendToMember when the named member has no

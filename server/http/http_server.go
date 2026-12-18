@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"time"
 
-	perrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
-	"github.com/primandproper/primitives-go/v2/server/internal/bound"
-	"github.com/primandproper/primitives-go/v2/server/internal/tlspolicy"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/server/internal/bound"
+	"github.com/primandproper/primitives-go/v3/server/internal/tlspolicy"
 )
 
 const defaultLoggerName = "api_server"

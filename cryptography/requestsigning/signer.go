@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // V1Signer mints v1 signatures over a keyring it re-reads per request. It is

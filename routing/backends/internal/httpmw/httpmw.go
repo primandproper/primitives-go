@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 const (

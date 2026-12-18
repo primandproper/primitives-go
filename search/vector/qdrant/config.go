@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
+	"github.com/primandproper/primitives-go/v3/errors"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

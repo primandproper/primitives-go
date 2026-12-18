@@ -3,12 +3,12 @@ package routingcfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/routing/backends/chi"
-	"github.com/primandproper/primitives-go/v2/routing/backends/gin"
-	"github.com/primandproper/primitives-go/v2/routing/backends/httprouter"
-	"github.com/primandproper/primitives-go/v2/routing/backends/stdlib"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
+	"github.com/primandproper/primitives-go/v3/routing/backends/gin"
+	"github.com/primandproper/primitives-go/v3/routing/backends/httprouter"
+	"github.com/primandproper/primitives-go/v3/routing/backends/stdlib"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

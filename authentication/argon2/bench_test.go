@@ -3,7 +3,7 @@ package argon2_test
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/argon2"
+	"github.com/primandproper/primitives-go/v3/authentication/argon2"
 
 	"github.com/shoenig/test/must"
 )

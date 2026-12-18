@@ -6,7 +6,7 @@ import (
 	"iter"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrSigningUnsupported is returned by URLSigner.SignedURL when the storage behind it cannot mint

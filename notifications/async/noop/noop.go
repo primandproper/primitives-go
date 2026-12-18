@@ -15,7 +15,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/notifications/async"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
 )
 
 var _ async.AsyncNotifier = (*asyncNotifier)(nil)

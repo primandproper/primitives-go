@@ -3,8 +3,8 @@ package retrycfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/samber/do/v2"
 )

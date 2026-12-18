@@ -1,7 +1,7 @@
 package sms
 
 import (
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // The refusals a provider makes about the message rather than about itself.

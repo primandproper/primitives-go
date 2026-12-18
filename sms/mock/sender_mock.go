@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 // Ensure, that SenderMock does implement sms.Sender.

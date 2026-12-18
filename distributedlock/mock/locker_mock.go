@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 )
 
 // Ensure, that LockerMock does implement distributedlock.Locker.

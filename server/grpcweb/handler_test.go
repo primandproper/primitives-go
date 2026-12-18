@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	grpcserver "github.com/primandproper/primitives-go/v2/server/grpc"
+	grpcserver "github.com/primandproper/primitives-go/v3/server/grpc"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/primandproper/primitives-go/v2/charset"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/charset"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // StatusError is a response an exchange would not accept: a status outside 2xx.

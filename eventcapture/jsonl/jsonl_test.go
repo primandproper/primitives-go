@@ -9,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	clockmock "github.com/primandproper/primitives-go/v2/clock/mock"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 )
 
 // Ensure, that IndexMock does implement vectorsearch.Index.

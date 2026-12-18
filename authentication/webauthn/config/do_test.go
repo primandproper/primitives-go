@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"

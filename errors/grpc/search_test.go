@@ -3,9 +3,9 @@ package grpc
 import (
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

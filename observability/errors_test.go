@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

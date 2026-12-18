@@ -3,9 +3,9 @@ package inboundcfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	"github.com/samber/do/v2"
 )

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/eventstream"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

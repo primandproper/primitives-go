@@ -23,11 +23,11 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/eventstream"
-	"github.com/primandproper/primitives-go/v2/eventstream/sse"
-	"github.com/primandproper/primitives-go/v2/eventstream/websocket"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/eventstream/sse"
+	"github.com/primandproper/primitives-go/v3/eventstream/websocket"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

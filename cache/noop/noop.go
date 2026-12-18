@@ -19,7 +19,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/cache"
+	"github.com/primandproper/primitives-go/v3/cache"
 )
 
 var _ cache.Cache[any] = (*Cache[any])(nil)

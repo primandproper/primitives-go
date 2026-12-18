@@ -18,13 +18,13 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
-	"github.com/primandproper/primitives-go/v2/routing/backends/internal/httpmw"
-	"github.com/primandproper/primitives-go/v2/routing/backends/internal/pathvalues"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/routing/backends/internal/httpmw"
+	"github.com/primandproper/primitives-go/v3/routing/backends/internal/pathvalues"
 
 	"github.com/gin-gonic/gin"
 )

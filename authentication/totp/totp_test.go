@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	authtotp "github.com/primandproper/primitives-go/v2/authentication/totp"
+	authtotp "github.com/primandproper/primitives-go/v3/authentication/totp"
 
 	"github.com/pquerna/otp/totp"
 	"github.com/shoenig/test"

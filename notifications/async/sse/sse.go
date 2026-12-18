@@ -4,12 +4,12 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/eventstream"
-	essse "github.com/primandproper/primitives-go/v2/eventstream/sse"
-	"github.com/primandproper/primitives-go/v2/notifications/async"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/eventstream"
+	essse "github.com/primandproper/primitives-go/v3/eventstream/sse"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 )
 
 const o11yName = "async_notifications_sse"

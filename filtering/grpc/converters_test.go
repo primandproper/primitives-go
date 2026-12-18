@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/filtering"
-	"github.com/primandproper/primitives-go/v2/filtering/filteringpb"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/filtering"
+	"github.com/primandproper/primitives-go/v3/filtering/filteringpb"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -293,49 +293,6 @@ func TestQueryFilterFromProto_archiveDecision(T *testing.T) {
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 		test.Nil(t, qf.IncludeArchived)
 		test.True(t, cleared)
-	})
-}
-
-// FromProto is deprecated rather than changed, because changing its signature
-// would break every v2 consumer. Until the next major removes it, it keeps
-// treating include_archived as an instruction, exactly as it always has.
-func TestFromProto(T *testing.T) {
-	T.Parallel()
-
-	T.Run("honors include_archived as sent", func(t *testing.T) {
-		t.Parallel()
-
-		for _, sent := range []*bool{nil, new(true), new(false)} {
-			qf, err := FromProto(&filteringpb.QueryFilter{IncludeArchived: sent})
-			must.NoError(t, err)
-			test.Eq(t, sent, qf.IncludeArchived)
-		}
-	})
-
-	T.Run("matches QueryFilterFromProto with ArchivedAllowed", func(t *testing.T) {
-		t.Parallel()
-
-		in := &filteringpb.QueryFilter{
-			MaxResponseSize: new(uint32(70000)),
-			SortBy:          new("sideways"),
-			IncludeArchived: new(true),
-		}
-
-		expected, _, expectedErr := QueryFilterFromProto(in, ArchivedAllowed)
-		actual, actualErr := FromProto(in)
-
-		must.Error(t, expectedErr)
-		must.Error(t, actualErr)
-		test.Eq(t, expected, actual)
-		test.EqOp(t, expectedErr.Error(), actualErr.Error())
-	})
-
-	T.Run("absent message is the default filter", func(t *testing.T) {
-		t.Parallel()
-
-		qf, err := FromProto(nil)
-		must.NoError(t, err)
-		test.Eq(t, filtering.DefaultQueryFilter(), qf)
 	})
 }
 

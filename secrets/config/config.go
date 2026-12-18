@@ -19,14 +19,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/secrets"
-	"github.com/primandproper/primitives-go/v2/secrets/env"
-	"github.com/primandproper/primitives-go/v2/secrets/gcp"
-	"github.com/primandproper/primitives-go/v2/secrets/kubernetes"
-	"github.com/primandproper/primitives-go/v2/secrets/noop"
-	"github.com/primandproper/primitives-go/v2/secrets/ssm"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets/env"
+	"github.com/primandproper/primitives-go/v3/secrets/gcp"
+	"github.com/primandproper/primitives-go/v3/secrets/kubernetes"
+	"github.com/primandproper/primitives-go/v3/secrets/noop"
+	"github.com/primandproper/primitives-go/v3/secrets/ssm"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

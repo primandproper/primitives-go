@@ -15,7 +15,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 )
 
 var _ ratelimiting.RateLimiter = (*RateLimiter)(nil)

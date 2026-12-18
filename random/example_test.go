@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/random"
+	"github.com/primandproper/primitives-go/v3/random"
 )
 
 func ExampleGenerateHexEncodedString() {

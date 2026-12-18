@@ -95,9 +95,9 @@ import (
 	"strings"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 )
 
 const (
@@ -363,9 +363,9 @@ func (qf *QueryFilter) AttachToLogger(logger logging.Logger) logging.Logger {
 // The fields are AttachToLogger's, dereferenced for the same reason. A nil
 // filter is query_filter.is_nil and nothing else.
 //
-// It returns values rather than taking the Operation because observability
-// sits above this package: observability/tracing imports filtering for
-// AttachQueryFilterToSpan, so an import back would be a cycle.
+// It returns values rather than taking the Operation so that this package
+// needs nothing from observability beyond its key names, and observability
+// needs nothing from this one.
 func (qf *QueryFilter) ObservabilityValues() map[string]any {
 	if qf == nil {
 		return map[string]any{keys.FilterIsNilKey: true}

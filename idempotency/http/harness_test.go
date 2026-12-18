@@ -8,13 +8,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	cachememory "github.com/primandproper/primitives-go/v2/cache/memory"
-	cachemock "github.com/primandproper/primitives-go/v2/cache/mock"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	"github.com/primandproper/primitives-go/v3/cache"
+	cachememory "github.com/primandproper/primitives-go/v3/cache/memory"
+	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 
 	"github.com/shoenig/test/must"
 )

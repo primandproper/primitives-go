@@ -11,12 +11,12 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/embeddings"
-	"github.com/primandproper/primitives-go/v2/embeddings/cohere"
-	"github.com/primandproper/primitives-go/v2/embeddings/ollama"
-	"github.com/primandproper/primitives-go/v2/embeddings/openai"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/embeddings"
+	"github.com/primandproper/primitives-go/v3/embeddings/cohere"
+	"github.com/primandproper/primitives-go/v3/embeddings/ollama"
+	"github.com/primandproper/primitives-go/v3/embeddings/openai"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

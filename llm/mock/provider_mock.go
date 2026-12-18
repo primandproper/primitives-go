@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/llm"
+	"github.com/primandproper/primitives-go/v3/llm"
 )
 
 // Ensure, that ProviderMock does implement llm.Provider.

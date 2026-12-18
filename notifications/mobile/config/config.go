@@ -4,12 +4,12 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/apns"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/fcm"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/noop"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/apns"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/fcm"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/noop"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

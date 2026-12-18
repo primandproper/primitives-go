@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 
 	"github.com/fxamacker/cbor/v2"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"

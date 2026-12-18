@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	clockmock "github.com/primandproper/primitives-go/v2/clock/mock"
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing/hmac"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

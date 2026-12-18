@@ -1,7 +1,7 @@
 package grpcweb
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 )
 
 // Option configures the handler NewHandler builds. The zero configuration

@@ -3,7 +3,7 @@ package charset_test
 import (
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/charset"
+	"github.com/primandproper/primitives-go/v3/charset"
 )
 
 func ExampleNew() {

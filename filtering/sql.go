@@ -3,7 +3,7 @@ package filtering
 import (
 	"database/sql"
 
-	"github.com/primandproper/primitives-go/v2/database/nullable"
+	"github.com/primandproper/primitives-go/v3/database/nullable"
 )
 
 // The SQL-side spelling of QueryFilter: the argument names a filtered read

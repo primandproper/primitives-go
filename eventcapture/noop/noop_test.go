@@ -3,7 +3,7 @@ package noop
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/eventcapture"
+	"github.com/primandproper/primitives-go/v3/eventcapture"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

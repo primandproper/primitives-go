@@ -25,7 +25,7 @@ import (
 	"iter"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/uploads"
+	"github.com/primandproper/primitives-go/v3/uploads"
 )
 
 var (

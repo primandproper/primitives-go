@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	ratelimitinghttp "github.com/primandproper/primitives-go/v2/ratelimiting/http"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	ratelimitinghttp "github.com/primandproper/primitives-go/v3/ratelimiting/http"
 )
 
 func ExampleNewMiddleware() {

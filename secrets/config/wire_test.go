@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
 	"github.com/shoenig/test/must"
 )

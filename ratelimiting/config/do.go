@@ -3,8 +3,8 @@ package ratelimitingcfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
 	"github.com/samber/do/v2"
 )

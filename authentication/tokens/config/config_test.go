@@ -4,9 +4,9 @@ import (
 	"encoding/base64"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/random"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/random"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

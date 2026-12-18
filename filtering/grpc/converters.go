@@ -3,9 +3,9 @@ package grpc
 import (
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/filtering"
-	"github.com/primandproper/primitives-go/v2/filtering/filteringpb"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/filtering"
+	"github.com/primandproper/primitives-go/v3/filtering/filteringpb"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -56,21 +56,6 @@ func (d ArchiveDecision) Allowed() bool {
 	return d.allowed
 }
 
-// FromProto converts a wire QueryFilter into the Go one, honoring
-// include_archived as the client sent it.
-//
-// Deprecated: use QueryFilterFromProto, which takes the caller's archive
-// decision as an argument. FromProto treats include_archived as an
-// instruction, so a surface that forgets to clear it afterward hands archived
-// rows to any caller holding the read grant. It is equivalent to
-// QueryFilterFromProto(in, ArchivedAllowed) with the cleared result dropped,
-// and it goes at the next major version.
-func FromProto(in *filteringpb.QueryFilter) (*filtering.QueryFilter, error) {
-	qf, _, err := QueryFilterFromProto(in, ArchivedAllowed)
-
-	return qf, err
-}
-
 // QueryFilterFromProto converts a wire QueryFilter into the Go one, applying
 // the ceiling before the narrowing and then the defaults, and applying the
 // caller's archive decision to include_archived.
@@ -86,8 +71,7 @@ func FromProto(in *filteringpb.QueryFilter) (*filtering.QueryFilter, error) {
 // it was something each surface did to the filter afterward, the surfaces that
 // forgot handed archived rows to anybody holding the read grant — the archive
 // grant became a name rather than a policy, and nothing failed to say so. As an
-// argument, no surface can decode a filter without making the decision. (This
-// is why FromProto, which took no decision, is deprecated.)
+// argument, no surface can decode a filter without making the decision.
 //
 // ArchivedAllowed leaves the field as the client sent it. ArchivedDenied
 // clears it to absent rather than writing false, so the store receives the

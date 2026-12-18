@@ -13,11 +13,11 @@ import (
 	"context"
 	"time"
 
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/database"
-	distributedlockcfg "github.com/primandproper/primitives-go/v2/distributedlock/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

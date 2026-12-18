@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
 )
 
 // The receiving end. Verification is where these schemes are actually got

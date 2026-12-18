@@ -9,7 +9,7 @@ import (
 	"iter"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/uploads"
+	"github.com/primandproper/primitives-go/v3/uploads"
 )
 
 // Ensure, that UploadManagerMock does implement uploads.UploadManager.

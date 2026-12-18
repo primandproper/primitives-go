@@ -4,7 +4,7 @@ import (
 	"mime"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ContentType is a media type this package can encode and decode.

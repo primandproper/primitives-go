@@ -32,12 +32,12 @@ constructor returns its own concrete type rather than the interface:
 	twilio    Twilio's Messages API
 	noop      accepts every message and delivers none
 
-[github.com/primandproper/primitives-go/v2/sms/config] is what selects one from
+[github.com/primandproper/primitives-go/v3/sms/config] is what selects one from
 configuration. Its provider roster is the ground truth for the list above, which
 is checked against it rather than maintained beside it.
 
 noop is not a fallback. An unset or misspelled provider is
-[github.com/primandproper/primitives-go/v2/errors.ErrUnknownProvider], because
+[github.com/primandproper/primitives-go/v3/errors.ErrUnknownProvider], because
 outbound texts that silently go nowhere are discovered by the people who never
 received their verification code. Discarding messages has to be asked for by
 name.
