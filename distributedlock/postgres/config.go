@@ -17,7 +17,7 @@ const DefaultConnWaitTimeout = 5 * time.Second
 type Config struct {
 	// Namespace is mixed into the lock-id hash so independent services sharing a
 	// Postgres cluster do not collide on the same advisory-lock id space.
-	Namespace int32 `env:"NAMESPACE" envDefault:"0" json:"namespace,omitempty" yaml:"namespace,omitempty"`
+	Namespace int32 `env:"NAMESPACE" json:"namespace,omitempty" yaml:"namespace,omitempty"`
 
 	// ConnWaitTimeout bounds how long Acquire will wait to reserve a connection
 	// from the write pool. Each held lock pins one write connection for its whole
@@ -25,13 +25,27 @@ type Config struct {
 	// in database/sql's Conn(). When the wait is exceeded, Acquire returns
 	// distributedlock.ErrLockNotAcquired instead of blocking. Zero uses
 	// DefaultConnWaitTimeout; a negative value disables the bound (wait forever).
-	ConnWaitTimeout time.Duration `env:"CONN_WAIT_TIMEOUT" envDefault:"5s" json:"connWaitTimeout,omitempty" yaml:"connWaitTimeout,omitempty"`
+	ConnWaitTimeout time.Duration `env:"CONN_WAIT_TIMEOUT" json:"connWaitTimeout,omitempty" yaml:"connWaitTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct. Namespace has no upper bound;
-// any int32 is acceptable.
-func (cfg *Config) ValidateWithContext(_ context.Context) error {
-	return validation.Validate(cfg)
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg. A negative ConnWaitTimeout is a setting — no bound —
+// and is kept.
+func (cfg Config) WithDefaults() Config {
+	if cfg.ConnWaitTimeout == 0 {
+		cfg.ConnWaitTimeout = DefaultConnWaitTimeout
+	}
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied. Namespace has no
+// upper bound; any int32 is acceptable, and so is any ConnWaitTimeout, a
+// negative one meaning no bound.
+func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved)
 }

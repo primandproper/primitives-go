@@ -24,36 +24,44 @@ func memoryConfig() *Config {
 	}
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in zero fields", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, idempotency.DefaultTTL, cfg.TTL)
 		test.EqOp(t, idempotency.DefaultInFlightTTL, cfg.InFlightTTL)
 		test.EqOp(t, idempotency.DefaultMaxKeyLength, cfg.MaxKeyLength)
 		test.EqOp(t, idempotency.DefaultKeyPrefix, cfg.KeyPrefix)
+		test.EqOp(t, cachecfg.DefaultEvictionPolicy, cfg.Cache.EvictionPolicy)
 	})
 
 	T.Run("leaves set fields alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			TTL:          time.Hour,
 			InFlightTTL:  time.Minute,
 			MaxKeyLength: 64,
 			KeyPrefix:    "custom:",
-		}
-		cfg.EnsureDefaults()
+		}.WithDefaults()
 
 		test.EqOp(t, time.Hour, cfg.TTL)
 		test.EqOp(t, time.Minute, cfg.InFlightTTL)
 		test.EqOp(t, 64, cfg.MaxKeyLength)
 		test.EqOp(t, "custom:", cfg.KeyPrefix)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := memoryConfig()
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, memoryConfig(), cfg)
 	})
 }
 
@@ -64,7 +72,6 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := memoryConfig()
-		cfg.EnsureDefaults()
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -100,9 +107,14 @@ func TestNewManager(T *testing.T) {
 	T.Run("builds a working manager", func(t *testing.T) {
 		t.Parallel()
 
-		m, err := NewManager[payload](t.Context(), memoryConfig(), nil)
+		cfg := memoryConfig()
+
+		m, err := NewManager[payload](t.Context(), cfg, nil)
 		must.NoError(t, err)
 		must.NotNil(t, m)
+
+		// Built from the defaulted copy; the caller's config is as written.
+		test.Eq(t, memoryConfig(), cfg)
 
 		ctx := t.Context()
 		calls := 0

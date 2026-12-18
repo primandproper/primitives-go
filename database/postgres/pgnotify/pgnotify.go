@@ -89,9 +89,11 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 		return nil, ErrNilConfig
 	}
 
-	cfg.EnsureDefaults()
+	// The listener keeps the defaulted copy; the caller's config is never
+	// written.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating postgres listener config")
 	}
 
@@ -99,18 +101,18 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 	// requirement. The check is what keeps an arbitrary string out of statement
 	// text; the quoting is what makes the name match the producer's, which
 	// binds it as text and compares byte for byte.
-	if !dialect.ValidIdentifier(cfg.Channel) {
-		return nil, platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "postgres notification channel %q", cfg.Channel)
+	if !dialect.ValidIdentifier(resolved.Channel) {
+		return nil, platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "postgres notification channel %q", resolved.Channel)
 	}
-	if len(cfg.Channel) > MaxChannelLength {
-		return nil, platformerrors.Wrapf(ErrChannelTooLong, "postgres notification channel %q", cfg.Channel)
+	if len(resolved.Channel) > MaxChannelLength {
+		return nil, platformerrors.Wrapf(ErrChannelTooLong, "postgres notification channel %q", resolved.Channel)
 	}
 
 	o := newOptions(opts)
 
 	l := &Listener{
-		cfg:    *cfg,
-		listen: "LISTEN " + pgx.Identifier{cfg.Channel}.Sanitize(),
+		cfg:    resolved,
+		listen: "LISTEN " + pgx.Identifier{resolved.Channel}.Sanitize(),
 		signal: make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
@@ -120,7 +122,7 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 	// The channel is what every line and every span here is about, and it never
 	// changes, so it is stated once rather than at each of the sites below.
 	l.o11y = observability.NewObserverWithValues(serviceName, o.logger, o.tracerProvider,
-		map[string]any{channelKey: cfg.Channel})
+		map[string]any{channelKey: resolved.Channel})
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 

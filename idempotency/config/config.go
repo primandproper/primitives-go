@@ -38,6 +38,7 @@ type Config struct {
 	// see each other's records, and it holds a long TTL entirely in this
 	// process's heap.
 	Cache cachecfg.Config `env:",init" envPrefix:"CACHE_" json:"cache,omitzero" yaml:"cache,omitempty"`
+
 	// TTL is how long a completed record stays replayable.
 	TTL time.Duration `env:"TTL" json:"ttl,omitempty" yaml:"ttl,omitempty"`
 	// InFlightTTL bounds how long a claim survives without completing. It is a
@@ -55,20 +56,29 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills in zero fields.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// the record store's and the locker's included. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
 	if cfg.TTL == 0 {
 		cfg.TTL = idempotency.DefaultTTL
 	}
+
 	if cfg.InFlightTTL == 0 {
 		cfg.InFlightTTL = idempotency.DefaultInFlightTTL
 	}
+
 	if cfg.MaxKeyLength == 0 {
 		cfg.MaxKeyLength = idempotency.DefaultMaxKeyLength
 	}
+
 	if cfg.KeyPrefix == "" {
 		cfg.KeyPrefix = idempotency.DefaultKeyPrefix
 	}
+
+	cfg.Cache = cfg.Cache.WithDefaults()
+	cfg.Lock = cfg.Lock.WithDefaults()
+
+	return cfg
 }
 
 // ValidateWithContext validates a Config struct.
@@ -76,16 +86,20 @@ func (cfg *Config) EnsureDefaults() {
 // The nested configs are validated through validation.By closures because ozzo
 // dereferences a struct-value field before checking ValidatableWithContext,
 // so it would otherwise skip them.
+//
+// It validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.TTL, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.InFlightTTL, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.MaxKeyLength, validation.Min(0)),
-		validation.Field(&cfg.Cache, validation.By(func(any) error {
-			return cfg.Cache.ValidateWithContext(ctx)
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.TTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.InFlightTTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.MaxKeyLength, validation.Min(0)),
+		validation.Field(&resolved.Cache, validation.By(func(any) error {
+			return resolved.Cache.ValidateWithContext(ctx)
 		})),
-		validation.Field(&cfg.Lock, validation.By(func(any) error {
-			return cfg.Lock.ValidateWithContext(ctx)
+		validation.Field(&resolved.Lock, validation.By(func(any) error {
+			return resolved.Lock.ValidateWithContext(ctx)
 		})),
 	)
 }
@@ -115,13 +129,15 @@ func NewManager[T any](
 		return nil, errors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating idempotency config")
 	}
 
-	store, err := cachecfg.NewCache[idempotency.Record[T]](ctx, &cfg.Cache,
+	store, err := cachecfg.NewCache[idempotency.Record[T]](ctx, &resolved.Cache,
 		cachecfg.WithLogger(o.logger),
 		cachecfg.WithTracerProvider(o.tracerProvider),
 		cachecfg.WithMetricsProvider(o.metricsProvider))
@@ -129,7 +145,7 @@ func NewManager[T any](
 		return nil, errors.Wrap(err, "building idempotency record store")
 	}
 
-	locker, err := distributedlockcfg.NewScopedLocker(ctx, &cfg.Lock, db,
+	locker, err := distributedlockcfg.NewScopedLocker(ctx, &resolved.Lock, db,
 		distributedlockcfg.WithLogger(o.logger),
 		distributedlockcfg.WithTracerProvider(o.tracerProvider),
 		distributedlockcfg.WithMetricsProvider(o.metricsProvider))
@@ -138,16 +154,16 @@ func NewManager[T any](
 	}
 
 	policy := idempotency.FailClosed
-	if cfg.FailOpen {
+	if resolved.FailOpen {
 		policy = idempotency.FailOpen
 	}
 
 	// Caller options are appended last so they win over anything configured.
 	return idempotency.NewManager(store, locker, append([]idempotency.Option{
-		idempotency.WithTTL(cfg.TTL),
-		idempotency.WithInFlightTTL(cfg.InFlightTTL),
-		idempotency.WithMaxKeyLength(cfg.MaxKeyLength),
-		idempotency.WithKeyPrefix(cfg.KeyPrefix),
+		idempotency.WithTTL(resolved.TTL),
+		idempotency.WithInFlightTTL(resolved.InFlightTTL),
+		idempotency.WithMaxKeyLength(resolved.MaxKeyLength),
+		idempotency.WithKeyPrefix(resolved.KeyPrefix),
 		idempotency.WithStoreFailurePolicy(policy),
 		idempotency.WithLogger(o.logger),
 		idempotency.WithTracerProvider(o.tracerProvider),

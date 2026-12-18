@@ -55,31 +55,39 @@ type Config struct {
 	// established.
 	MinReconnectBackoff time.Duration `env:"MIN_RECONNECT_BACKOFF" json:"minReconnectBackoff,omitempty" yaml:"minReconnectBackoff,omitempty"`
 
-	// MaxReconnectBackoff caps the reconnect delay.
+	// MaxReconnectBackoff caps the reconnect delay. It must be no less than
+	// MinReconnectBackoff, defaulted or set: a ceiling below the floor would make
+	// the backoff shrink as it escalated, and is a validation error rather than
+	// a ceiling quietly raised. That includes a MinReconnectBackoff set above
+	// DefaultMaxReconnectBackoff with this left unset — set both.
 	MaxReconnectBackoff time.Duration `env:"MAX_RECONNECT_BACKOFF" json:"maxReconnectBackoff,omitempty" yaml:"maxReconnectBackoff,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *Config) EnsureDefaults() {
-	if cfg.MinReconnectBackoff <= 0 {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default. It never modifies cfg. Only an unset (zero) knob is defaulted; a
+// negative one is left for ValidateWithContext to refuse.
+func (cfg Config) WithDefaults() Config {
+	if cfg.MinReconnectBackoff == 0 {
 		cfg.MinReconnectBackoff = DefaultMinReconnectBackoff
 	}
-	if cfg.MaxReconnectBackoff <= 0 {
+
+	if cfg.MaxReconnectBackoff == 0 {
 		cfg.MaxReconnectBackoff = DefaultMaxReconnectBackoff
 	}
-	if cfg.MaxReconnectBackoff < cfg.MinReconnectBackoff {
-		cfg.MaxReconnectBackoff = cfg.MinReconnectBackoff
-	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.ConnectionString, validation.Required),
-		validation.Field(&cfg.Channel, validation.Required, validation.Length(1, MaxChannelLength)),
-		validation.Field(&cfg.MinReconnectBackoff, validation.Required, validation.Min(time.Millisecond)),
-		validation.Field(&cfg.MaxReconnectBackoff, validation.Required, validation.Min(cfg.MinReconnectBackoff)),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.ConnectionString, validation.Required),
+		validation.Field(&resolved.Channel, validation.Required, validation.Length(1, MaxChannelLength)),
+		validation.Field(&resolved.MinReconnectBackoff, validation.Min(time.Millisecond)),
+		validation.Field(&resolved.MaxReconnectBackoff, validation.Min(resolved.MinReconnectBackoff)),
 	)
 }

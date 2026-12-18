@@ -20,7 +20,7 @@ import (
 // Exactly one of Schedule and Interval is set on a job that runs. A job belongs
 // either at an hour or at a frequency, and one carrying both is rejected rather
 // than resolved by precedence. A running job with neither is rejected too, so
-// the embedding config's EnsureDefaults supplies a schedule for any job it
+// the embedding config's WithDefaults supplies a schedule for any job it
 // wants running out of the box, and a job with no sensible default fails
 // validation loudly instead of registering nothing.
 //

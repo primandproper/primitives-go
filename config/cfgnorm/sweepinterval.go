@@ -11,13 +11,13 @@ import (
 // EnsureSweepInterval returns interval, or a pointer to fallback when interval
 // is nil.
 //
-// Call it from EnsureDefaults, and only where a sweeper is wanted: a provider
+// Call it from WithDefaults, and only where a sweeper is wanted: a provider
 // with nothing to sweep — a cache that reclaims its own entries — should leave
 // the field alone rather than default it to a cadence it will not run.
 //
 // The pointer is what makes the off-switch reachable, and it is the whole
 // reason this helper exists. A time.Duration field has one zero and two things
-// to say with it, so an EnsureDefaults cannot tell an operator who wants no
+// to say with it, so a WithDefaults cannot tell an operator who wants no
 // sweeper from one who said nothing — and the two readings do not cost the
 // same. A sweeper nobody needed is a periodic DELETE that finds nothing; a
 // sweeper nobody started is a table that only grows. A nil pointer is the one

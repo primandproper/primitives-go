@@ -85,7 +85,9 @@ func NewRedisLocker(
 		return nil, distributedlock.ErrNilConfig
 	}
 
-	client, err := buildRedisClient(cfg)
+	resolved := cfg.WithDefaults()
+
+	client, err := buildRedisClient(&resolved)
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building redis client")
 	}
@@ -129,7 +131,7 @@ func NewRedisLocker(
 		contendCounter: contendCounter,
 		errCounter:     errCounter,
 		latencyHist:    latencyHist,
-		keyPrefix:      cfg.KeyPrefix,
+		keyPrefix:      resolved.KeyPrefix,
 	}, nil
 }
 

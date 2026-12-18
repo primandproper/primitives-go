@@ -151,17 +151,18 @@ func NewPool(ctx context.Context, cfg *PoolConfig, provider messagequeue.Consume
 		return nil, ErrNilHandler
 	}
 
-	cfg.EnsureDefaults()
+	// The Pool keeps the defaulted copy; the caller's config is never written.
+	resolved := cfg.WithDefaults()
 
 	p := &Pool{
-		cfg:        *cfg,
+		cfg:        resolved,
 		handler:    handler,
 		clock:      clock.NewClock(),
 		work:       make(chan *message),
 		noMoreWork: make(chan struct{}),
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
-		topicAttr:  metric.WithAttributes(attribute.String(keys.TopicKey, cfg.Topic)),
+		topicAttr:  metric.WithAttributes(attribute.String(keys.TopicKey, resolved.Topic)),
 	}
 	for _, opt := range opts {
 		if opt != nil {

@@ -82,9 +82,12 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *Config) EnsureDefaults() {
-	cfg.CircuitBreaker.EnsureDefaults()
+// WithDefaults returns a copy of cfg with its circuit breaker's defaults
+// applied. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
 }
 
 // ValidateWithContext validates a Config.
@@ -98,7 +101,16 @@ func (cfg *Config) EnsureDefaults() {
 // The selection is read normalized, matching dispatch: a "SENDGRID" that
 // knownProvider accepts and NewEmailer dispatches on would otherwise skip the
 // very block it is about to use.
+//
+// It validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return resolved.validate(ctx)
+}
+
+// validate checks a config whose defaults have already been applied.
+func (cfg *Config) validate(ctx context.Context) error {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 
 	return validation.ValidateStructWithContext(
@@ -136,7 +148,8 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 	o := newOptions(opts)
 	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is theirs.
+	resolved := cfg.WithDefaults()
 
 	circuitBreaker := o.circuitBreaker
 	if circuitBreaker == nil {
@@ -144,7 +157,7 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 
 		// Built into a variable and returned only once its error is known to be
 		// nil, per the nil-in-interface trap.
-		circuitBreaker, breakerErr = circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker,
+		circuitBreaker, breakerErr = circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker,
 			circuitbreakingcfg.WithLogger(o.logger),
 			circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
 		if breakerErr != nil {
@@ -155,11 +168,11 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 	// The provider is checked before the rest of the config so an unrecognized
 	// one reports ErrUnknownProvider rather than whichever sub-config happened
 	// to be missing as a consequence.
-	if !knownProvider(cfg.Provider) {
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "email provider %q", cfg.Provider)
+	if !knownProvider(resolved.Provider) {
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "email provider %q", resolved.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.validate(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating email config")
 	}
 
@@ -173,23 +186,23 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 		err     error
 	)
 
-	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
+	switch strings.ToLower(strings.TrimSpace(resolved.Provider)) {
 	case ProviderSendgrid:
-		emailer, err = sendgrid.NewSendGridEmailer(cfg.Sendgrid, client, circuitBreaker, sendgrid.WithLogger(logger), sendgrid.WithTracerProvider(tracerProvider), sendgrid.WithMetricsProvider(metricsProvider))
+		emailer, err = sendgrid.NewSendGridEmailer(resolved.Sendgrid, client, circuitBreaker, sendgrid.WithLogger(logger), sendgrid.WithTracerProvider(tracerProvider), sendgrid.WithMetricsProvider(metricsProvider))
 	case ProviderMailgun:
-		emailer, err = mailgun.NewMailgunEmailer(cfg.Mailgun, client, circuitBreaker, mailgun.WithLogger(logger), mailgun.WithTracerProvider(tracerProvider), mailgun.WithMetricsProvider(metricsProvider))
+		emailer, err = mailgun.NewMailgunEmailer(resolved.Mailgun, client, circuitBreaker, mailgun.WithLogger(logger), mailgun.WithTracerProvider(tracerProvider), mailgun.WithMetricsProvider(metricsProvider))
 	case ProviderMailjet:
-		emailer, err = mailjet.NewMailjetEmailer(cfg.Mailjet, client, circuitBreaker, mailjet.WithLogger(logger), mailjet.WithTracerProvider(tracerProvider), mailjet.WithMetricsProvider(metricsProvider))
+		emailer, err = mailjet.NewMailjetEmailer(resolved.Mailjet, client, circuitBreaker, mailjet.WithLogger(logger), mailjet.WithTracerProvider(tracerProvider), mailjet.WithMetricsProvider(metricsProvider))
 	case ProviderResend:
-		emailer, err = resend.NewResendEmailer(cfg.Resend, client, circuitBreaker, resend.WithLogger(logger), resend.WithTracerProvider(tracerProvider), resend.WithMetricsProvider(metricsProvider))
+		emailer, err = resend.NewResendEmailer(resolved.Resend, client, circuitBreaker, resend.WithLogger(logger), resend.WithTracerProvider(tracerProvider), resend.WithMetricsProvider(metricsProvider))
 	case ProviderPostmark:
-		emailer, err = postmark.NewPostmarkEmailer(cfg.Postmark, client, circuitBreaker, postmark.WithLogger(logger), postmark.WithTracerProvider(tracerProvider), postmark.WithMetricsProvider(metricsProvider))
+		emailer, err = postmark.NewPostmarkEmailer(resolved.Postmark, client, circuitBreaker, postmark.WithLogger(logger), postmark.WithTracerProvider(tracerProvider), postmark.WithMetricsProvider(metricsProvider))
 	case ProviderSES:
-		emailer, err = ses.NewSESEmailer(ctx, cfg.SES, client, circuitBreaker, nil, ses.WithLogger(logger), ses.WithTracerProvider(tracerProvider), ses.WithMetricsProvider(metricsProvider))
+		emailer, err = ses.NewSESEmailer(ctx, resolved.SES, client, circuitBreaker, nil, ses.WithLogger(logger), ses.WithTracerProvider(tracerProvider), ses.WithMetricsProvider(metricsProvider))
 	case ProviderNoop:
 		emailer, err = noop.NewEmailer()
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "email provider %q", cfg.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "email provider %q", resolved.Provider)
 	}
 
 	if err != nil {

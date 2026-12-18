@@ -2,7 +2,9 @@ package cachecfg
 
 import (
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/cache"
 	"github.com/primandproper/primitives-go/v3/cache/memory"
@@ -12,6 +14,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -369,4 +372,100 @@ func TestNewCache_nilInterfaceOnError(T *testing.T) {
 		must.Error(t, err)
 		test.True(t, c == nil, test.Sprintf("expected a nil cache.Cache, got a non-nil interface holding %T", c))
 	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderMemory}.WithDefaults()
+
+		test.EqOp(t, DefaultEvictionPolicy, cfg.EvictionPolicy)
+		must.NotNil(t, cfg.Expiry)
+		test.EqOp(t, DefaultExpiry, *cfg.Expiry)
+		must.NotNil(t, cfg.JanitorInterval)
+		test.EqOp(t, DefaultJanitorInterval, *cfg.JanitorInterval)
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("keeps an explicit zero", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Provider:        ProviderMemory,
+			Expiry:          pointer.To(time.Duration(0)),
+			JanitorInterval: pointer.To(time.Duration(0)),
+		}.WithDefaults()
+
+		test.EqOp(t, time.Duration(0), *cfg.Expiry)
+		test.EqOp(t, time.Duration(0), *cfg.JanitorInterval)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderMemory}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderMemory}, cfg)
+	})
+}
+
+// The defaults used to be struct tags, so they held only for a config read
+// from the environment. These are the two hand-built configs that broke.
+func TestNewCache_HandBuilt(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a bounded memory cache naming no eviction policy", func(t *testing.T) {
+		t.Parallel()
+
+		c, err := NewCache[example](t.Context(), &Config{Provider: ProviderMemory, MaxEntries: 10})
+		must.NoError(t, err)
+		test.NotNil(t, c)
+	})
+
+	T.Run("a memory cache gets the documented expiry and sweep", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderMemory}
+
+		c, err := NewCache[example](t.Context(), cfg)
+		must.NoError(t, err)
+		test.NotNil(t, c)
+
+		// The constructor defaulted a copy; the caller's config is as written.
+		test.Eq(t, &Config{Provider: ProviderMemory}, cfg)
+	})
+}
+
+func TestNewCache_ConcurrentOnOneConfig(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Provider:   ProviderMemory,
+		MaxEntries: 10,
+	}
+
+	const builders = 8
+
+	var wg sync.WaitGroup
+	errs := make(chan error, builders)
+
+	for range builders {
+		wg.Go(func() {
+			_, err := NewCache[example](t.Context(), cfg)
+			errs <- err
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		test.NoError(t, err)
+	}
+
+	test.Eq(t, &Config{Provider: ProviderMemory, MaxEntries: 10}, cfg)
 }

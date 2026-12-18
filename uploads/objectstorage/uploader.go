@@ -56,25 +56,38 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates the Config. It first canonicalizes Provider (trim + lowercase) so
-// validation, the conditional sub-config rules, and dispatch in selectBucket all agree — otherwise
-// a value like "S3" or " s3 " would fail validation yet dispatch cleanly.
+// WithDefaults returns a copy of c with its circuit breaker's defaults applied.
+// None of the provider sub-configs carries a default of its own. It never
+// modifies c.
+func (c Config) WithDefaults() Config {
+	c.CircuitBreaker = c.CircuitBreaker.WithDefaults()
+
+	return c
+}
+
+// ValidateWithContext validates the Config with its defaults applied. It first
+// canonicalizes Provider (trim + lowercase) so validation, the conditional
+// sub-config rules, and dispatch in selectBucket all agree — otherwise a value
+// like "S3" or " s3 " would fail validation yet dispatch cleanly. Both that and
+// the release of unconfigured sub-configs below happen to the copy validation
+// reads; c itself is not rewritten.
 func (c *Config) ValidateWithContext(ctx context.Context) error {
-	c.Provider = strings.TrimSpace(strings.ToLower(c.Provider))
+	resolved := c.WithDefaults()
+	resolved.Provider = strings.TrimSpace(strings.ToLower(resolved.Provider))
 
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled
 	// in, so the Nil rules below read "the operator configured this" rather than
 	// "env parsing ran".
-	cfgnorm.ZeroToNil(&c.FilesystemConfig)
-	cfgnorm.ZeroToNil(&c.R2Config)
-	cfgnorm.ZeroToNil(&c.BackblazeB2Config)
+	cfgnorm.ZeroToNil(&resolved.FilesystemConfig)
+	cfgnorm.ZeroToNil(&resolved.R2Config)
+	cfgnorm.ZeroToNil(&resolved.BackblazeB2Config)
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.BucketName, validation.Required),
-		validation.Field(&c.Provider, validation.Required, validation.In(S3Provider, FilesystemProvider, MemoryProvider, GCPCloudStorageProvider, R2Provider, BackblazeB2Provider)),
-		validation.Field(&c.FilesystemConfig, validation.When(c.Provider == FilesystemProvider, validation.Required).Else(validation.Nil)),
-		validation.Field(&c.R2Config, validation.When(c.Provider == R2Provider, validation.Required).Else(validation.Nil)),
-		validation.Field(&c.BackblazeB2Config, validation.When(c.Provider == BackblazeB2Provider, validation.Required).Else(validation.Nil)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.BucketName, validation.Required),
+		validation.Field(&resolved.Provider, validation.Required, validation.In(S3Provider, FilesystemProvider, MemoryProvider, GCPCloudStorageProvider, R2Provider, BackblazeB2Provider)),
+		validation.Field(&resolved.FilesystemConfig, validation.When(resolved.Provider == FilesystemProvider, validation.Required).Else(validation.Nil)),
+		validation.Field(&resolved.R2Config, validation.When(resolved.Provider == R2Provider, validation.Required).Else(validation.Nil)),
+		validation.Field(&resolved.BackblazeB2Config, validation.When(resolved.Provider == BackblazeB2Provider, validation.Required).Else(validation.Nil)),
 	)
 }
 
@@ -84,20 +97,24 @@ func NewUploadManager(ctx context.Context, cfg *Config, opts ...Option) (*Upload
 		return nil, ErrNilConfig
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written to.
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "upload manager provided invalid config")
 	}
 
 	o := newOptions(opts)
 
-	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(o.logger), circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
+	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(o.logger), circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "initializing upload manager circuit breaker")
 	}
 
-	serviceName := fmt.Sprintf("%s_uploader", cfg.BucketName)
+	serviceName := fmt.Sprintf("%s_uploader", resolved.BucketName)
 
-	instruments, err := newInstruments(o.metricsProvider, cfg.BucketName)
+	instruments, err := newInstruments(o.metricsProvider, resolved.BucketName)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +125,7 @@ func NewUploadManager(ctx context.Context, cfg *Config, opts ...Option) (*Upload
 		instruments:    instruments,
 	}
 
-	if err = u.selectBucket(ctx, cfg); err != nil {
+	if err = u.selectBucket(ctx, &resolved); err != nil {
 		return nil, platformerrors.Wrap(err, "initializing bucket")
 	}
 

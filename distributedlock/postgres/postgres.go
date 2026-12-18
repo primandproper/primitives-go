@@ -66,10 +66,7 @@ func NewPostgresLocker(
 		return nil, platformerrors.New("database client does not expose raw access required for advisory locks")
 	}
 
-	connWaitTimeout := cfg.ConnWaitTimeout
-	if connWaitTimeout == 0 {
-		connWaitTimeout = DefaultConnWaitTimeout
-	}
+	resolved := cfg.WithDefaults()
 
 	o := newOptions(opts)
 
@@ -111,9 +108,9 @@ func NewPostgresLocker(
 		contendCounter:  contendCounter,
 		errCounter:      errCounter,
 		latencyHist:     latencyHist,
-		namespace:       cfg.Namespace,
+		namespace:       resolved.Namespace,
 		outstanding:     make(map[string]*lock),
-		connWaitTimeout: connWaitTimeout,
+		connWaitTimeout: resolved.ConnWaitTimeout,
 	}, nil
 }
 

@@ -291,14 +291,13 @@ func TestPoolOptions(T *testing.T) {
 	})
 }
 
-func TestPoolConfig_EnsureDefaults(T *testing.T) {
+func TestPoolConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills unset knobs", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &jobs.PoolConfig{Topic: testTopic}
-		cfg.EnsureDefaults()
+		cfg := jobs.PoolConfig{Topic: testTopic}.WithDefaults()
 
 		test.EqOp(t, jobs.DefaultConcurrency, cfg.Concurrency)
 		test.Positive(t, cfg.Retry.MaxAttempts)
@@ -308,10 +307,34 @@ func TestPoolConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves set knobs alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &jobs.PoolConfig{Topic: testTopic, Concurrency: 3}
-		cfg.EnsureDefaults()
+		cfg := jobs.PoolConfig{Topic: testTopic, Concurrency: 3}.WithDefaults()
 
 		test.EqOp(t, 3, cfg.Concurrency)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := jobs.PoolConfig{Topic: testTopic}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, jobs.PoolConfig{Topic: testTopic}, cfg)
+	})
+}
+
+func TestPoolConfig_ValidateWithContext(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a topic is all it needs", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, (&jobs.PoolConfig{Topic: testTopic}).ValidateWithContext(t.Context()))
+	})
+
+	T.Run("a negative concurrency is refused rather than defaulted", func(t *testing.T) {
+		t.Parallel()
+
+		test.Error(t, (&jobs.PoolConfig{Topic: testTopic, Concurrency: -1}).ValidateWithContext(t.Context()))
 	})
 }
 

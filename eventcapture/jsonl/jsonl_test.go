@@ -85,14 +85,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills unset knobs", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Path: "capture.jsonl"}
-		cfg.EnsureDefaults()
+		cfg := Config{Path: "capture.jsonl"}.WithDefaults()
 		test.EqOp(t, DefaultMaxBytes, cfg.MaxBytes)
 		test.EqOp(t, DefaultMaxFiles, cfg.MaxFiles)
 	})
@@ -100,10 +99,24 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves set knobs alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Path: "capture.jsonl", MaxBytes: 17, MaxFiles: 3}
-		cfg.EnsureDefaults()
+		cfg := Config{Path: "capture.jsonl", MaxBytes: 17, MaxFiles: 3}.WithDefaults()
 		test.EqOp(t, int64(17), cfg.MaxBytes)
 		test.EqOp(t, 3, cfg.MaxFiles)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Path: "capture.jsonl"}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Path: "capture.jsonl"}, cfg)
+	})
+
+	T.Run("a negative knob fails validation", func(t *testing.T) {
+		t.Parallel()
+
+		test.Error(t, (&Config{Path: "capture.jsonl", MaxFiles: -1}).ValidateWithContext(t.Context()))
 	})
 }
 

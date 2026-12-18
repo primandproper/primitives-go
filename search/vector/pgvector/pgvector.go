@@ -88,21 +88,19 @@ func NewIndex[T any](
 	if db == nil {
 		return nil, vectorsearch.ErrNilDatabaseClient
 	}
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	resolved := cfg.WithDefaults()
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating pgvector config")
 	}
 	if !validIdentifier(indexName) {
 		return nil, platformerrors.Wrapf(ErrInvalidIdentifier, "index name %q", indexName)
 	}
-	metaCol := cfg.MetadataColumn
-	if metaCol == "" {
-		metaCol = "metadata"
-	}
+	metaCol := resolved.MetadataColumn
 	if !validIdentifier(metaCol) {
 		return nil, platformerrors.Wrapf(ErrInvalidIdentifier, "metadata column %q", metaCol)
 	}
 
-	op, ops, err := operatorAndOpClass(cfg.Metric)
+	op, ops, err := operatorAndOpClass(resolved.Metric)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +149,7 @@ func NewIndex[T any](
 		quotedMetadataCol: dialect.Postgres.QuoteIdentifier(metaCol),
 		distanceOperator:  op,
 		indexOpsClass:     ops,
-		dimension:         cfg.Dimension,
+		dimension:         resolved.Dimension,
 	}
 
 	if migrateErr := im.ensureTable(ctx); migrateErr != nil {

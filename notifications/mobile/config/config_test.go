@@ -118,6 +118,17 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		}
 		test.NoError(t, cfg.ValidateWithContext(ctx))
 	})
+
+	// Releasing an empty APNs block is a normalization of the copy being
+	// validated, not of the caller's config.
+	T.Run("leaves an empty APNs block where it was", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderFCM, APNs: &apns.Config{}, FCM: &fcm.Config{}}
+
+		test.NoError(t, cfg.ValidateWithContext(ctx))
+		test.NotNil(t, cfg.APNs)
+	})
 }
 
 func TestConfig_NewPushSender(T *testing.T) {
@@ -152,14 +163,19 @@ func TestConfig_NewPushSender(T *testing.T) {
 		t.Parallel()
 
 		credsPath := createTestFCMCredsFile(t)
-		cfg := Config{
-			Provider: ProviderFCM,
-			APNs:     nil,
-			FCM:      &fcm.Config{CredentialsPath: credsPath},
+		newConfig := func() Config {
+			return Config{
+				Provider: ProviderFCM,
+				APNs:     &apns.Config{},
+				FCM:      &fcm.Config{CredentialsPath: credsPath},
+			}
 		}
+		cfg := newConfig()
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
+		// The caller's config is as written, its unused APNs block included.
+		test.Eq(t, newConfig(), cfg)
 		// iOS is not configured, so it should report as unsupported.
 		err = sender.SendPush(ctx, "ios", "token", mobile.PushMessage{Title: "title", Body: "body"})
 		test.Error(t, err)
@@ -237,14 +253,19 @@ func TestConfig_NewPushSender(T *testing.T) {
 		t.Parallel()
 
 		credsPath := createTestFCMCredsFile(t)
-		cfg := Config{
-			Provider: ProviderFCM,
-			APNs:     nil,
-			FCM:      &fcm.Config{CredentialsPath: credsPath},
+		newConfig := func() Config {
+			return Config{
+				Provider: ProviderFCM,
+				APNs:     &apns.Config{},
+				FCM:      &fcm.Config{CredentialsPath: credsPath},
+			}
 		}
+		cfg := newConfig()
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
+		// The caller's config is as written, its unused APNs block included.
+		test.Eq(t, newConfig(), cfg)
 	})
 
 	T.Run("with apns_fcm provider and both valid configs returns multi-platform sender", func(t *testing.T) {

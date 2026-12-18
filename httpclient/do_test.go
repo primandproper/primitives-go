@@ -19,7 +19,6 @@ func TestRegisterHTTPClient(T *testing.T) {
 		i := do.New()
 
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 		do.ProvideValue(i, cfg)
 
 		test.NotPanic(t, func() {
@@ -37,7 +36,6 @@ func TestRegisterHTTPClient(T *testing.T) {
 		i := do.New()
 
 		cfg := &Config{Timeout: time.Second}
-		cfg.EnsureDefaults()
 		do.ProvideValue(i, cfg)
 
 		test.NotPanic(t, func() {

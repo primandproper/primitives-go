@@ -62,15 +62,16 @@ func NewRelyingParty(ctx context.Context, cfg *Config, store SessionStore, opts 
 		return nil, ErrNilStore
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is theirs.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating webauthn config")
 	}
 
 	o := newOptions(opts)
 
-	w, err := gowebauthn.New(cfg.protocolConfig())
+	w, err := gowebauthn.New(resolved.protocolConfig())
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building webauthn relying party")
 	}
@@ -86,7 +87,7 @@ func NewRelyingParty(ctx context.Context, cfg *Config, store SessionStore, opts 
 		clock:           o.clock,
 		o11y:            observability.NewObserver(serviceName, o.logger, o.tracerProvider),
 		instruments:     instruments,
-		ceremonyTimeout: cfg.CeremonyTimeout,
+		ceremonyTimeout: resolved.CeremonyTimeout,
 	}, nil
 }
 

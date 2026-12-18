@@ -9,14 +9,13 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("supplies a ceremony timeout", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, DefaultCeremonyTimeout, cfg.CeremonyTimeout)
 	})
@@ -24,10 +23,18 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves a configured timeout alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{CeremonyTimeout: 30 * time.Second}
-		cfg.EnsureDefaults()
+		cfg := Config{CeremonyTimeout: 30 * time.Second}.WithDefaults()
 
 		test.EqOp(t, 30*time.Second, cfg.CeremonyTimeout)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{RPID: "example.com"}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{RPID: "example.com"}, cfg)
 	})
 }
 

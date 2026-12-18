@@ -73,9 +73,18 @@ The Makefile `THIS` variable must be the full module path (`github.com/primandpr
 
 **Interface + multi-implementation:** Most packages define an interface with multiple implementations selected by config. Examples: `cache.Cache[T]` (Redis, memory), `logging.Logger` (slog, zap, zerolog), `secrets.SecretSource` (env, GCP, AWS SSM), `uploads` (S3, GCS, filesystem).
 
-**Config structs:** Each major package has a `config` subpackage using `env:` struct tags and `ValidateWithContext()` via `go-ozzo/ozzo-validation`. Most, but not all, also have `EnsureDefaults()` — packages whose defaults are expressible as `envDefault:` tags use those instead.
+**Config structs:** Each major package has a `config` subpackage using `env:` struct tags and `ValidateWithContext()` via `go-ozzo/ozzo-validation`. A config struct is plain data the library never writes to, and each default has exactly one home:
 
-Constructors call the validation their config defines, and apply defaults *before* validating: an unset field that has a documented default is not a validation failure, and validating first turns the common case into one. Selecting an implementation is deliberate — an unrecognized provider name returns `ErrUnknownProvider` rather than a working-looking noop. Where a noop is genuinely wanted it has to be named.
+- `func (c Config) WithDefaults() Config` returns a copy with every unset field given its default, recursing into sub-configs. It copies a pointer sub-config before defaulting it, so it never writes through a pointer the caller holds. A config with no defaults has no `WithDefaults`.
+- `ValidateWithContext` validates `c.WithDefaults()`, so a field left to its default is never the failure, and `config.Validate` after `LoadFrom*` works for every config.
+- Constructors do `resolved := cfg.WithDefaults()` and read only `resolved` from then on. They never write to the config they were given. A `*Config` shared by two constructors, or rendered back out with `Render*` afterwards, is exactly what the caller wrote.
+- No `envDefault:` tags in this module's configs. Defaults are Go constants applied by `WithDefaults`, so they hold for env, file and hand-built configs alike. The loader still honours the tag for an application's own structs. `config/envvars` reads `WithDefaults` defaults from the values passed as `Options.Defaults`.
+- Where zero is a legitimate setting distinct from "unset", the field is a pointer: nil takes the default, and an explicit zero is kept (`cachecfg.Config.Expiry`, the database pool settings, `SweepInterval`).
+- Only an unset field is defaulted. A set but invalid value, such as a negative where non-negative is required, is a validation error. Nothing clamps silently.
+
+`config/conformance_test.go` enforces this over every config type in the module. A new config type goes in its table.
+
+Selecting an implementation is deliberate: an unrecognized provider name returns `ErrUnknownProvider` rather than a working-looking noop. Where a noop is genuinely wanted, it has to be named.
 
 **OpenTelemetry throughout:** Database, HTTP, gRPC, and messaging all instrument with OTel for traces, metrics, and logs.
 

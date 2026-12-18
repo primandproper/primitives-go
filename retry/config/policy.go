@@ -39,9 +39,11 @@ const (
 // wait, while a fleet writing wake-up times wants retry.Full to spread them —
 // so the shared part is the schedule and the caller decides how to perturb it.
 // ScheduledDelayFor is the second of those, for callers that cannot sleep.
-// Callers pass a Config that has been through EnsureDefaults; DelayFor does not
-// mutate its argument.
+// cfg's defaults are applied here, so a zero Config schedules the documented
+// backoff rather than none.
 func DelayFor(cfg Config, attempt uint) time.Duration {
+	cfg = cfg.WithDefaults()
+
 	if attempt < 1 {
 		attempt = 1
 	}
@@ -112,8 +114,16 @@ type ExponentialBackoffPolicy struct {
 // Name it. A Config is embedded in most of the packages here that talk over a
 // network, so a deployment runs many of these at once and an unnamed one's
 // attempts land in the same counter as everyone else's.
+//
+// cfg's defaults are applied and the result validated, so the zero Config is
+// the documented schedule and a negative delay or a shrinking multiplier is an
+// error.
 func NewExponentialBackoffPolicy(cfg Config, opts ...Option) (*ExponentialBackoffPolicy, error) {
-	cfg.EnsureDefaults()
+	cfg = cfg.WithDefaults()
+
+	if err := cfg.validate(); err != nil {
+		return nil, platformerrors.Wrap(err, "validating retry config")
+	}
 
 	o := newOptions(opts)
 
@@ -236,7 +246,7 @@ func (e *ExponentialBackoffPolicy) wait(ctx context.Context, op observability.Op
 // exhausted reports a loop that spent every attempt it had.
 //
 // A loop with no error to report never ran — MaxAttempts is at least 1 after
-// EnsureDefaults, so this is unreachable — and nil is the honest answer either
+// WithDefaults, so this is unreachable — and nil is the honest answer either
 // way.
 func (e *ExponentialBackoffPolicy) exhausted(ctx context.Context, op observability.Operation, attempts uint, lastErr error) error {
 	op.SpanOnly(attemptsKey, attempts)

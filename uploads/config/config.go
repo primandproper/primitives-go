@@ -26,9 +26,19 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct.
+// WithDefaults returns a copy of cfg with its storage config's defaults
+// applied. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.Storage = cfg.Storage.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates a Config struct with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Storage),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Storage),
 	)
 }

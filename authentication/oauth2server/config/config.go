@@ -134,7 +134,8 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills in zero fields.
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg.
 //
 // The lifetimes are defaulted here as well as in the Server so that a Config
 // reads as what it will actually do, rather than as a set of zeroes whose
@@ -142,41 +143,49 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // defaulted on the same terms, but need a pointer to do it: only a nil is
 // unset, so a zero reaching this method is a deployment asking for no sweeper,
 // or for registrations that never lapse, and is left alone.
-func (cfg *Config) EnsureDefaults() {
+func (cfg Config) WithDefaults() Config {
 	if cfg.AuthorizationCodeTTL == 0 {
 		cfg.AuthorizationCodeTTL = oauth2server.DefaultAuthorizationCodeTTL
 	}
+
 	if cfg.AccessTokenTTL == 0 {
 		cfg.AccessTokenTTL = oauth2server.DefaultAccessTokenTTL
 	}
+
 	if cfg.RefreshTokenTTL == 0 {
 		cfg.RefreshTokenTTL = oauth2server.DefaultRefreshTokenTTL
 	}
+
 	if cfg.ClientRegistrationTTL == nil {
 		cfg.ClientRegistrationTTL = pointer.To(oauth2server.DefaultClientRegistrationTTL)
 	}
+
 	cfg.SweepInterval = cfgnorm.EnsureSweepInterval(cfg.SweepInterval, oauth2server.DefaultSweepInterval)
 
 	if cfg.Provider == "" {
 		cfg.Provider = ProviderMemory
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates cfg with its defaults applied.
 //
 // The issuer is not validated here beyond being present. Whether it is a legal
 // issuer is oauth2server.NewServer's answer, and duplicating the rule would
 // create a second place for it to be wrong — NewStore does not need one at all.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.AuthorizationCodeTTL, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.AccessTokenTTL, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.RefreshTokenTTL, validation.Min(time.Duration(0))),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.AuthorizationCodeTTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.AccessTokenTTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.RefreshTokenTTL, validation.Min(time.Duration(0))),
 		// Min reads through the pointer and has nothing to say about a nil or
 		// a zero, so the rule refuses exactly the negatives the option would
 		// otherwise have folded into zero.
-		validation.Field(&cfg.ClientRegistrationTTL, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.SweepInterval, cfgnorm.SweepIntervalRule),
+		validation.Field(&resolved.ClientRegistrationTTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.SweepInterval, cfgnorm.SweepIntervalRule),
 	)
 }
 
@@ -199,16 +208,17 @@ func NewStore(ctx context.Context, cfg *Config, opts ...Option) (oauth2server.St
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is theirs.
+	resolved := cfg.WithDefaults()
 
-	if p := cfgnorm.Provider(cfg.Provider); p != ProviderMemory {
+	if p := cfgnorm.Provider(resolved.Provider); p != ProviderMemory {
 		return nil, errors.Wrapf(errors.ErrUnknownProvider,
 			"oauth2 server store provider %q: this config builds the in-memory store only, "+
 				"and a SQL-backed one is built by platform-go's "+
-				"authentication/oauth2serverstore/config", cfg.Provider)
+				"authentication/oauth2serverstore/config", resolved.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating oauth2 server config")
 	}
 
@@ -217,7 +227,7 @@ func NewStore(ctx context.Context, cfg *Config, opts ...Option) (oauth2server.St
 		oauth2memory.WithTracerProvider(o.tracerProvider),
 		// Bound to the caller's context: the sweep stops when whatever scope
 		// owns this store does.
-		oauth2memory.WithSweeper(ctx, pointer.Dereference(cfg.SweepInterval)),
+		oauth2memory.WithSweeper(ctx, pointer.Dereference(resolved.SweepInterval)),
 	}, o.memoryStore...)...), nil
 }
 
@@ -246,13 +256,13 @@ func NewServer(
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating oauth2 server config")
 	}
 
-	return oauth2server.NewServer(cfg.Issuer, store, authenticator, cfg.serverOptions(o)...)
+	return oauth2server.NewServer(resolved.Issuer, store, authenticator, resolved.serverOptions(o)...)
 }
 
 // serverOptions renders the Config as server options, ahead of whatever the

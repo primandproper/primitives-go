@@ -71,20 +71,38 @@ var providers = []string{ProviderSegment, ProviderPostHog, ProviderNoop}
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *SourceConfig) EnsureDefaults() {
-	cfg.CircuitBreaker.EnsureDefaults()
+// WithDefaults returns a copy of cfg with its circuit breaker's defaults
+// applied. It never modifies cfg.
+func (cfg SourceConfig) WithDefaults() SourceConfig {
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
 }
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *Config) EnsureDefaults() {
-	cfg.SourceConfig.EnsureDefaults()
+// WithDefaults returns a copy of cfg with the defaults applied to the root
+// source and to every proxy source. It never modifies cfg: the proxy sources
+// are a map of pointers, so the copy gets a map of its own holding defaulted
+// copies of each source, and nothing is written through the caller's pointers.
+func (cfg Config) WithDefaults() Config {
+	cfg.SourceConfig = cfg.SourceConfig.WithDefaults()
 
-	for _, src := range cfg.ProxySources {
-		if src != nil {
-			src.EnsureDefaults()
+	if cfg.ProxySources != nil {
+		sources := make(ProxySourcesConfig, len(cfg.ProxySources))
+		for name, src := range cfg.ProxySources {
+			if src == nil {
+				sources[name] = nil
+
+				continue
+			}
+
+			defaulted := src.WithDefaults()
+			sources[name] = &defaulted
 		}
+
+		cfg.ProxySources = sources
 	}
+
+	return cfg
 }
 
 // ToMap returns the configured sources keyed by name, skipping nil entries. It
@@ -110,6 +128,13 @@ func (p ProxySourcesConfig) ToMap() map[string]*SourceConfig {
 // validation.When guard alone stops the Required rule and nothing else, so both
 // providers' credentials were required at once and no source could load.
 func (cfg *SourceConfig) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return resolved.validate(ctx)
+}
+
+// validate checks a source whose defaults have already been applied.
+func (cfg *SourceConfig) validate(ctx context.Context) error {
 	provider := cfgnorm.Provider(cfg.Provider)
 
 	return validation.ValidateStructWithContext(ctx, cfg,
@@ -127,19 +152,21 @@ func (cfg *SourceConfig) ValidateWithContext(ctx context.Context) error {
 	)
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates a Config struct with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
 	// The root source goes through the same rules as every proxy source rather than
 	// a restatement of them, which is what let the two drift: this one accepted an
 	// empty provider and fell through to a noop, while the proxy sources required
 	// one to be named.
-	if err := cfg.SourceConfig.ValidateWithContext(ctx); err != nil {
+	if err := resolved.validate(ctx); err != nil {
 		return err
 	}
 
 	// Each configured proxy source must itself be valid.
-	for name, src := range cfg.ProxySources.ToMap() {
-		if err := src.ValidateWithContext(ctx); err != nil {
+	for name, src := range resolved.ProxySources.ToMap() {
+		if err := src.validate(ctx); err != nil {
 			return errors.Wrapf(err, "validating %q proxy source", name)
 		}
 	}
@@ -165,9 +192,10 @@ func (cfg *SourceConfig) NewCollector(
 		return nil, errors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the receiver is the caller's.
+	resolved := cfg.WithDefaults()
 
-	provider, err := cfgnorm.SelectProvider(cfg.Provider, providers, "analytics provider")
+	provider, err := cfgnorm.SelectProvider(resolved.Provider, providers, "analytics provider")
 	if err != nil {
 		return nil, err
 	}
@@ -175,36 +203,36 @@ func (cfg *SourceConfig) NewCollector(
 	// Validated here as well as at the composition root, because a proxy source
 	// is built straight from its own SourceConfig: the credentials rules were
 	// reachable only for whoever validated the whole tree first.
-	if err = cfg.ValidateWithContext(ctx); err != nil {
+	if err = resolved.validate(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating analytics config")
 	}
 
-	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
+	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create analytics circuit breaker")
 	}
 
 	switch provider {
 	case ProviderSegment:
-		if cfg.Segment == nil {
+		if resolved.Segment == nil {
 			return nil, errors.New("segment provider configured but segment config is nil")
 		}
-		r, reporterErr := segment.NewEventReporter(cfg.Segment.APIToken, cb, segment.WithLogger(logger), segment.WithTracerProvider(tracerProvider), segment.WithMetricsProvider(metricsProvider))
+		r, reporterErr := segment.NewEventReporter(resolved.Segment.APIToken, cb, segment.WithLogger(logger), segment.WithTracerProvider(tracerProvider), segment.WithMetricsProvider(metricsProvider))
 		if reporterErr != nil {
 			return nil, reporterErr
 		}
 
 		return r, nil
 	case ProviderPostHog:
-		if cfg.Posthog == nil {
+		if resolved.Posthog == nil {
 			return nil, errors.New("posthog provider configured but posthog config is nil")
 		}
 		var modifiers []func(*posthogsdk.Config)
-		if cfg.Posthog.Endpoint != "" {
-			endpoint := cfg.Posthog.Endpoint
+		if resolved.Posthog.Endpoint != "" {
+			endpoint := resolved.Posthog.Endpoint
 			modifiers = append(modifiers, func(c *posthogsdk.Config) { c.Endpoint = endpoint })
 		}
-		r, reporterErr := posthog.NewEventReporter(cfg.Posthog.APIKey, cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithConfigModifiers(modifiers...))
+		r, reporterErr := posthog.NewEventReporter(resolved.Posthog.APIKey, cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithConfigModifiers(modifiers...))
 		if reporterErr != nil {
 			return nil, reporterErr
 		}
@@ -213,6 +241,6 @@ func (cfg *SourceConfig) NewCollector(
 	case ProviderNoop:
 		return noop.NewEventReporter(), nil
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "analytics provider %q", cfg.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "analytics provider %q", resolved.Provider)
 	}
 }

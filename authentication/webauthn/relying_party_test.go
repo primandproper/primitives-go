@@ -21,13 +21,21 @@ func TestNewRelyingParty(T *testing.T) {
 	T.Run("builds a relying party from a valid config", func(t *testing.T) {
 		t.Parallel()
 
-		rp, err := webauthn.NewRelyingParty(t.Context(), &webauthn.Config{
-			RPID:          testRPID,
-			RPDisplayName: "Example",
-			RPOrigins:     []string{testOrigin},
-		}, newMemoryStore())
+		newConfig := func() *webauthn.Config {
+			return &webauthn.Config{
+				RPID:          testRPID,
+				RPDisplayName: "Example",
+				RPOrigins:     []string{testOrigin},
+			}
+		}
+		cfg := newConfig()
+
+		rp, err := webauthn.NewRelyingParty(t.Context(), cfg, newMemoryStore())
 		must.NoError(t, err)
 		must.NotNil(t, rp)
+
+		// Built from a defaulted copy; the caller's config is as written.
+		test.Eq(t, newConfig(), cfg)
 
 		// The default is applied by the constructor rather than left for a
 		// ceremony to discover, so a relying party built from an empty timeout

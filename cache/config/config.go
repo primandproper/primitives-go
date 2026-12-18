@@ -20,8 +20,19 @@ import (
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
+)
+
+const (
+	// DefaultEvictionPolicy is the EvictionPolicy of a config that names none.
+	DefaultEvictionPolicy = "least_recently_used"
+	// DefaultExpiry is the Expiry of a config that leaves it unset.
+	DefaultExpiry = time.Hour
+	// DefaultJanitorInterval is the JanitorInterval of a config that leaves it
+	// unset.
+	DefaultJanitorInterval = 5 * time.Minute
 )
 
 const (
@@ -34,25 +45,29 @@ const (
 type (
 	// Config is the configuration for the cache.
 	Config struct {
-		Redis    *redis.Config `env:",init"    envPrefix:"REDIS_"        json:"redis,omitempty"    yaml:"redis,omitempty"`
-		Provider string        `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
-		// EvictionPolicy names which entry the memory provider drops once
-		// MaxEntries is reached: "least_recently_used" (alias "lru") or
-		// "oldest_written" (alias "fifo"). It is read only when MaxEntries is
-		// positive, so the default here costs an unbounded cache nothing.
-		EvictionPolicy string                    `env:"EVICTION_POLICY" envDefault:"least_recently_used" json:"evictionPolicy,omitempty"      yaml:"evictionPolicy,omitempty"`
-		CircuitBreaker circuitbreakingcfg.Config `env:",init"           envPrefix:"CIRCUIT_BREAKING_"    json:"circuitBreakerConfig,omitzero" yaml:"circuitBreakerConfig,omitempty"`
+		Redis *redis.Config `env:",init" envPrefix:"REDIS_" json:"redis,omitempty" yaml:"redis,omitempty"`
 		// Expiry is the default expiry for writes that don't specify one via
-		// cache.WithExpiry; a non-positive value means entries never expire by
-		// default.
-		Expiry time.Duration `env:"EXPIRY" envDefault:"1h" json:"expiry,omitempty" yaml:"expiry,omitempty"`
+		// cache.WithExpiry. Unset, it is DefaultExpiry; set to zero or less,
+		// entries never expire by default. It is a pointer so that the two can
+		// be told apart: EXPIRY=0 is a deployment asking for no expiry, and an
+		// absent EXPIRY is one asking for the default.
+		Expiry *time.Duration `env:"EXPIRY" json:"expiry,omitempty" yaml:"expiry,omitempty"`
 		// JanitorInterval is how often the memory provider sweeps expired
 		// entries. It is ignored by every other provider, which expire entries
-		// in the backing store rather than in this process. A non-positive
-		// value disables the sweep, leaving the memory provider's lazy
-		// eviction as the only reclaim path — see memory.WithJanitor for why
-		// that is rarely what a long-lived cache wants.
-		JanitorInterval time.Duration `env:"JANITOR_INTERVAL" envDefault:"5m" json:"janitorInterval,omitempty" yaml:"janitorInterval,omitempty"`
+		// in the backing store rather than in this process. Unset, it is
+		// DefaultJanitorInterval. Set to zero or less, it disables the sweep,
+		// leaving the memory provider's lazy eviction as the only reclaim path —
+		// see memory.WithJanitor for why that is rarely what a long-lived cache
+		// wants. It is a pointer for the reason Expiry is.
+		JanitorInterval *time.Duration `env:"JANITOR_INTERVAL" json:"janitorInterval,omitempty" yaml:"janitorInterval,omitempty"`
+		Provider        string         `env:"PROVIDER"         json:"provider,omitempty"        yaml:"provider,omitempty"`
+		// EvictionPolicy names which entry the memory provider drops once
+		// MaxEntries is reached: "least_recently_used" (alias "lru") or
+		// "oldest_written" (alias "fifo"). It defaults to DefaultEvictionPolicy,
+		// and is read only when MaxEntries is positive, so the default costs an
+		// unbounded cache nothing.
+		EvictionPolicy string                    `env:"EVICTION_POLICY" json:"evictionPolicy,omitempty" yaml:"evictionPolicy,omitempty"`
+		CircuitBreaker circuitbreakingcfg.Config `env:",init"           envPrefix:"CIRCUIT_BREAKING_"   json:"circuitBreakerConfig,omitzero" yaml:"circuitBreakerConfig,omitempty"`
 		// MaxEntries bounds how many entries the memory provider holds,
 		// dropping one per EvictionPolicy whenever a write would exceed it. It
 		// is ignored by every other provider, which bound their own storage.
@@ -70,7 +85,33 @@ var providers = []string{ProviderMemory, ProviderRedis}
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct.
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// its circuit breaker's included. It never modifies cfg, and the copy shares no
+// pointer with it that it has written through.
+//
+// The defaults hold however the config was built — from the environment, from
+// a file, or by hand — which is the point: they used to live in struct
+// tags, so a hand-built &Config{Provider: "memory"} got a cache whose entries
+// never expired and were never swept.
+func (cfg Config) WithDefaults() Config {
+	if cfg.EvictionPolicy == "" {
+		cfg.EvictionPolicy = DefaultEvictionPolicy
+	}
+
+	if cfg.Expiry == nil {
+		cfg.Expiry = pointer.To(DefaultExpiry)
+	}
+
+	if cfg.JanitorInterval == nil {
+		cfg.JanitorInterval = pointer.To(DefaultJanitorInterval)
+	}
+
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied.
 //
 // The sub-config for a provider that was not selected is skipped rather than
 // merely unguarded: ozzo validates any non-nil pointer to a Validatable once a
@@ -78,6 +119,13 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // validation.When guard alone stops the Required rule and nothing else, so
 // Redis' own rules were enforced and the memory provider could not load.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return resolved.validate(ctx)
+}
+
+// validate checks a config whose defaults have already been applied.
+func (cfg *Config) validate(ctx context.Context) error {
 	provider := cfgnorm.Provider(cfg.Provider)
 
 	return validation.ValidateStructWithContext(ctx, cfg,
@@ -135,6 +183,11 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 		return nil, err
 	}
 
+	// Everything below reads the defaulted copy. NewCache writing defaults into
+	// the caller's config was a data race between two caches built
+	// concurrently from one *Config.
+	resolved := cfg.WithDefaults()
+
 	// Resolved before the config's own rules, for the reason the provider is:
 	// ozzo's validation.Errors is a map with no Unwrap, so a caller matching
 	// memory.ErrUnknownEvictionPolicy would stop finding it the moment
@@ -142,13 +195,13 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 	// will be bounded, so an unbounded one is never failed by a policy it would
 	// not have consulted.
 	var policy memory.EvictionPolicy
-	if provider == ProviderMemory && cfg.MaxEntries > 0 {
-		if policy, err = memory.ParseEvictionPolicy(cfg.EvictionPolicy); err != nil {
+	if provider == ProviderMemory && resolved.MaxEntries > 0 {
+		if policy, err = memory.ParseEvictionPolicy(resolved.EvictionPolicy); err != nil {
 			return nil, errors.Wrap(err, "resolving cache eviction policy")
 		}
 	}
 
-	if err = cfg.ValidateWithContext(ctx); err != nil {
+	if err = resolved.validate(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating cache config")
 	}
 
@@ -160,27 +213,27 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 			memory.WithLogger(o.logger),
 			memory.WithTracerProvider(o.tracerProvider),
 			memory.WithMetricsProvider(o.metricsProvider),
-			memory.WithJanitor(ctx, cfg.JanitorInterval),
+			memory.WithJanitor(ctx, *resolved.JanitorInterval),
 		}
 
-		if cfg.MaxEntries > 0 {
-			memoryOpts = append(memoryOpts, memory.WithMaxEntries(cfg.MaxEntries, policy))
+		if resolved.MaxEntries > 0 {
+			memoryOpts = append(memoryOpts, memory.WithMaxEntries(resolved.MaxEntries, policy))
 		}
 
-		c, cacheErr := memory.NewInMemoryCache[T](cfg.Expiry, memoryOpts...)
+		c, cacheErr := memory.NewInMemoryCache[T](*resolved.Expiry, memoryOpts...)
 		if cacheErr != nil {
 			return nil, cacheErr
 		}
 
 		return c, nil
 	case ProviderRedis:
-		cb, breakerErr := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker,
+		cb, breakerErr := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker,
 			circuitbreakingcfg.WithLogger(o.logger),
 			circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
 		if breakerErr != nil {
 			return nil, errors.Wrap(breakerErr, "initializing cache circuit breaker")
 		}
-		c, cacheErr := redis.NewRedisCache[T](cfg.Redis, cfg.Expiry, cb,
+		c, cacheErr := redis.NewRedisCache[T](resolved.Redis, *resolved.Expiry, cb,
 			redis.WithLogger(o.logger),
 			redis.WithTracerProvider(o.tracerProvider),
 			redis.WithMetricsProvider(o.metricsProvider))

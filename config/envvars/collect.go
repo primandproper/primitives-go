@@ -27,9 +27,10 @@ type Variable struct {
 	// rename every constant that refers to it.
 	ConstantName string
 
-	// Default is the envDefault declared on the field this variable overrides.
-	// When the variable overrides more than one field, it is the default of the
-	// first field found.
+	// Default is what the field this variable overrides holds when the
+	// variable is unset: the envDefault declared on it, or failing that what
+	// WithDefaults makes of it on one of Options.Defaults. When the variable
+	// overrides more than one field, it is the default of the first field found.
 	Default string
 
 	// FieldPaths are the struct paths this variable overrides, each rooted at
@@ -39,9 +40,7 @@ type Variable struct {
 	FieldPaths []string
 
 	// HasDefault distinguishes a field that declares an empty default from one
-	// that declares no default at all. The two differ: an envDefault always
-	// wins over a value the config file supplied, so a field that declares one
-	// can never hold a file value.
+	// that declares no default at all.
 	HasDefault bool
 }
 
@@ -74,6 +73,8 @@ func Collect(ctx context.Context, opts Options) ([]Variable, error) {
 		entry := idx.structs[root]
 		w.walk(entry, "", entry.name, map[string]bool{}, map[string]bool{})
 	}
+
+	w.applyRuntimeDefaults(runtimeDefaults(opts.Defaults))
 
 	return w.variables(opts.Prefix)
 }
@@ -222,6 +223,29 @@ func (w *walker) record(name, path, tag string) {
 
 	if !slices.Contains(v.fieldPaths, path) {
 		v.fieldPaths = append(v.fieldPaths, path)
+	}
+}
+
+// applyRuntimeDefaults gives every variable whose field declares no tag default
+// the default WithDefaults supplies, if it supplies one. A tag default wins: it
+// is what the environment parser itself applies, before any WithDefaults runs.
+func (w *walker) applyRuntimeDefaults(defaults map[string]string) {
+	if len(defaults) == 0 {
+		return
+	}
+
+	for _, v := range w.vars {
+		if v.hasDefault {
+			continue
+		}
+
+		for _, path := range v.fieldPaths {
+			if value, found := defaults[path]; found {
+				v.defaultValue, v.hasDefault = value, true
+
+				break
+			}
+		}
 	}
 }
 

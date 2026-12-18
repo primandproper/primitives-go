@@ -13,7 +13,7 @@ type leaf struct {
 }
 
 type defaulted struct {
-	Provider string `env:"PROVIDER" envDefault:"postgres"`
+	Provider string `env:"PROVIDER"`
 	Host     string `env:"HOST"`
 }
 
@@ -39,12 +39,11 @@ func TestUnconfiguredToNil(T *testing.T) {
 		cfg := &root{}
 		must.NoError(t, env.Parse(cfg))
 
-		// The premise: ",init" leaves all three allocated, and two of them
-		// non-zero, so ZeroToNil alone would report them as configured.
+		// The premise: ",init" leaves them all allocated, and the nested one
+		// non-zero, so ZeroToNil alone would report it as configured.
 		must.NotNil(t, cfg.Leaf)
 		must.NotNil(t, cfg.Defaulted)
 		must.NotNil(t, cfg.Nested)
-		test.EqOp(t, "postgres", cfg.Defaulted.Provider)
 		must.NotNil(t, cfg.Nested.Inner)
 
 		must.NoError(t, UnconfiguredToNil(cfg))
@@ -66,7 +65,7 @@ func TestUnconfiguredToNil(T *testing.T) {
 		test.Nil(t, cfg.Defaulted)
 	})
 
-	T.Run("keeps a sub-config that only departs from a default", func(t *testing.T) {
+	T.Run("keeps a sub-config the environment named a provider for", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := &root{}
@@ -77,6 +76,15 @@ func TestUnconfiguredToNil(T *testing.T) {
 		test.EqOp(t, "mysql", cfg.Defaulted.Provider)
 	})
 
+	T.Run("keeps a sub-config configured only deep inside", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &root{Nested: &nested{Inner: &leaf{Token: "deep"}}}
+		must.NoError(t, UnconfiguredToNil(cfg))
+
+		must.NotNil(t, cfg.Nested)
+	})
+
 	T.Run("keeps a sub-config filled in by assignment rather than parsing", func(t *testing.T) {
 		t.Parallel()
 
@@ -85,17 +93,6 @@ func TestUnconfiguredToNil(T *testing.T) {
 
 		must.NotNil(t, cfg.Leaf)
 		test.EqOp(t, "assigned", cfg.Leaf.Token)
-	})
-
-	T.Run("releases a block spelling out nothing but the defaults", func(t *testing.T) {
-		t.Parallel()
-
-		// The documented edge: writing provider=postgres, which is what the
-		// type parses to anyway, configures nothing and is released.
-		cfg := &root{Defaulted: &defaulted{Provider: "postgres"}}
-		must.NoError(t, UnconfiguredToNil(cfg))
-
-		test.Nil(t, cfg.Defaulted)
 	})
 
 	T.Run("leaves non-pointer and non-struct fields alone", func(t *testing.T) {

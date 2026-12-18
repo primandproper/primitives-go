@@ -30,16 +30,24 @@ func schedulerConfig() *SchedulerConfig {
 	}
 }
 
-func TestPoolConfig_EnsureDefaults(T *testing.T) {
+func TestPoolConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in zero fields", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := poolConfig()
-		cfg.EnsureDefaults()
+		cfg := poolConfig().WithDefaults()
 
 		test.EqOp(t, jobs.DefaultConcurrency, cfg.Pool.Concurrency)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := poolConfig()
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, poolConfig(), cfg)
 	})
 }
 
@@ -50,7 +58,6 @@ func TestPoolConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := poolConfig()
-		cfg.EnsureDefaults()
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -61,7 +68,6 @@ func TestPoolConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &PoolConfig{}
-		cfg.EnsureDefaults()
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -75,9 +81,14 @@ func TestNewPool(T *testing.T) {
 	T.Run("builds a pool on the noop consumer", func(t *testing.T) {
 		t.Parallel()
 
-		p, err := NewPool(t.Context(), poolConfig(), handler)
+		cfg := poolConfig()
+
+		p, err := NewPool(t.Context(), cfg, handler)
 		must.NoError(t, err)
 		must.NotNil(t, p)
+
+		// Built from the defaulted copy; the caller's config is as written.
+		test.Eq(t, poolConfig(), cfg)
 	})
 
 	T.Run("rejects a nil config", func(t *testing.T) {
@@ -132,14 +143,13 @@ func TestNewPool(T *testing.T) {
 	})
 }
 
-func TestSchedulerConfig_EnsureDefaults(T *testing.T) {
+func TestSchedulerConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in zero fields", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := schedulerConfig()
-		cfg.EnsureDefaults()
+		cfg := schedulerConfig().WithDefaults()
 
 		test.EqOp(t, jobs.DefaultLockKeyPrefix, cfg.Scheduler.LockKeyPrefix)
 		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.Scheduler.DefaultLeaseTTL)
@@ -150,9 +160,17 @@ func TestSchedulerConfig_EnsureDefaults(T *testing.T) {
 
 		cfg := schedulerConfig()
 		cfg.Scheduler.DefaultLeaseTTL = time.Minute
-		cfg.EnsureDefaults()
 
-		test.EqOp(t, time.Minute, cfg.Scheduler.DefaultLeaseTTL)
+		test.EqOp(t, time.Minute, cfg.WithDefaults().Scheduler.DefaultLeaseTTL)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := schedulerConfig()
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, schedulerConfig(), cfg)
 	})
 }
 
@@ -163,7 +181,6 @@ func TestSchedulerConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := schedulerConfig()
-		cfg.EnsureDefaults()
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -172,7 +189,6 @@ func TestSchedulerConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := schedulerConfig()
-		cfg.EnsureDefaults()
 		cfg.Lock.Provider = "carrier-pigeon"
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -185,9 +201,14 @@ func TestNewScheduler(T *testing.T) {
 	T.Run("builds a scheduler on memory locks", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewScheduler(t.Context(), schedulerConfig(), nil)
+		cfg := schedulerConfig()
+
+		s, err := NewScheduler(t.Context(), cfg, nil)
 		must.NoError(t, err)
 		must.NotNil(t, s)
+
+		// Built from the defaulted copy; the caller's config is as written.
+		test.Eq(t, schedulerConfig(), cfg)
 	})
 
 	T.Run("rejects a nil config", func(t *testing.T) {

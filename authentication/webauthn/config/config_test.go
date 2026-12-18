@@ -43,26 +43,35 @@ func testSession(challenge string) *webauthn.SessionData {
 	}
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in the relying party's own", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, webauthn.DefaultCeremonyTimeout, cfg.RelyingParty.CeremonyTimeout)
+		test.EqOp(t, ProviderCache, cfg.Provider)
+		test.EqOp(t, cachecfg.DefaultEvictionPolicy, cfg.Cache.EvictionPolicy)
 	})
 
 	T.Run("leaves configured values alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
+		cfg := Config{}
 		cfg.RelyingParty.CeremonyTimeout = 30 * time.Second
-		cfg.EnsureDefaults()
 
-		test.EqOp(t, 30*time.Second, cfg.RelyingParty.CeremonyTimeout)
+		test.EqOp(t, 30*time.Second, cfg.WithDefaults().RelyingParty.CeremonyTimeout)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
 	})
 }
 
@@ -102,11 +111,16 @@ func TestNewSessionStore(T *testing.T) {
 	T.Run("builds the cache store", func(t *testing.T) {
 		t.Parallel()
 
-		store, err := NewSessionStore(t.Context(), testConfig())
+		cfg := testConfig()
+
+		store, err := NewSessionStore(t.Context(), cfg)
 		must.NoError(t, err)
 
 		_, ok := store.(*webauthncache.SessionStore)
 		test.True(t, ok)
+
+		// Built from a defaulted copy; the caller's config is as written.
+		test.Eq(t, testConfig(), cfg)
 
 		// It is a store that works, not merely one that was constructed.
 		must.NoError(t, store.Save(t.Context(), testSession("built"), time.Minute))
@@ -171,9 +185,13 @@ func TestNewRelyingParty(T *testing.T) {
 		store, err := NewSessionStore(t.Context(), testConfig())
 		must.NoError(t, err)
 
-		rp, err := NewRelyingParty(t.Context(), testConfig(), store)
+		cfg := testConfig()
+
+		rp, err := NewRelyingParty(t.Context(), cfg, store)
 		must.NoError(t, err)
 		must.NotNil(t, rp)
+
+		test.Eq(t, testConfig(), cfg)
 
 		// A ceremony begins, which means the relying party and the store under
 		// it were wired to each other rather than merely built.

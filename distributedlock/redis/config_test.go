@@ -32,3 +32,28 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
 }
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in the key prefix", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, DefaultKeyPrefix, Config{}.WithDefaults().KeyPrefix)
+	})
+
+	T.Run("keeps a set key prefix", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, "mine:", Config{KeyPrefix: "mine:"}.WithDefaults().KeyPrefix)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
+	})
+}

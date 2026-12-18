@@ -511,6 +511,12 @@ func TestValidateWithContext(T *testing.T) {
 		must.NoError(t, err)
 	})
 
+	T.Run("metric left to its default", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{Dimension: 3}
+		must.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
+
 	T.Run("missing dimension", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{Metric: vectorsearch.DistanceCosine}
@@ -524,6 +530,54 @@ func TestValidateWithContext(T *testing.T) {
 		err := cfg.ValidateWithContext(t.Context())
 		must.Error(t, err)
 	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}.WithDefaults()
+
+		test.EqOp(t, DefaultMetadataColumn, cfg.MetadataColumn)
+		test.EqOp(t, DefaultMetric, cfg.Metric)
+		test.EqOp(t, 3, cfg.Dimension)
+	})
+
+	T.Run("keeps what is set", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3, MetadataColumn: "payload", Metric: vectorsearch.DistanceEuclidean}
+
+		test.EqOp(t, cfg, cfg.WithDefaults())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{Dimension: 3}, cfg)
+	})
+}
+
+func TestNewIndex_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	// The constructor gets as far as building its instruments, which is after
+	// it has resolved the defaults it needs.
+	mp := newCounterProviderMock(t, map[string]counterResult{
+		"pgvector_index_upserts": {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
+	})
+
+	cfg := &Config{Dimension: 3}
+
+	_, err := NewIndex[doc](t.Context(), cfg, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+	must.Error(t, err)
+
+	test.EqOp(t, Config{Dimension: 3}, *cfg)
 }
 
 func TestPgvectorIndex_Container(T *testing.T) {

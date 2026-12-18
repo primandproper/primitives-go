@@ -20,7 +20,6 @@ func TestRegisterKeyedCircuitBreaker(T *testing.T) {
 			Base: circuitbreakingcfg.Config{Name: t.Name()},
 			Keys: []string{"123"},
 		}
-		cfg.EnsureDefaults()
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())

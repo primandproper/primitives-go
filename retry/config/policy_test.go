@@ -243,6 +243,13 @@ func TestDelayFor(T *testing.T) {
 		test.EqOp(t, DelayFor(cfg, 1), DelayFor(cfg, 0))
 	})
 
+	T.Run("applies the defaults to a zero config", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, defaultInitialDelay, DelayFor(Config{}, 1))
+		test.EqOp(t, defaultMaxDelay, DelayFor(Config{}, 100))
+	})
+
 	T.Run("does not mutate the config it is given", func(t *testing.T) {
 		t.Parallel()
 
@@ -411,5 +418,33 @@ func TestScheduledDelayFor(T *testing.T) {
 
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, 0))
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, -5))
+	})
+}
+
+func TestNewExponentialBackoffPolicy(T *testing.T) {
+	T.Parallel()
+
+	T.Run("zero config", func(t *testing.T) {
+		t.Parallel()
+
+		policy, err := NewExponentialBackoffPolicy(Config{})
+		must.NoError(t, err)
+		test.EqOp(t, Config{}.WithDefaults(), policy.config)
+	})
+
+	T.Run("negative delay is refused rather than clamped", func(t *testing.T) {
+		t.Parallel()
+
+		policy, err := NewExponentialBackoffPolicy(Config{InitialDelay: -time.Second})
+		must.Error(t, err)
+		test.Nil(t, policy)
+	})
+
+	T.Run("shrinking multiplier is refused rather than clamped", func(t *testing.T) {
+		t.Parallel()
+
+		policy, err := NewExponentialBackoffPolicy(Config{Multiplier: 0.5})
+		must.Error(t, err)
+		test.Nil(t, policy)
 	})
 }

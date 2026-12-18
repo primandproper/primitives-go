@@ -210,6 +210,14 @@ linters:
           - unused
           - contextcheck
         path: (.+)_test\.go
+      # WithDefaults takes its config by value on purpose: the copy is the
+      # guarantee that it cannot write to the caller's config, which is the
+      # whole contract (see "Config structs" in CLAUDE.md). It runs once per
+      # constructor call, so the copy costs nothing worth a pointer.
+      - linters:
+          - gocritic
+        text: "hugeParam: c(fg)? is heavy"
+        source: "\\) WithDefaults\\(\\) "
       # The Tx escape hatch is relaxed for tests and nothing else. Scoped by
       # message rather than by linter, so forbidigo's other rule — t.SkipNow,
       # which only ever appears in a test — keeps applying here.

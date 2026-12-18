@@ -128,23 +128,30 @@ func normalize(provider string) string {
 	return strings.TrimSpace(strings.ToLower(provider))
 }
 
-// EnsureDefaults fills in zero fields.
-func (cfg *Config) EnsureDefaults() {
-	if cfg.Tolerance <= 0 {
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg. A negative Tolerance or MaxBodyBytes is left for
+// validation to refuse rather than quietly replaced.
+func (cfg Config) WithDefaults() Config {
+	if cfg.Tolerance == 0 {
 		cfg.Tolerance = inbound.DefaultTolerance
 	}
 
-	if cfg.MaxBodyBytes <= 0 {
+	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = inbound.DefaultMaxBodyBytes
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config.
+// ValidateWithContext validates a Config with its defaults applied.
 //
 // It checks the normalized provider, not the raw string, because dispatch
 // lowercases and trims — validating the raw value would reject "Stripe" and
 // " stripe " that the factory happily accepts.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
+
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
 			if !slices.Contains(providers, normalize(cfg.Provider)) {
@@ -155,6 +162,8 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		})),
 		validation.Field(&cfg.Topic, validation.Required),
 		validation.Field(&cfg.Secret, validation.Required),
+		validation.Field(&cfg.Tolerance, validation.Min(time.Duration(0))),
+		validation.Field(&cfg.MaxBodyBytes, validation.Min(int64(0))),
 		validation.Field(&cfg.HMAC, validation.By(func(any) error {
 			if normalize(cfg.Provider) != ProviderHMAC {
 				return nil
@@ -192,7 +201,10 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 		return nil, platformerrors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written to.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
 
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating inbound webhook config")
@@ -267,6 +279,10 @@ func NewReceiver(ctx context.Context, cfg *Config, publishers messagequeue.Publi
 	if err != nil {
 		return nil, err
 	}
+
+	// NewVerifier has refused a nil config, and validated this one.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
 
 	publisher, err := publishers.NewPublisher(ctx, cfg.Topic)
 	if err != nil {

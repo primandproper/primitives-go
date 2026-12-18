@@ -183,10 +183,10 @@ func NewScheduler(ctx context.Context, cfg *SchedulerConfig, locker distributedl
 		return nil, ErrNilLocker
 	}
 
-	cfg.EnsureDefaults()
-
+	// The Scheduler keeps the defaulted copy; the caller's config is never
+	// written.
 	s := &Scheduler{
-		cfg:    *cfg,
+		cfg:    cfg.WithDefaults(),
 		locker: locker,
 		clock:  clock.NewClock(),
 		jobs:   map[string]*Job{},

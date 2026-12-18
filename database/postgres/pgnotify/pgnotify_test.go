@@ -39,14 +39,13 @@ func newTestListener(t *testing.T, mutate func(*Config)) *Listener {
 	return l
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills unset knobs", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := validConfig()
-		cfg.EnsureDefaults()
+		cfg := validConfig().WithDefaults()
 
 		test.EqOp(t, DefaultMinReconnectBackoff, cfg.MinReconnectBackoff)
 		test.EqOp(t, DefaultMaxReconnectBackoff, cfg.MaxReconnectBackoff)
@@ -58,23 +57,19 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 		cfg := validConfig()
 		cfg.MinReconnectBackoff = time.Second
 		cfg.MaxReconnectBackoff = time.Minute
-		cfg.EnsureDefaults()
+		resolved := cfg.WithDefaults()
 
-		test.EqOp(t, time.Second, cfg.MinReconnectBackoff)
-		test.EqOp(t, time.Minute, cfg.MaxReconnectBackoff)
+		test.EqOp(t, time.Second, resolved.MinReconnectBackoff)
+		test.EqOp(t, time.Minute, resolved.MaxReconnectBackoff)
 	})
 
-	// A ceiling below the floor is a config that would make the backoff shrink
-	// as it escalated, so the ceiling gives way rather than the floor.
-	T.Run("raises a ceiling that sits below the floor", func(t *testing.T) {
+	T.Run("leaves the receiver alone", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.MinReconnectBackoff = time.Minute
-		cfg.MaxReconnectBackoff = time.Second
-		cfg.EnsureDefaults()
+		_ = cfg.WithDefaults()
 
-		test.EqOp(t, time.Minute, cfg.MaxReconnectBackoff)
+		test.Eq(t, validConfig(), cfg)
 	})
 }
 
@@ -85,7 +80,6 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.EnsureDefaults()
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -94,7 +88,36 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{Channel: "outbox"}
-		cfg.EnsureDefaults()
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	// A ceiling below the floor would make the backoff shrink as it escalated.
+	// It is refused rather than quietly raised to the floor.
+	T.Run("rejects a ceiling below the floor", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.MinReconnectBackoff = time.Minute
+		cfg.MaxReconnectBackoff = time.Second
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("rejects a floor above the default ceiling when the ceiling is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.MinReconnectBackoff = DefaultMaxReconnectBackoff + time.Second
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("rejects a negative backoff rather than defaulting it", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.MinReconnectBackoff = -time.Second
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -103,7 +126,6 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{ConnectionString: unreachableDSN}
-		cfg.EnsureDefaults()
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -112,7 +134,6 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{ConnectionString: unreachableDSN, Channel: strings.Repeat("a", MaxChannelLength+1)}
-		cfg.EnsureDefaults()
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -175,15 +196,16 @@ func TestNewListener(T *testing.T) {
 		must.NotNil(t, l)
 	})
 
-	T.Run("defaults the config it was handed", func(t *testing.T) {
+	T.Run("defaults a copy and leaves the config it was handed alone", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
 
-		_, err := NewListener(t.Context(), cfg)
+		l, err := NewListener(t.Context(), cfg)
 		must.NoError(t, err)
 
-		test.EqOp(t, DefaultMinReconnectBackoff, cfg.MinReconnectBackoff)
+		test.EqOp(t, DefaultMinReconnectBackoff, l.cfg.MinReconnectBackoff)
+		test.Eq(t, validConfig(), cfg)
 	})
 }
 

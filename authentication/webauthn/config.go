@@ -98,30 +98,35 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills in zero fields.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
 	if cfg.CeremonyTimeout == 0 {
 		cfg.CeremonyTimeout = DefaultCeremonyTimeout
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates cfg with its defaults applied.
 //
 // The three required fields are required by the protocol rather than by taste:
 // go-webauthn refuses to begin a ceremony without an RPID, a display name, or
 // an origin. Checking them here turns "the first passkey registration of the
 // day failed" into a service that did not start.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.RPID, validation.Required, validation.By(func(any) error {
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.RPID, validation.Required, validation.By(func(any) error {
 			// Vetted as a domain by the library's own rule rather than by a
 			// pattern here, since it is the library that will refuse it.
-			return protocol.ValidateRPID(cfg.RPID)
+			return protocol.ValidateRPID(resolved.RPID)
 		})),
-		validation.Field(&cfg.RPDisplayName, validation.Required),
-		validation.Field(&cfg.RPOrigins, validation.Required, validation.Length(1, 0)),
-		validation.Field(&cfg.UserVerification, validation.In(userVerifications...)),
-		validation.Field(&cfg.CeremonyTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.RPDisplayName, validation.Required),
+		validation.Field(&resolved.RPOrigins, validation.Required, validation.Length(1, 0)),
+		validation.Field(&resolved.UserVerification, validation.In(userVerifications...)),
+		validation.Field(&resolved.CeremonyTimeout, validation.Min(time.Duration(0))),
 	)
 }
 

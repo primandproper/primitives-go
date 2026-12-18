@@ -34,26 +34,33 @@ type SchedulerConfig struct {
 
 var _ validation.ValidatableWithContext = (*SchedulerConfig)(nil)
 
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *SchedulerConfig) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default. It never modifies cfg. Only an unset (zero) knob is defaulted; a
+// negative DefaultLeaseTTL is left for ValidateWithContext to refuse.
+func (cfg SchedulerConfig) WithDefaults() SchedulerConfig {
 	if cfg.LockKeyPrefix == "" {
 		cfg.LockKeyPrefix = DefaultLockKeyPrefix
 	}
 
-	if cfg.DefaultLeaseTTL <= 0 {
+	if cfg.DefaultLeaseTTL == 0 {
 		cfg.DefaultLeaseTTL = DefaultLeaseTTL
 	}
 
 	if cfg.Timezone == "" {
 		cfg.Timezone = DefaultTimezone
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a SchedulerConfig.
+// ValidateWithContext validates cfg with its defaults applied, so the zero
+// SchedulerConfig is valid.
 func (cfg *SchedulerConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.DefaultLeaseTTL, validation.Required, validation.Min(time.Second)),
-		validation.Field(&cfg.DefaultTimeout, validation.Min(time.Duration(0))),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.DefaultLeaseTTL, validation.Min(time.Second)),
+		validation.Field(&resolved.DefaultTimeout, validation.Min(time.Duration(0))),
 	)
 }
 
@@ -78,21 +85,28 @@ type PoolConfig struct {
 
 var _ validation.ValidatableWithContext = (*PoolConfig)(nil)
 
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *PoolConfig) EnsureDefaults() {
-	if cfg.Concurrency <= 0 {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default, its retry schedule's included. It never modifies cfg. Only an unset
+// (zero) Concurrency is defaulted; a negative one is left for
+// ValidateWithContext to refuse.
+func (cfg PoolConfig) WithDefaults() PoolConfig {
+	if cfg.Concurrency == 0 {
 		cfg.Concurrency = DefaultConcurrency
 	}
 
-	cfg.Retry.EnsureDefaults()
+	cfg.Retry = cfg.Retry.WithDefaults()
+
+	return cfg
 }
 
-// ValidateWithContext validates a PoolConfig.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *PoolConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Topic, validation.Required),
-		validation.Field(&cfg.Concurrency, validation.Required, validation.Min(1)),
-		validation.Field(&cfg.HandlerTimeout, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.Retry, validation.By(func(any) error { return cfg.Retry.ValidateWithContext(ctx) })),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Topic, validation.Required),
+		validation.Field(&resolved.Concurrency, validation.Min(1)),
+		validation.Field(&resolved.HandlerTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.Retry, validation.By(func(any) error { return resolved.Retry.ValidateWithContext(ctx) })),
 	)
 }
