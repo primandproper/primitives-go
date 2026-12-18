@@ -3,11 +3,11 @@ package pusher
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/async"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	pushersdk "github.com/pusher/pusher-http-go/v5"
 )

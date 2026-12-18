@@ -3,10 +3,10 @@ package http
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/config/injection"
-	"github.com/primandproper/primitives-go/v2/healthcheck"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/config/injection"
+	"github.com/primandproper/primitives-go/v3/healthcheck"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/samber/do/v2"
 )

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"runtime/debug"
 
-	perrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

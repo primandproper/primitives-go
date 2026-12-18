@@ -1,10 +1,10 @@
 package http
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 // DefaultMaxBodySize bounds how much of an unverified request body the

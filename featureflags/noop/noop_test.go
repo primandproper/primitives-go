@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/featureflags"
+	"github.com/primandproper/primitives-go/v3/featureflags"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

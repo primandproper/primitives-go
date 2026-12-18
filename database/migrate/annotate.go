@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // gooseUpAnnotation opens the Up section of a goose SQL migration.

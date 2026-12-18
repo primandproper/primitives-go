@@ -1,7 +1,7 @@
 package encryption
 
 import (
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // frameVersion is the layout version written at the front of every ciphertext.

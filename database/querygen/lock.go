@@ -3,7 +3,7 @@ package querygen
 import (
 	"fmt"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrUnknownLockMode indicates a [LockMode] outside the declared set.

@@ -3,11 +3,11 @@ package webauthncfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	webauthncache "github.com/primandproper/primitives-go/v2/authentication/webauthn/cache"
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	webauthncache "github.com/primandproper/primitives-go/v3/authentication/webauthn/cache"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

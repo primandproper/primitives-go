@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	cachememory "github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	idempotencygrpc "github.com/primandproper/primitives-go/v2/idempotency/grpc"
+	cachememory "github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	idempotencygrpc "github.com/primandproper/primitives-go/v3/idempotency/grpc"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"

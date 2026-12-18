@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	reflast "github.com/primandproper/primitives-go/v2/reflection/ast"
+	"github.com/primandproper/primitives-go/v3/errors"
+	reflast "github.com/primandproper/primitives-go/v3/reflection/ast"
 )
 
 // Options configures Collect and Generate.

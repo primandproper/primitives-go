@@ -3,12 +3,12 @@ package http
 import (
 	"database/sql"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 // codeToError inverts PlatformMapper for the codes that came from exactly one

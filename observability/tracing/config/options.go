@@ -1,7 +1,7 @@
 package tracingcfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 )
 
 // Option configures how NewTracerProvider assembles its provider.

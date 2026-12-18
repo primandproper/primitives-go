@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/healthcheck"
+	"github.com/primandproper/primitives-go/v3/healthcheck"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

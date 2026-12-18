@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	databasemock "github.com/primandproper/primitives-go/v2/database/mock"
+	"github.com/primandproper/primitives-go/v3/database"
+	databasemock "github.com/primandproper/primitives-go/v3/database/mock"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"

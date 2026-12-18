@@ -16,7 +16,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/qrcodes"
+	"github.com/primandproper/primitives-go/v3/qrcodes"
 )
 
 var _ qrcodes.Builder = (*Builder)(nil)

@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/filtering"
-
 	"github.com/shoenig/test/must"
 )
 
@@ -94,26 +92,6 @@ func TestAttachErrorToSpan(T *testing.T) {
 		_, span := StartSpan(t.Context())
 
 		AttachErrorToSpan(span, t.Name(), errors.New("blah"))
-	})
-}
-
-func TestAttachQueryFilterToSpan(T *testing.T) {
-	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		_, span := StartSpan(t.Context())
-
-		AttachQueryFilterToSpan(span, filtering.DefaultQueryFilter())
-	})
-
-	T.Run("with nil", func(t *testing.T) {
-		t.Parallel()
-
-		_, span := StartSpan(t.Context())
-
-		AttachQueryFilterToSpan(span, nil)
 	})
 }
 

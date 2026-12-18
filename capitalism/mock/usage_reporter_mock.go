@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism"
 )
 
 // Ensure, that UsageReporterMock does implement capitalism.UsageReporter.

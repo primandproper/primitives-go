@@ -6,7 +6,7 @@ package panickingmock
 import (
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/panicking"
+	"github.com/primandproper/primitives-go/v3/panicking"
 )
 
 // Ensure, that PanickerMock does implement panicking.Panicker.

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

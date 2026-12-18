@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	"github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 )
 
 // charge is the recorded result: a concrete struct with exported fields, which

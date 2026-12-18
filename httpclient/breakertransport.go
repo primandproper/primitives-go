@@ -3,10 +3,10 @@ package httpclient
 import (
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking/partitioned"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking/partitioned"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"go.opentelemetry.io/otel/attribute"
 )

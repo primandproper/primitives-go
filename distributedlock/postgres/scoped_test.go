@@ -6,10 +6,10 @@ import (
 	"regexp"
 	"testing"
 
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/distributedlock/distributedlocktest"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock/distributedlocktest"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"

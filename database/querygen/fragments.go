@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
 )
 
 // JoinStatement is one join in a filtered count's FROM clause: the table being

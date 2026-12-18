@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn/webauthntest"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn/webauthntest"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

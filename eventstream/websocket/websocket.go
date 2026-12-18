@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/eventstream"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 )

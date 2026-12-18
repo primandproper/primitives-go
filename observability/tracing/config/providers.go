@@ -3,7 +3,7 @@ package tracingcfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // NewTracerProvider provides a tracing.Provider from a config.

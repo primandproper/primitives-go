@@ -3,7 +3,7 @@ package numbers_test
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/numbers"
+	"github.com/primandproper/primitives-go/v3/numbers"
 )
 
 func BenchmarkNumbers(b *testing.B) {

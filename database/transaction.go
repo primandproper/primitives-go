@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // RunInTransaction begins a transaction on writeDB, invokes fn with that transaction as

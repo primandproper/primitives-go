@@ -4,11 +4,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	oauth2memory "github.com/primandproper/primitives-go/v2/authentication/oauth2server/memory"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/pointer"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	oauth2memory "github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

@@ -41,11 +41,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	o11yutils "github.com/primandproper/primitives-go/v2/observability/utils"
-	"github.com/primandproper/primitives-go/v2/version"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
+	"github.com/primandproper/primitives-go/v3/version"
 
 	slogmulti "github.com/samber/slog-multi"
 	"go.opentelemetry.io/contrib/bridges/otelslog"

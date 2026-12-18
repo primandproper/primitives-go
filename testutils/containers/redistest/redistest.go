@@ -33,8 +33,8 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/testutils/containers"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test/must"

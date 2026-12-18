@@ -14,7 +14,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
+	"github.com/primandproper/primitives-go/v3/analytics"
 )
 
 var _ analytics.EventReporter = (*EventReporter)(nil)

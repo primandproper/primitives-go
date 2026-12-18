@@ -12,11 +12,11 @@ import (
 	"encoding/base64"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/authentication/tokens"
-	"github.com/primandproper/primitives-go/v2/authentication/tokens/jwt"
-	"github.com/primandproper/primitives-go/v2/authentication/tokens/paseto"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens/jwt"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens/paseto"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

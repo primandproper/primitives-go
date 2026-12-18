@@ -5,7 +5,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrUnknownEvictionPolicy indicates WithMaxEntries was given a policy that is

@@ -1,10 +1,10 @@
 package eventstreamcfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/eventstream/sse"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/eventstream/sse"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures how this package's constructors assemble their upgraders.

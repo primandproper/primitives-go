@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
 )
 
 // ErrPlatformNotSupported is returned when attempting to send to a platform

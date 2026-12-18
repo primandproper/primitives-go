@@ -12,10 +12,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/sms"
-	"github.com/primandproper/primitives-go/v2/sms/noop"
-	"github.com/primandproper/primitives-go/v2/sms/twilio"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/sms"
+	"github.com/primandproper/primitives-go/v3/sms/noop"
+	"github.com/primandproper/primitives-go/v3/sms/twilio"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

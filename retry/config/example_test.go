@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
 
 func ExampleNewExponentialBackoffPolicy() {

@@ -14,7 +14,7 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
 )
 
 var (

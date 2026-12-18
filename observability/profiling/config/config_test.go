@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pprof"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pyroscope"
+	"github.com/primandproper/primitives-go/v3/errors"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pyroscope"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

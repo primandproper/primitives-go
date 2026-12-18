@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	perrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/server/internal/bound"
-	"github.com/primandproper/primitives-go/v2/server/internal/tlspolicy"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/server/internal/bound"
+	"github.com/primandproper/primitives-go/v3/server/internal/tlspolicy"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"

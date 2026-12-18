@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

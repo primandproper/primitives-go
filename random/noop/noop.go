@@ -19,7 +19,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/random"
+	"github.com/primandproper/primitives-go/v3/random"
 )
 
 var _ random.Generator = (*Generator)(nil)

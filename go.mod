@@ -1,4 +1,4 @@
-module github.com/primandproper/primitives-go/v2
+module github.com/primandproper/primitives-go/v3
 
 go 1.27
 

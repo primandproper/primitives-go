@@ -5,8 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/filtering"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/mssola/useragent"
 	"go.opentelemetry.io/otel/attribute"
@@ -178,18 +177,6 @@ func AttachErrorToSpan(span trace.Span, description string, err error) {
 			trace.WithTimestamp(time.Now()),
 			trace.WithAttributes(attribute.String("error.description", description)),
 		)
-	}
-}
-
-// AttachQueryFilterToSpan attaches a given query filter to a span.
-//
-// Deprecated: record the filter on the Operation instead, with
-// op.SetValues(filter.ObservabilityValues()), which reaches the running logger
-// as well as the span. This helper is the reason tracing imports filtering, and
-// it goes at the next major version.
-func AttachQueryFilterToSpan(span trace.Span, filter *filtering.QueryFilter) {
-	for key, value := range filter.ObservabilityValues() {
-		AttachToSpan(span, key, value)
 	}
 }
 

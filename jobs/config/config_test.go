@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	distributedlockcfg "github.com/primandproper/primitives-go/v2/distributedlock/config"
-	pglock "github.com/primandproper/primitives-go/v2/distributedlock/postgres"
-	"github.com/primandproper/primitives-go/v2/jobs"
-	messagequeuecfg "github.com/primandproper/primitives-go/v2/messagequeue/config"
-	"github.com/primandproper/primitives-go/v2/messagequeue/pubsub"
+	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
+	pglock "github.com/primandproper/primitives-go/v3/distributedlock/postgres"
+	"github.com/primandproper/primitives-go/v3/jobs"
+	messagequeuecfg "github.com/primandproper/primitives-go/v3/messagequeue/config"
+	"github.com/primandproper/primitives-go/v3/messagequeue/pubsub"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

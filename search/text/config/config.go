@@ -12,13 +12,13 @@ import (
 	"context"
 	"strings"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	"github.com/primandproper/primitives-go/v2/search/text/algolia"
-	"github.com/primandproper/primitives-go/v2/search/text/elasticsearch"
-	"github.com/primandproper/primitives-go/v2/search/text/noop"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	"github.com/primandproper/primitives-go/v3/search/text/algolia"
+	"github.com/primandproper/primitives-go/v3/search/text/elasticsearch"
+	"github.com/primandproper/primitives-go/v3/search/text/noop"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

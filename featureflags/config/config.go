@@ -17,14 +17,14 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/featureflags"
-	"github.com/primandproper/primitives-go/v2/featureflags/launchdarkly"
-	"github.com/primandproper/primitives-go/v2/featureflags/noop"
-	"github.com/primandproper/primitives-go/v2/featureflags/posthog"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/featureflags"
+	"github.com/primandproper/primitives-go/v3/featureflags/launchdarkly"
+	"github.com/primandproper/primitives-go/v3/featureflags/noop"
+	"github.com/primandproper/primitives-go/v3/featureflags/posthog"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

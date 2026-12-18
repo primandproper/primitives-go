@@ -20,12 +20,12 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
-	"github.com/primandproper/primitives-go/v2/capitalism/noop"
-	"github.com/primandproper/primitives-go/v2/capitalism/revenuecat"
-	"github.com/primandproper/primitives-go/v2/capitalism/stripe"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism/noop"
+	"github.com/primandproper/primitives-go/v3/capitalism/revenuecat"
+	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

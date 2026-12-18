@@ -25,7 +25,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 )
 
 var (

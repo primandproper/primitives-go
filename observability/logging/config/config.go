@@ -17,14 +17,14 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/logging/otelgrpc"
-	"github.com/primandproper/primitives-go/v2/observability/logging/slog"
-	"github.com/primandproper/primitives-go/v2/observability/logging/zap"
-	"github.com/primandproper/primitives-go/v2/observability/logging/zerolog"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/logging/otelgrpc"
+	"github.com/primandproper/primitives-go/v3/observability/logging/slog"
+	"github.com/primandproper/primitives-go/v3/observability/logging/zap"
+	"github.com/primandproper/primitives-go/v3/observability/logging/zerolog"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

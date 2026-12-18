@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing/hmac"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 const (

@@ -1,7 +1,7 @@
 package routing
 
 import (
-	"github.com/primandproper/primitives-go/v2/encoding"
+	"github.com/primandproper/primitives-go/v3/encoding"
 )
 
 type (

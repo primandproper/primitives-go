@@ -58,7 +58,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV2RoutingTestReferenceUser"
+                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV3RoutingTestReferenceUser"
                 }
               }
             }
@@ -140,7 +140,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV2RoutingTestReferenceUser"
+                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV3RoutingTestReferenceUser"
                 }
               }
             }
@@ -170,7 +170,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV2RoutingTestStressAllTypes"
+                  "$ref": "#/components/schemas/HttpAPIResponseGithubComPrimandproperPrimitivesGoV3RoutingTestStressAllTypes"
                 }
               }
             }
@@ -273,7 +273,7 @@
           }
         }
       },
-      "HttpAPIResponseGithubComPrimandproperPrimitivesGoV2RoutingTestReferenceUser": {
+      "HttpAPIResponseGithubComPrimandproperPrimitivesGoV3RoutingTestReferenceUser": {
         "type": "object",
         "properties": {
           "data": {
@@ -290,7 +290,7 @@
           }
         }
       },
-      "HttpAPIResponseGithubComPrimandproperPrimitivesGoV2RoutingTestStressAllTypes": {
+      "HttpAPIResponseGithubComPrimandproperPrimitivesGoV3RoutingTestStressAllTypes": {
         "type": "object",
         "properties": {
           "data": {

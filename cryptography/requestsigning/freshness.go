@@ -3,8 +3,8 @@ package requestsigning
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/clock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Freshness is how a verifier decides whether a signed timestamp is recent

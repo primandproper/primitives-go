@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	"github.com/shoenig/test/must"
 	"github.com/testcontainers/testcontainers-go"

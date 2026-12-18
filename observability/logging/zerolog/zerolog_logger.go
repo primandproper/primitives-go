@@ -23,14 +23,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/trace"
 )
 
-const here = "github.com/primandproper/primitives-go/v2/"
+const here = "github.com/primandproper/primitives-go/v3/"
 
 // utcTimestampHook writes each event's timestamp as RFC3339Nano in UTC.
 //

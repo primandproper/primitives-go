@@ -66,8 +66,8 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/testutils/containers"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
 	// Importing the driver by name also registers it, so callers get a working
 	// "mysql" driver from importing mysqltest alone.

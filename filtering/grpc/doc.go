@@ -20,8 +20,7 @@ will not decode a filter without one: a denied decision clears the field,
 answering with live rows rather than an error, and reports that it did so for
 the read's span. A
 surface that had to remember to clear it afterward is a surface that can
-forget, and two did. FromProto, which predates the decision and honors the
-field as sent, is deprecated and goes at the next major version.
+forget, and two did.
 
 It is a subpackage rather than part of filtering itself because filtering
 builds no SQL, touches no database, and should take on no protobuf runtime

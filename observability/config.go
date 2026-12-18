@@ -3,15 +3,15 @@ package observability
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingcfg "github.com/primandproper/primitives-go/v2/observability/logging/config"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricscfg "github.com/primandproper/primitives-go/v2/observability/metrics/config"
-	"github.com/primandproper/primitives-go/v2/observability/profiling"
-	profilingcfg "github.com/primandproper/primitives-go/v2/observability/profiling/config"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	tracingcfg "github.com/primandproper/primitives-go/v2/observability/tracing/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingcfg "github.com/primandproper/primitives-go/v3/observability/logging/config"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricscfg "github.com/primandproper/primitives-go/v3/observability/metrics/config"
+	"github.com/primandproper/primitives-go/v3/observability/profiling"
+	profilingcfg "github.com/primandproper/primitives-go/v3/observability/profiling/config"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingcfg "github.com/primandproper/primitives-go/v3/observability/tracing/config"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
