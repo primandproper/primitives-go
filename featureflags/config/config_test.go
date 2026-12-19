@@ -94,6 +94,53 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		test.Error(t, cfg.ValidateWithContext(ctx))
 	})
+
+	// env:",init" allocates every provider's sub-config, so a config loaded from
+	// the environment for one provider carries the others empty. Defaulting must
+	// not make an empty one look configured, and so required.
+	T.Run("with posthog provider and the empty launchdarkly sub-config env loading leaves", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		cfg := &Config{
+			LaunchDarkly: &launchdarkly.Config{},
+			PostHog: &posthog.Config{
+				ProjectAPIKey:  "project-key",
+				PersonalAPIKey: "personal-key",
+			},
+			Provider: ProviderPostHog,
+		}
+
+		test.NoError(t, cfg.ValidateWithContext(ctx))
+	})
+
+	T.Run("with noop provider and the empty sub-configs env loading leaves", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		cfg := &Config{
+			LaunchDarkly: &launchdarkly.Config{},
+			PostHog:      &posthog.Config{},
+			Provider:     ProviderNoop,
+		}
+
+		test.NoError(t, cfg.ValidateWithContext(ctx))
+	})
+
+	T.Run("with launchdarkly provider and a negative init timeout", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		cfg := &Config{
+			LaunchDarkly: &launchdarkly.Config{
+				SDKKey:      "sdk-key",
+				InitTimeout: -1,
+			},
+			Provider: ProviderLaunchDarkly,
+		}
+
+		test.Error(t, cfg.ValidateWithContext(ctx))
+	})
 }
 
 func TestConfig_envTags(T *testing.T) {
@@ -146,6 +193,23 @@ func TestConfig_WithDefaults(T *testing.T) {
 		_ = cfg.WithDefaults()
 
 		test.Eq(t, Config{Provider: ProviderNoop}, cfg)
+	})
+
+	T.Run("defaults a present launchdarkly sub-config through a copy", func(t *testing.T) {
+		t.Parallel()
+
+		ld := &launchdarkly.Config{SDKKey: "sdk-key"}
+		cfg := Config{LaunchDarkly: ld, Provider: ProviderLaunchDarkly}.WithDefaults()
+
+		must.NotNil(t, cfg.LaunchDarkly)
+		test.EqOp(t, launchdarkly.DefaultInitTimeout, cfg.LaunchDarkly.InitTimeout)
+		test.Zero(t, ld.InitTimeout, test.Sprint("WithDefaults wrote through the caller's pointer"))
+	})
+
+	T.Run("leaves an absent launchdarkly sub-config absent", func(t *testing.T) {
+		t.Parallel()
+
+		test.Nil(t, Config{Provider: ProviderNoop}.WithDefaults().LaunchDarkly)
 	})
 }
 

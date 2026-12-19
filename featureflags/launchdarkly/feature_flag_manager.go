@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -29,8 +28,6 @@ const (
 	serviceName  = "launchdarkly_feature_flag_manager"
 	clientDomain = "launchdarkly_feature_flags"
 
-	defaultInitTimeout = 5 * time.Second
-
 	// offlineKey is the attribute an offline manager carries on its logger and
 	// on every evaluation.
 	offlineKey = "offline"
@@ -42,6 +39,9 @@ var (
 	ErrMissingHTTPClient = platformerrors.New("missing HTTP client")
 	ErrNilConfig         = platformerrors.New("missing launchdarkly config")
 	ErrMissingSDKKey     = platformerrors.New("missing SDK key")
+	// ErrNegativeInitTimeout is returned for a Config whose InitTimeout is
+	// negative. Zero is unset, and takes DefaultInitTimeout.
+	ErrNegativeInitTimeout = platformerrors.New("negative LaunchDarkly init timeout")
 	// ErrConflictingDataSources is returned when WithOffline and WithFlagFiles
 	// are both given: an offline client reads no flag data, files included.
 	ErrConflictingDataSources = platformerrors.New("offline mode and flag files are mutually exclusive")
@@ -77,13 +77,15 @@ func NewFeatureFlagManager(cfg *Config, httpClient *http.Client, circuitBreaker 
 		return nil, ErrNilConfig
 	}
 
-	if cfg.SDKKey == "" {
+	// Everything below reads the defaulted copy; cfg is the caller's.
+	resolved := cfg.WithDefaults()
+
+	if resolved.SDKKey == "" {
 		return nil, ErrMissingSDKKey
 	}
 
-	initTimeout := cfg.InitTimeout
-	if initTimeout == time.Duration(0) {
-		initTimeout = defaultInitTimeout
+	if resolved.InitTimeout < 0 {
+		return nil, ErrNegativeInitTimeout
 	}
 
 	o := newOptions(opts)
@@ -142,9 +144,9 @@ func NewFeatureFlagManager(cfg *Config, httpClient *http.Client, circuitBreaker 
 	domain := fmt.Sprintf("%s_%s", clientDomain, identifiers.New())
 
 	client, err := ld.MakeCustomClient(
-		cfg.SDKKey,
+		resolved.SDKKey,
 		ldConfig,
-		initTimeout,
+		resolved.InitTimeout,
 	)
 	if err != nil {
 		// The SDK hands back a live client alongside a failed or timed-out

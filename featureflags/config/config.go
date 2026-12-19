@@ -19,7 +19,6 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/featureflags"
 	"github.com/primandproper/primitives-go/v3/featureflags/launchdarkly"
@@ -52,9 +51,17 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// WithDefaults returns a copy of cfg with its circuit breaker's defaults
-// applied. It never modifies cfg.
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// in its circuit breaker and in the LaunchDarkly sub-config when it is present.
+// It never modifies cfg: a present sub-config is copied before it is defaulted,
+// so the copy shares no pointer with cfg that it has written through. An absent
+// sub-config stays absent.
 func (cfg Config) WithDefaults() Config {
+	if cfg.LaunchDarkly != nil {
+		launchDarklyCfg := cfg.LaunchDarkly.WithDefaults()
+		cfg.LaunchDarkly = &launchDarklyCfg
+	}
+
 	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
 
 	return cfg
@@ -62,20 +69,20 @@ func (cfg Config) WithDefaults() Config {
 
 // ValidateWithContext validates cfg with its defaults applied. It never
 // modifies cfg.
+//
+// The sub-config for a provider that was not selected is skipped rather than
+// merely unguarded: ozzo validates any non-nil pointer to a Validatable once a
+// field's rules have run, and env:",init" leaves every sub-config non-nil, so
+// an unselected one would be held to the credentials it would need if it were
+// selected. Releasing the empty ones is not enough, because WithDefaults has
+// already given an empty LaunchDarkly sub-config its timeout by then.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	resolved := cfg.WithDefaults()
 
-	// Release the sub-configs env parsing's ",init" allocated and nothing filled in.
-	// Without this they reach their own validation, which requires the credentials
-	// they would need if they were the selected provider — and rejects every config
-	// that named a different one. It releases them from the copy, not from cfg.
-	cfgnorm.ZeroToNil(&resolved.LaunchDarkly)
-	cfgnorm.ZeroToNil(&resolved.PostHog)
-
 	return validation.ValidateStructWithContext(ctx, &resolved,
 		validation.Field(&resolved.Provider, validation.Required, validation.In(ProviderLaunchDarkly, ProviderPostHog, ProviderNoop)),
-		validation.Field(&resolved.LaunchDarkly, validation.When(resolved.Provider == ProviderLaunchDarkly, validation.Required)),
-		validation.Field(&resolved.PostHog, validation.When(resolved.Provider == ProviderPostHog, validation.Required)),
+		validation.Field(&resolved.LaunchDarkly, validation.Skip.When(resolved.Provider != ProviderLaunchDarkly), validation.Required),
+		validation.Field(&resolved.PostHog, validation.Skip.When(resolved.Provider != ProviderPostHog), validation.Required),
 	)
 }
 

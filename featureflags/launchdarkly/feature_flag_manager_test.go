@@ -128,7 +128,7 @@ func buildTestManagerWithFlags(t *testing.T, cb circuitbreaking.CircuitBreaker, 
 	t.Helper()
 
 	ffm, err := NewFeatureFlagManager(
-		&Config{SDKKey: t.Name()},
+		&Config{SDKKey: testSDKKey},
 		http.DefaultClient,
 		cb,
 		withDataSource(&testDataSourceBuilder{flags: flags}),
@@ -213,6 +213,45 @@ func TestNewFeatureFlagManager(T *testing.T) {
 		)
 		must.NoError(t, err)
 		must.NotNil(t, actual)
+	})
+}
+
+// testSDKKey is untyped so that it is assignable to Config.SDKKey whatever
+// string type that field has.
+const testSDKKey = "test-sdk-key"
+
+func TestNewFeatureFlagManager_InitTimeout(T *testing.T) {
+	T.Parallel()
+
+	T.Run("leaves the caller's config alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{SDKKey: testSDKKey}
+
+		actual, err := NewFeatureFlagManager(
+			cfg,
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, actual)
+		t.Cleanup(func() { test.NoError(t, actual.Close()) })
+
+		test.Eq(t, &Config{SDKKey: testSDKKey}, cfg, test.Sprint("the constructor wrote its default into the caller's config"))
+	})
+
+	T.Run("refuses a negative timeout", func(t *testing.T) {
+		t.Parallel()
+
+		actual, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey, InitTimeout: -1},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
+		)
+		test.ErrorIs(t, err, ErrNegativeInitTimeout)
+		test.Nil(t, actual)
 	})
 }
 
@@ -308,7 +347,7 @@ func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
 		}
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			&http.Client{Transport: transport},
 			cb,
 			WithOffline(),
@@ -360,7 +399,7 @@ func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
 		must.NoError(t, err)
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			&http.Client{Transport: &refusingTransport{}},
 			cb,
 			WithOffline(),
@@ -385,7 +424,7 @@ func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
 		logger := newRecordingLogger()
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			&http.Client{Transport: &refusingTransport{}},
 			cbnoop.NewCircuitBreaker(),
 			WithOffline(),
@@ -414,7 +453,7 @@ func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
 		logger := newRecordingLogger()
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
@@ -436,7 +475,7 @@ func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
 		t.Parallel()
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithOffline(),
@@ -456,7 +495,7 @@ func TestNewFeatureFlagManager_WithFlagFiles(T *testing.T) {
 		transport := &refusingTransport{}
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			&http.Client{Transport: transport},
 			cbnoop.NewCircuitBreaker(),
 			WithFlagFiles(filepath.Join("testdata", "flags.json")),
@@ -487,7 +526,7 @@ func TestNewFeatureFlagManager_WithFlagFiles(T *testing.T) {
 		t.Parallel()
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithFlagFiles(filepath.Join(t.TempDir(), "absent.json")),
@@ -500,7 +539,7 @@ func TestNewFeatureFlagManager_WithFlagFiles(T *testing.T) {
 		t.Parallel()
 
 		ffm, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: testSDKKey},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithFlagFiles(),
