@@ -28,7 +28,7 @@ var _ random.Generator = (*Generator)(nil)
 type Generator struct{}
 
 // NewGenerator returns a no-op Generator.
-func NewGenerator() random.Generator {
+func NewGenerator() *Generator {
 	return &Generator{}
 }
 

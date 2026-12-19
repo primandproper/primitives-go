@@ -10,12 +10,9 @@ import (
 )
 
 func ExampleNewAsyncNotifier() {
-	notifier, err := noop.NewAsyncNotifier()
-	if err != nil {
-		panic(err)
-	}
+	notifier := noop.NewAsyncNotifier()
 
-	err = notifier.Publish(context.Background(), "my-channel", &async.Event{
+	err := notifier.Publish(context.Background(), "my-channel", &async.Event{
 		Type: "greeting",
 		Data: json.RawMessage(`{"message":"hello"}`),
 	})

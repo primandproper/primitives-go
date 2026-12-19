@@ -63,7 +63,7 @@ func NewAsyncNotifier(ctx context.Context, cfg *Config, opts ...Option) (async.A
 		// Only by name. An unset provider never reaches here — SelectProvider
 		// refuses it, because "notify nobody, forever" is a decision somebody
 		// has to make.
-		notifier, err = noop.NewAsyncNotifier()
+		notifier = noop.NewAsyncNotifier()
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "async notifications provider %q", cfg.Provider)
 	}

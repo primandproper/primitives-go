@@ -3,7 +3,9 @@ package random
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -18,8 +20,8 @@ func TestRegisterGenerator(T *testing.T) {
 		t.Parallel()
 
 		i := do.New()
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterGenerator(i)
 

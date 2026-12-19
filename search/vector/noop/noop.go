@@ -18,33 +18,33 @@ import (
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 )
 
-var _ vectorsearch.Index[any] = (*indexManager[any])(nil)
+var _ vectorsearch.Index[any] = (*Index[any])(nil)
 
-// indexManager is a no-op vectorsearch.Index.
-type indexManager[T any] struct{}
+// Index is the vectorsearch.Index that keeps nothing and matches nothing.
+type Index[T any] struct{}
 
 // NewIndex returns a no-op vectorsearch.Index that returns zero values for queries
 // and silently succeeds on writes.
-func NewIndex[T any]() vectorsearch.Index[T] {
-	return &indexManager[T]{}
+func NewIndex[T any]() *Index[T] {
+	return &Index[T]{}
 }
 
 // Upsert is a no-op method.
-func (*indexManager[T]) Upsert(context.Context, ...vectorsearch.Vector[T]) error {
+func (*Index[T]) Upsert(context.Context, ...vectorsearch.Vector[T]) error {
 	return nil
 }
 
 // Delete is a no-op method.
-func (*indexManager[T]) Delete(context.Context, ...string) error {
+func (*Index[T]) Delete(context.Context, ...string) error {
 	return nil
 }
 
 // Wipe is a no-op method.
-func (*indexManager[T]) Wipe(context.Context) error {
+func (*Index[T]) Wipe(context.Context) error {
 	return nil
 }
 
 // Query is a no-op method that returns an empty result set.
-func (*indexManager[T]) Query(context.Context, vectorsearch.QueryRequest) ([]vectorsearch.QueryResult[T], error) {
+func (*Index[T]) Query(context.Context, vectorsearch.QueryRequest) ([]vectorsearch.QueryResult[T], error) {
 	return []vectorsearch.QueryResult[T]{}, nil
 }

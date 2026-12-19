@@ -200,7 +200,7 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 	case ProviderSES:
 		emailer, err = ses.NewSESEmailer(ctx, resolved.SES, client, circuitBreaker, nil, ses.WithLogger(logger), ses.WithTracerProvider(tracerProvider), ses.WithMetricsProvider(metricsProvider))
 	case ProviderNoop:
-		emailer, err = noop.NewEmailer()
+		emailer = noop.NewEmailer()
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "email provider %q", resolved.Provider)
 	}

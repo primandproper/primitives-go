@@ -9,12 +9,9 @@ import (
 )
 
 func ExampleNewEmailer() {
-	emailer, err := noop.NewEmailer()
-	if err != nil {
-		panic(err)
-	}
+	emailer := noop.NewEmailer()
 
-	err = emailer.SendEmail(context.Background(), &email.OutboundEmailMessage{
+	err := emailer.SendEmail(context.Background(), &email.OutboundEmailMessage{
 		ToAddress:   "user@example.com",
 		ToName:      "User",
 		FromAddress: "noreply@example.com",

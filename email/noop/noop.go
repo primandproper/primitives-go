@@ -17,17 +17,18 @@ import (
 	"github.com/primandproper/primitives-go/v3/email"
 )
 
-var _ email.Emailer = (*emailer)(nil)
+var _ email.Emailer = (*Emailer)(nil)
 
-// emailer doesn't send emails.
-type emailer struct{}
+// Emailer is the email.Emailer that sends nothing: SendEmail accepts every
+// message and returns nil.
+type Emailer struct{}
 
 // NewEmailer returns a new no-op Emailer.
-func NewEmailer() (email.Emailer, error) {
-	return &emailer{}, nil
+func NewEmailer() *Emailer {
+	return &Emailer{}
 }
 
 // SendEmail is a no-op.
-func (*emailer) SendEmail(context.Context, *email.OutboundEmailMessage) error {
+func (*Emailer) SendEmail(context.Context, *email.OutboundEmailMessage) error {
 	return nil
 }
