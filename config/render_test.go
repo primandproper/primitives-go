@@ -400,6 +400,50 @@ func TestRenderJSONFiles_ReplacesTheFile(t *testing.T) {
 		must.NoError(t, err)
 		test.Eq(t, dev, loaded)
 	})
+
+	t.Run("keeps a symbolic link whose target does not exist yet, creating the target", func(t *testing.T) {
+		t.Parallel()
+
+		dev, _ := sampleRenderConfigs()
+		dir := t.TempDir()
+		must.NoError(t, os.Mkdir(filepath.Join(dir, "generated"), 0o750))
+
+		// Relative, and through a second link, so the chain is followed hop by
+		// hop and each relative target is read against its own link's directory.
+		link := filepath.Join(dir, "config.json")
+		middle := filepath.Join(dir, "generated", "current.json")
+		target := filepath.Join(dir, "generated", "target.json")
+		must.NoError(t, os.Symlink("target.json", middle))
+		must.NoError(t, os.Symlink(filepath.Join("generated", "current.json"), link))
+
+		must.NoError(t, RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: link}}))
+
+		for _, l := range []string{link, middle} {
+			info, err := os.Lstat(l)
+			must.NoError(t, err)
+			test.True(t, info.Mode()&os.ModeSymlink != 0, test.Sprintf("%s was replaced by a file", l))
+		}
+
+		test.FileMode(t, target, 0o600)
+
+		loaded, err := LoadFromJSONFile[renderConfig](t.Context(), link)
+		must.NoError(t, err)
+		test.Eq(t, dev, loaded)
+	})
+
+	t.Run("reports a symbolic link loop rather than following it forever", func(t *testing.T) {
+		t.Parallel()
+
+		dev, _ := sampleRenderConfigs()
+		dir := t.TempDir()
+		a, b := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+		must.NoError(t, os.Symlink(b, a))
+		must.NoError(t, os.Symlink(a, b))
+
+		err := RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: a}})
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "too many levels of symbolic links")
+	})
 }
 
 func TestRenderJSONFiles_WriteErrors(t *testing.T) {

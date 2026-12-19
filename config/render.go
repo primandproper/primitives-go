@@ -270,10 +270,13 @@ func secretsHandled(cfg any, reveal bool) (any, error) {
 // function, so it carries mode whether or not path already existed.
 //
 // A path that is a symbolic link has its target replaced, so the link is
-// kept, as writing through it would have kept it.
+// kept, as writing through it would have kept it. That holds for a link whose
+// target does not exist yet, too: the target is created, as a write through
+// the link would have created it.
 func replaceFile(path string, data []byte, mode fs.FileMode) (err error) {
-	if target, linkErr := filepath.EvalSymlinks(path); linkErr == nil {
-		path = target
+	path, err = linkTarget(path)
+	if err != nil {
+		return errors.Wrap(err, "resolving symbolic link")
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
@@ -312,4 +315,47 @@ func replaceFile(path string, data []byte, mode fs.FileMode) (err error) {
 	}
 
 	return nil
+}
+
+// maxLinkHops bounds how many symbolic links linkTarget follows before it
+// reports a loop, matching what Linux allows a path lookup.
+const maxLinkHops = 40
+
+// linkTarget follows path through any chain of symbolic links and returns the
+// path at the end of the chain, whether or not anything exists there yet.
+//
+// A rename over a link replaces the link, so replaceFile has to rename onto
+// the end of the chain to keep the link. filepath.EvalSymlinks will not do:
+// it fails on a link whose target is missing, and a render through a link
+// to a file not yet rendered is exactly that.
+func linkTarget(path string) (string, error) {
+	current := path
+
+	for range maxLinkHops {
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return current, nil
+		}
+
+		if err != nil {
+			return "", err
+		}
+
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return current, nil
+		}
+
+		target, err := os.Readlink(current)
+		if err != nil {
+			return "", err
+		}
+
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+
+		current = target
+	}
+
+	return "", errors.Newf("%s: too many levels of symbolic links", path)
 }
