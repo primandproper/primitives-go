@@ -35,7 +35,7 @@ var noopMeter = metricnoop.NewMeterProvider().Meter("noop")
 type MetricsProvider struct{}
 
 // NewMetricsProvider returns a no-op MetricsProvider.
-func NewMetricsProvider() metrics.Provider {
+func NewMetricsProvider() *MetricsProvider {
 	return &MetricsProvider{}
 }
 

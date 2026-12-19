@@ -18,22 +18,23 @@ import (
 	"github.com/primandproper/primitives-go/v3/notifications/async"
 )
 
-var _ async.AsyncNotifier = (*asyncNotifier)(nil)
+var _ async.AsyncNotifier = (*AsyncNotifier)(nil)
 
-// asyncNotifier is a no-op implementation of AsyncNotifier.
-type asyncNotifier struct{}
+// AsyncNotifier is the async.AsyncNotifier that publishes to nobody: Publish
+// accepts every event and returns nil.
+type AsyncNotifier struct{}
 
 // NewAsyncNotifier returns a new no-op AsyncNotifier.
-func NewAsyncNotifier() (async.AsyncNotifier, error) {
-	return &asyncNotifier{}, nil
+func NewAsyncNotifier() *AsyncNotifier {
+	return &AsyncNotifier{}
 }
 
 // Publish is a no-op.
-func (*asyncNotifier) Publish(context.Context, string, *async.Event) error {
+func (*AsyncNotifier) Publish(context.Context, string, *async.Event) error {
 	return nil
 }
 
 // Close is a no-op.
-func (n *asyncNotifier) Close() error {
+func (*AsyncNotifier) Close() error {
 	return nil
 }

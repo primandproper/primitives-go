@@ -17,18 +17,18 @@ import (
 	"github.com/primandproper/primitives-go/v3/notifications/mobile"
 )
 
-var _ mobile.PushNotificationSender = (*pushNotificationSender)(nil)
+var _ mobile.PushNotificationSender = (*PushNotificationSender)(nil)
 
-// pushNotificationSender is a no-op implementation of PushNotificationSender.
+// PushNotificationSender is a no-op implementation of mobile.PushNotificationSender.
 // It does not send any push notifications; used when APNs/FCM is not yet integrated.
-type pushNotificationSender struct{}
+type PushNotificationSender struct{}
 
 // SendPush is a no-op; it does not send any notifications.
-func (n *pushNotificationSender) SendPush(_ context.Context, _, _ string, _ mobile.PushMessage) error {
+func (*PushNotificationSender) SendPush(_ context.Context, _, _ string, _ mobile.PushMessage) error {
 	return nil
 }
 
 // NewPushNotificationSender returns a no-op PushNotificationSender.
-func NewPushNotificationSender() mobile.PushNotificationSender {
-	return &pushNotificationSender{}
+func NewPushNotificationSender() *PushNotificationSender {
+	return &PushNotificationSender{}
 }

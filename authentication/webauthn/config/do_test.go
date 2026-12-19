@@ -81,7 +81,7 @@ func TestRegisterRelyingParty(T *testing.T) {
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, testConfig())
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 
 		RegisterSessionStore(i)
 		RegisterRelyingParty(i)

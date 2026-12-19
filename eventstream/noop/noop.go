@@ -40,7 +40,7 @@ type EventStream struct {
 }
 
 // NewEventStream returns a no-op EventStream.
-func NewEventStream() eventstream.EventStream {
+func NewEventStream() *EventStream {
 	return &EventStream{
 		done: make(chan struct{}),
 	}
@@ -70,7 +70,7 @@ type BidirectionalEventStream struct {
 }
 
 // NewBidirectionalEventStream returns a no-op BidirectionalEventStream.
-func NewBidirectionalEventStream() eventstream.BidirectionalEventStream {
+func NewBidirectionalEventStream() *BidirectionalEventStream {
 	return &BidirectionalEventStream{
 		done:    make(chan struct{}),
 		receive: make(chan *eventstream.Event),
@@ -100,7 +100,7 @@ func (s *BidirectionalEventStream) Close() error {
 type EventStreamUpgrader struct{}
 
 // NewEventStreamUpgrader returns a no-op EventStreamUpgrader.
-func NewEventStreamUpgrader() eventstream.EventStreamUpgrader {
+func NewEventStreamUpgrader() *EventStreamUpgrader {
 	return &EventStreamUpgrader{}
 }
 
@@ -113,7 +113,7 @@ func (*EventStreamUpgrader) UpgradeToEventStream(http.ResponseWriter, *http.Requ
 type BidirectionalEventStreamUpgrader struct{}
 
 // NewBidirectionalEventStreamUpgrader returns a no-op BidirectionalEventStreamUpgrader.
-func NewBidirectionalEventStreamUpgrader() eventstream.BidirectionalEventStreamUpgrader {
+func NewBidirectionalEventStreamUpgrader() *BidirectionalEventStreamUpgrader {
 	return &BidirectionalEventStreamUpgrader{}
 }
 

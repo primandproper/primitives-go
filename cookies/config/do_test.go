@@ -7,6 +7,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/cookies"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -29,7 +30,7 @@ func TestRegisterCookieManager(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, cfg)
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterCookieManager(i)
 

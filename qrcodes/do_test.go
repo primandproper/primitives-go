@@ -3,7 +3,9 @@ package qrcodes
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -19,8 +21,8 @@ func TestRegisterBuilder(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, Issuer(t.Name()))
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 
 		RegisterBuilder(i)
 

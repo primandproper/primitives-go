@@ -17,11 +17,10 @@ func TestAsyncNotifier_Publish(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		n, err := NewAsyncNotifier()
-		must.NoError(t, err)
+		n := NewAsyncNotifier()
 		must.NotNil(t, n)
 
-		err = n.Publish(context.Background(), "test-channel", &async.Event{
+		err := n.Publish(context.Background(), "test-channel", &async.Event{
 			Type: "test",
 			Data: json.RawMessage(`{"key":"value"}`),
 		})
@@ -35,8 +34,7 @@ func TestAsyncNotifier_Close(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		n, err := NewAsyncNotifier()
-		must.NoError(t, err)
+		n := NewAsyncNotifier()
 		must.NotNil(t, n)
 
 		test.NoError(t, n.Close())
