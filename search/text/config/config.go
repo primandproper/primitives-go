@@ -47,22 +47,35 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct. Provider is canonicalized (trim + lowercase)
-// first so validation matches the same normalization NewIndex dispatches on.
+// WithDefaults returns a copy of cfg with its circuit breaker's defaults
+// applied. Neither provider sub-config carries a default of its own. It never
+// modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied. Provider is
+// read canonicalized (trim + lowercase) so validation matches the same
+// normalization NewIndex dispatches on. cfg itself is not rewritten: the
+// normalization below happens to the copy validation reads.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled in.
 	// Without this they reach their own validation, which requires the credentials
 	// they would need if they were the selected provider — and rejects every config
 	// that named a different one.
-	cfgnorm.ZeroToNil(&cfg.Algolia)
-	cfgnorm.ZeroToNil(&cfg.Elasticsearch)
+	cfgnorm.ZeroToNil(&resolved.Algolia)
+	cfgnorm.ZeroToNil(&resolved.Elasticsearch)
 
-	cfg.Provider = strings.TrimSpace(strings.ToLower(cfg.Provider))
+	resolved.Provider = strings.TrimSpace(strings.ToLower(resolved.Provider))
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.In(ElasticsearchProvider, AlgoliaProvider, ProviderNoop)),
-		validation.Field(&cfg.Algolia, validation.When(cfg.Provider == AlgoliaProvider, validation.Required)),
-		validation.Field(&cfg.Elasticsearch, validation.When(cfg.Provider == ElasticsearchProvider, validation.Required)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.In(ElasticsearchProvider, AlgoliaProvider, ProviderNoop)),
+		validation.Field(&resolved.Algolia, validation.When(resolved.Provider == AlgoliaProvider, validation.Required)),
+		validation.Field(&resolved.Elasticsearch, validation.When(resolved.Provider == ElasticsearchProvider, validation.Required)),
 	)
 }
 
@@ -80,19 +93,23 @@ func NewIndex[T any](
 		return nil, errors.ErrNilInputParameter
 	}
 
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written to.
+	resolved := cfg.WithDefaults()
+
 	// The package doc has always claimed this validates; now it does.
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating text search config")
 	}
 
-	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
+	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to initialize text search circuit breaker")
 	}
 
-	switch strings.TrimSpace(strings.ToLower(cfg.Provider)) {
+	switch strings.TrimSpace(strings.ToLower(resolved.Provider)) {
 	case ElasticsearchProvider:
-		index, indexErr := elasticsearch.NewIndexManager[T](ctx, cfg.Elasticsearch, indexName, circuitBreaker,
+		index, indexErr := elasticsearch.NewIndexManager[T](ctx, resolved.Elasticsearch, indexName, circuitBreaker,
 			elasticsearch.WithLogger(logger),
 			elasticsearch.WithTracerProvider(tracerProvider),
 			elasticsearch.WithMetricsProvider(metricsProvider),
@@ -103,7 +120,7 @@ func NewIndex[T any](
 
 		return index, nil
 	case AlgoliaProvider:
-		index, indexErr := algolia.NewIndexManager[T](cfg.Algolia, indexName, circuitBreaker,
+		index, indexErr := algolia.NewIndexManager[T](resolved.Algolia, indexName, circuitBreaker,
 			algolia.WithLogger(logger),
 			algolia.WithTracerProvider(tracerProvider),
 			algolia.WithMetricsProvider(metricsProvider),

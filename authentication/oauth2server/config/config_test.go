@@ -23,14 +23,13 @@ var testAuthenticator = oauth2server.SubjectAuthenticatorFunc(
 		return &oauth2server.Subject{ID: "user_1"}, nil
 	})
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in the lifetimes and the sweep", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, oauth2server.DefaultAuthorizationCodeTTL, cfg.AuthorizationCodeTTL)
 		test.EqOp(t, oauth2server.DefaultAccessTokenTTL, cfg.AccessTokenTTL)
@@ -42,8 +41,7 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves configured values alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{AccessTokenTTL: time.Minute}
-		cfg.EnsureDefaults()
+		cfg := Config{AccessTokenTTL: time.Minute}.WithDefaults()
 
 		test.EqOp(t, time.Minute, cfg.AccessTokenTTL)
 	})
@@ -53,14 +51,22 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves a spelled zero alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			SweepInterval:         pointer.To(time.Duration(0)),
 			ClientRegistrationTTL: pointer.To(time.Duration(0)),
-		}
-		cfg.EnsureDefaults()
+		}.WithDefaults()
 
 		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.SweepInterval))
 		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.ClientRegistrationTTL))
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
 	})
 }
 
@@ -111,12 +117,17 @@ func TestNewStore(T *testing.T) {
 	T.Run("builds the memory store", func(t *testing.T) {
 		t.Parallel()
 
-		store, err := NewStore(t.Context(), &Config{})
+		cfg := &Config{}
+
+		store, err := NewStore(t.Context(), cfg)
 		must.NoError(t, err)
 		must.NotNil(t, store)
 
 		_, ok := store.(*oauth2memory.Store)
 		test.True(t, ok)
+
+		// Built from a defaulted copy; the caller's config is as written.
+		test.Eq(t, &Config{}, cfg)
 	})
 
 	T.Run("refuses a nil config", func(t *testing.T) {
@@ -243,6 +254,8 @@ func TestNewServer(T *testing.T) {
 
 		test.EqOp(t, "https://auth.example", srv.Issuer())
 		test.Eq(t, []string{"read"}, srv.Metadata().ScopesSupported)
+
+		test.Eq(t, &Config{Issuer: "https://auth.example", Scopes: []string{"read"}}, cfg)
 	})
 
 	T.Run("carries the registration switch through", func(t *testing.T) {

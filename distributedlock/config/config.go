@@ -65,6 +65,26 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// its provider sub-configs' and circuit breaker's included. It never modifies
+// cfg: a non-nil sub-config is copied before it is defaulted, so the caller's
+// pointer is never written through.
+func (cfg Config) WithDefaults() Config {
+	if cfg.Redis != nil {
+		redis := cfg.Redis.WithDefaults()
+		cfg.Redis = &redis
+	}
+
+	if cfg.Postgres != nil {
+		postgres := cfg.Postgres.WithDefaults()
+		cfg.Postgres = &postgres
+	}
+
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
+}
+
 // RequiresDatabase reports whether building a locker from cfg needs a
 // database.Client. Only the postgres locker does; every other provider takes
 // nil.
@@ -85,26 +105,30 @@ func (cfg *Config) RequiresDatabase() bool {
 // merely unguarded: ozzo validates any non-nil pointer to a Validatable once a
 // field's rules have run, and `env:",init"` leaves every sub-config non-nil. A
 // validation.When guard alone stops the Required rule and nothing else, so Redis
-// addresses were demanded of the memory and noop lockers. Releasing the zero
-// sub-configs instead would not do: both carry envDefault fields, so neither is
-// zero once the environment has been parsed.
+// addresses were demanded of the memory and noop lockers. Skipping is also what
+// keeps the rule independent of what a sub-config happens to hold: whether it is
+// zero, allocated by env parsing, or filled in, an unselected provider's block
+// is not this config's business.
 //
 // The selection is read normalized, matching dispatch: a "REDIS" that
 // knownProvider accepts and NewLocker dispatches on would otherwise skip the
 // very block it is about to use.
+//
+// It validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	provider := cfgnorm.Provider(cfg.Provider)
+	resolved := cfg.WithDefaults()
+	provider := cfgnorm.Provider(resolved.Provider)
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
-			if !knownProvider(cfg.Provider) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "distributedlock provider %q", cfg.Provider)
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
+			if !knownProvider(resolved.Provider) {
+				return errors.Wrapf(errors.ErrUnknownProvider, "distributedlock provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&cfg.Redis, validation.Skip.When(provider != RedisProvider), validation.Required),
-		validation.Field(&cfg.Postgres, validation.Skip.When(provider != PostgresProvider), validation.Required),
+		validation.Field(&resolved.Redis, validation.Skip.When(provider != RedisProvider), validation.Required),
+		validation.Field(&resolved.Postgres, validation.Skip.When(provider != PostgresProvider), validation.Required),
 	)
 }
 
@@ -130,11 +154,15 @@ func NewLocker(
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "distributedlock provider %q", cfg.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	// Everything below reads the defaulted copy; the caller's config, and the
+	// sub-configs it points at, are never written.
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating distributedlock config")
 	}
 
-	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
+	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
 	if err != nil {
 		return nil, errors.Wrap(err, "initializing distributedlock circuit breaker")
 	}
@@ -143,9 +171,9 @@ func NewLocker(
 	// known to be nil. The provider constructors return their own concrete types,
 	// so returning one straight from the constructor would convert a nil *Locker
 	// into a non-nil distributedlock.Locker on the error path.
-	switch cfgnorm.Provider(cfg.Provider) {
+	switch cfgnorm.Provider(resolved.Provider) {
 	case RedisProvider:
-		l, lockerErr := redislock.NewRedisLocker(cfg.Redis, circuitBreaker,
+		l, lockerErr := redislock.NewRedisLocker(resolved.Redis, circuitBreaker,
 			redislock.WithLogger(logger),
 			redislock.WithTracerProvider(tracerProvider),
 			redislock.WithMetricsProvider(metricsProvider))
@@ -155,7 +183,7 @@ func NewLocker(
 
 		return l, nil
 	case PostgresProvider:
-		l, lockerErr := pglock.NewPostgresLocker(cfg.Postgres, db, circuitBreaker,
+		l, lockerErr := pglock.NewPostgresLocker(resolved.Postgres, db, circuitBreaker,
 			pglock.WithLogger(logger),
 			pglock.WithTracerProvider(tracerProvider),
 			pglock.WithMetricsProvider(metricsProvider))
@@ -206,13 +234,15 @@ func NewScopedLocker(
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "distributedlock provider %q", cfg.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating distributedlock config")
 	}
 
-	switch cfgnorm.Provider(cfg.Provider) {
+	switch cfgnorm.Provider(resolved.Provider) {
 	case PostgresProvider:
-		circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
+		circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
 		if err != nil {
 			return nil, errors.Wrap(err, "initializing distributedlock circuit breaker")
 		}
@@ -221,7 +251,7 @@ func NewScopedLocker(
 		// nil: NewPostgresScopedLocker returns *pglock.ScopedLocker, so returning
 		// it straight through would convert a nil pointer into a non-nil
 		// distributedlock.ScopedLocker on the error path.
-		l, err := pglock.NewPostgresScopedLocker(cfg.Postgres, db, circuitBreaker,
+		l, err := pglock.NewPostgresScopedLocker(resolved.Postgres, db, circuitBreaker,
 			pglock.WithLogger(logger),
 			pglock.WithTracerProvider(tracerProvider),
 			pglock.WithMetricsProvider(metricsProvider))
@@ -231,7 +261,7 @@ func NewScopedLocker(
 
 		return l, nil
 	case RedisProvider, MemoryProvider:
-		locker, err := NewLocker(ctx, cfg, db,
+		locker, err := NewLocker(ctx, &resolved, db,
 			WithLogger(logger),
 			WithTracerProvider(tracerProvider),
 			WithMetricsProvider(metricsProvider))

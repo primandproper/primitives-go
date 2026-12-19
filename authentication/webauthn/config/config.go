@@ -43,22 +43,28 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills in zero fields, including the relying party's own.
-func (cfg *Config) EnsureDefaults() {
-	cfg.RelyingParty.EnsureDefaults()
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// the relying party's and the cache's included. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.RelyingParty = cfg.RelyingParty.WithDefaults()
+	cfg.Cache = cfg.Cache.WithDefaults()
 
 	if cfg.Provider == "" {
 		cfg.Provider = ProviderCache
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.RelyingParty,
-			validation.By(func(any) error { return cfg.RelyingParty.ValidateWithContext(ctx) })),
-		validation.Field(&cfg.Cache,
-			validation.By(func(any) error { return cfg.Cache.ValidateWithContext(ctx) })),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.RelyingParty,
+			validation.By(func(any) error { return resolved.RelyingParty.ValidateWithContext(ctx) })),
+		validation.Field(&resolved.Cache,
+			validation.By(func(any) error { return resolved.Cache.ValidateWithContext(ctx) })),
 	)
 }
 
@@ -85,23 +91,25 @@ func NewSessionStore(
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is theirs.
+	resolved := cfg.WithDefaults()
 
-	if p := cfgnorm.Provider(cfg.Provider); p != ProviderCache {
+	if p := cfgnorm.Provider(resolved.Provider); p != ProviderCache {
 		return nil, errors.Wrapf(errors.ErrUnknownProvider,
 			"webauthn ceremony store provider %q: this config builds the cache-backed store only, "+
 				"and a SQL-backed one is built by platform-go's "+
-				"authentication/webauthnsessions/config", cfg.Provider)
+				"authentication/webauthnsessions/config", resolved.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating webauthn config")
 	}
 
-	return newSessionStore(ctx, cfg, o)
+	return newSessionStore(ctx, &resolved, o)
 }
 
-// newSessionStore builds the cache and the store over it.
+// newSessionStore builds the cache and the store over it. cfg has already had
+// its defaults applied.
 func newSessionStore(
 	ctx context.Context,
 	cfg *Config,
@@ -156,13 +164,13 @@ func NewRelyingParty(
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.RelyingParty.ValidateWithContext(ctx); err != nil {
+	if err := resolved.RelyingParty.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating webauthn config")
 	}
 
-	return webauthn.NewRelyingParty(ctx, &cfg.RelyingParty, store, append([]webauthn.Option{
+	return webauthn.NewRelyingParty(ctx, &resolved.RelyingParty, store, append([]webauthn.Option{
 		webauthn.WithLogger(o.logger),
 		webauthn.WithTracerProvider(o.tracerProvider),
 		webauthn.WithMetricsProvider(o.metricsProvider),

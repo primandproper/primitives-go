@@ -35,6 +35,13 @@ const (
 	// is a placeholder, not an identity: see NewCircuitBreaker.
 	DefaultName = "UNKNOWN"
 
+	// defaultErrorRate is the percentage of failures that trips a breaker
+	// configuring none.
+	defaultErrorRate = 100
+	// defaultMinimumSampleThreshold is how many calls a breaker configuring no
+	// threshold sees before it may trip.
+	defaultMinimumSampleThreshold = 20
+
 	// The instruments every breaker records into. They do not carry the
 	// breaker's name — that is NameAttributeKey — so that "how often is anything
 	// tripping" is one series to read rather than one per breaker, and so a
@@ -58,32 +65,42 @@ type Config struct {
 	MinimumSampleThreshold uint64  `env:"MINIMUM_SAMPLE_THRESHOLD" json:"circuitBreakerMinimumOccurrenceThreshold,omitempty" yaml:"circuitBreakerMinimumOccurrenceThreshold,omitempty"`
 }
 
-func (cfg *Config) EnsureDefaults() {
+var _ validation.ValidatableWithContext = (*Config)(nil)
+
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
 	if cfg.Name == "" {
 		cfg.Name = DefaultName
 	}
 
 	if cfg.ErrorRate == 0 {
-		cfg.ErrorRate = 100
+		cfg.ErrorRate = defaultErrorRate
 	}
 
 	if cfg.MinimumSampleThreshold == 0 {
-		cfg.MinimumSampleThreshold = 20
+		cfg.MinimumSampleThreshold = defaultMinimumSampleThreshold
 	}
+
+	return cfg
 }
 
+// ValidateWithContext validates cfg as a breaker would be built from it: with
+// its defaults applied, so an unset field is never the failure.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Name, validation.Required),
-		validation.Field(&cfg.ErrorRate, validation.Min(0.00), validation.Max(100.0)),
-		validation.Field(&cfg.MinimumSampleThreshold),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Name, validation.Required),
+		validation.Field(&resolved.ErrorRate, validation.Min(0.00), validation.Max(100.0)),
+		validation.Field(&resolved.MinimumSampleThreshold),
 	)
 }
 
 // identityFor returns the name a breaker records and logs under.
 //
 // A configured name is that name. An unconfigured one has been defaulted to the
-// shared placeholder by EnsureDefaults, and two breakers nobody named are still
+// shared placeholder by WithDefaults, and two breakers nobody named are still
 // two breakers — their trips summed together describe neither of them — so each
 // gets an ordinal instead. The ordinal is not a name: it says only which unnamed
 // breaker this process built first. It is an identity, which is what the shared
@@ -151,17 +168,17 @@ func NewCircuitBreaker(ctx context.Context, cfg *Config, opts ...Option) (circui
 
 	options := newOptions(opts)
 
-	// Apply defaults before validating: otherwise an unset NAME (the common case)
-	// fails the Required check and silently degrades to a noop breaker — protection
-	// that looks wired but does nothing. Defaulting first makes the "UNKNOWN" name
-	// take effect and validation pass.
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy and never cfg itself: the
+	// caller's config is theirs, and one config shared by several breakers —
+	// partitionedcfg builds one per key from the same Base — must not be written
+	// to by each of them.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating circuit breaker config")
 	}
 
-	name := identityFor(cfg.Name)
+	name := identityFor(resolved.Name)
 
 	logger := logging.EnsureLogger(options.logger).WithValue("circuit_breaker", name)
 
@@ -186,7 +203,7 @@ func NewCircuitBreaker(ctx context.Context, cfg *Config, opts ...Option) (circui
 		ShouldTrip: func(cb *circuit.Breaker) bool {
 			// cb.ErrorRate() is a fraction (0.9 == 90%); cfg.ErrorRate is a percentage
 			// (0–100), so convert before comparing or any configured rate >1 is unreachable.
-			return uint64(cb.Failures()+cb.Successes()) >= cfg.MinimumSampleThreshold && cb.ErrorRate() >= cfg.ErrorRate/100.0
+			return uint64(cb.Failures()+cb.Successes()) >= resolved.MinimumSampleThreshold && cb.ErrorRate() >= resolved.ErrorRate/100.0
 		},
 		WindowTime:    circuit.DefaultWindowTime,
 		WindowBuckets: circuit.DefaultWindowBuckets,

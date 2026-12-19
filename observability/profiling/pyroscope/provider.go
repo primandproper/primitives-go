@@ -48,6 +48,10 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceNam
 		return nil, errors.Wrap(errors.ErrNilInputParameter, "nil pyroscope config")
 	}
 
+	// Read the defaulted copy; the caller's config is never written to.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
+
 	if cfg.EnableMutexProfile {
 		runtime.SetMutexProfileFraction(5)
 	}

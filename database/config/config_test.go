@@ -10,6 +10,7 @@ import (
 	"time"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/shoenig/test"
@@ -106,39 +107,72 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("sets all defaults on zero-value config", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, ProviderPostgres, cfg.Provider)
 		test.EqOp(t, defaultPingWaitPeriod, cfg.PingWaitPeriod)
-		test.EqOp(t, defaultConnMaxLifetime, cfg.ConnMaxLifetime)
-		test.EqOp(t, uint16(defaultMaxIdleConns), cfg.MaxIdleConns)
-		test.EqOp(t, uint16(defaultMaxOpenConns), cfg.MaxOpenConns)
+		test.EqOp(t, uint64(defaultMaxPingAttempts), cfg.MaxPingAttempts)
+		must.NotNil(t, cfg.ConnMaxLifetime)
+		test.EqOp(t, defaultConnMaxLifetime, *cfg.ConnMaxLifetime)
+		must.NotNil(t, cfg.MaxIdleConns)
+		test.EqOp(t, uint16(defaultMaxIdleConns), *cfg.MaxIdleConns)
+		must.NotNil(t, cfg.MaxOpenConns)
+		test.EqOp(t, uint16(defaultMaxOpenConns), *cfg.MaxOpenConns)
 	})
 
 	T.Run("does not override set values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			Provider:        "custom",
 			PingWaitPeriod:  5 * time.Second,
-			ConnMaxLifetime: 1 * time.Hour,
-			MaxIdleConns:    10,
-			MaxOpenConns:    20,
-		}
-		cfg.EnsureDefaults()
+			ConnMaxLifetime: pointer.To(1 * time.Hour),
+			MaxIdleConns:    pointer.To[uint16](10),
+			MaxOpenConns:    pointer.To[uint16](20),
+		}.WithDefaults()
 
 		test.EqOp(t, "custom", cfg.Provider)
 		test.EqOp(t, 5*time.Second, cfg.PingWaitPeriod)
-		test.EqOp(t, 1*time.Hour, cfg.ConnMaxLifetime)
-		test.EqOp(t, uint16(10), cfg.MaxIdleConns)
-		test.EqOp(t, uint16(20), cfg.MaxOpenConns)
+		test.EqOp(t, 1*time.Hour, *cfg.ConnMaxLifetime)
+		test.EqOp(t, uint16(10), *cfg.MaxIdleConns)
+		test.EqOp(t, uint16(20), *cfg.MaxOpenConns)
+	})
+
+	// Zero is a setting of its own for each pool knob, not "unset": database/sql
+	// reads it as no idle connections, no open-connection limit, and no age
+	// limit. A config that says so has to keep saying so.
+	T.Run("keeps an explicit zero pool setting", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			ConnMaxLifetime: pointer.To(time.Duration(0)),
+			MaxIdleConns:    pointer.To[uint16](0),
+			MaxOpenConns:    pointer.To[uint16](0),
+		}
+
+		resolved := cfg.WithDefaults()
+		test.EqOp(t, time.Duration(0), *resolved.ConnMaxLifetime)
+		test.EqOp(t, uint16(0), *resolved.MaxIdleConns)
+		test.EqOp(t, uint16(0), *resolved.MaxOpenConns)
+
+		test.EqOp(t, time.Duration(0), cfg.GetConnMaxLifetime())
+		test.EqOp(t, 0, cfg.GetMaxIdleConns())
+		test.EqOp(t, 0, cfg.GetMaxOpenConns())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
 	})
 }
 
@@ -226,7 +260,7 @@ func TestConfig_GetMaxIdleConns(T *testing.T) {
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{MaxIdleConns: 12}
+		cfg := &Config{MaxIdleConns: pointer.To[uint16](12)}
 		test.EqOp(t, 12, cfg.GetMaxIdleConns())
 	})
 }
@@ -244,7 +278,7 @@ func TestConfig_GetMaxOpenConns(T *testing.T) {
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{MaxOpenConns: 15}
+		cfg := &Config{MaxOpenConns: pointer.To[uint16](15)}
 		test.EqOp(t, 15, cfg.GetMaxOpenConns())
 	})
 }
@@ -259,17 +293,21 @@ func TestConfig_GetConnMaxLifetime(T *testing.T) {
 		test.EqOp(t, 30*time.Minute, cfg.GetConnMaxLifetime())
 	})
 
-	T.Run("returns default when negative", func(t *testing.T) {
+	T.Run("a negative value is refused by validation rather than defaulted", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{ConnMaxLifetime: -1 * time.Second}
-		test.EqOp(t, 30*time.Minute, cfg.GetConnMaxLifetime())
+		cfg := &Config{
+			Provider:        ProviderSQLite,
+			ReadConnection:  ConnectionDetails{Database: "/tmp/test.db"},
+			ConnMaxLifetime: pointer.To(-1 * time.Second),
+		}
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{ConnMaxLifetime: 1 * time.Hour}
+		cfg := &Config{ConnMaxLifetime: pointer.To(1 * time.Hour)}
 		test.EqOp(t, 1*time.Hour, cfg.GetConnMaxLifetime())
 	})
 }
@@ -735,19 +773,22 @@ func TestNewDatabase(T *testing.T) {
 	T.Run("sqlite in-memory", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
-			Provider: ProviderSQLite,
-			ReadConnection: ConnectionDetails{
-				Database: filepath.Join(t.TempDir(), "test.db"),
-			},
-			WriteConnection: ConnectionDetails{
-				Database: filepath.Join(t.TempDir(), "test.db"),
-			},
+		dbPath := filepath.Join(t.TempDir(), "test.db")
+		newConfig := func() *Config {
+			return &Config{
+				ReadConnection:  ConnectionDetails{Database: dbPath},
+				WriteConnection: ConnectionDetails{Database: dbPath},
+				Provider:        ProviderSQLite,
+			}
 		}
+		cfg := newConfig()
 
 		client, err := NewDatabase(t.Context(), cfg, nil)
 		must.NoError(t, err)
 		must.NotNil(t, client)
+
+		// Built from the defaulted copy; the caller's config is as written.
+		test.Eq(t, newConfig(), cfg)
 	})
 
 	T.Run("sqlite with enable database metrics and nil metrics provider", func(t *testing.T) {

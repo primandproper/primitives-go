@@ -76,6 +76,12 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 
 // ValidateWithContext validates the config.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	// Validate a shallow copy: releasing the unconfigured sub-configs below is
+	// a reading of the config, not a change the caller asked for, and a
+	// validator that rewrote its input changed what a later Render* wrote out.
+	copied := *cfg
+	cfg = &copied
+
 	provider := cfgnorm.Provider(cfg.Provider)
 
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled

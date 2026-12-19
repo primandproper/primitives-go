@@ -64,15 +64,16 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("with empty config delegates to base", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		original := &Config{}
+		cfg := original.WithDefaults()
 
+		test.Eq(t, &Config{}, original)
 		test.EqOp(t, "UNKNOWN", cfg.Base.Name)
 		test.EqOp(t, float64(100), cfg.Base.ErrorRate)
 		test.EqOp(t, uint64(20), cfg.Base.MinimumSampleThreshold)
@@ -86,7 +87,6 @@ func TestNewKeyedCircuitBreakerFromConfig(T *testing.T) {
 			Base: circuitbreakingcfg.Config{Name: t.Name()},
 			Keys: []string{"123"},
 		}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -104,7 +104,6 @@ func TestNewKeyedCircuitBreakerFromConfig(T *testing.T) {
 			Base: circuitbreakingcfg.Config{Name: t.Name()},
 			Keys: []string{"123"},
 		}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -125,7 +124,6 @@ func TestNewKeyedCircuitBreakerFromConfig(T *testing.T) {
 			Base: circuitbreakingcfg.Config{Name: t.Name()},
 			Keys: []string{"123"},
 		}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -176,7 +174,7 @@ func TestConfig_NewKeyedCircuitBreaker(T *testing.T) {
 	})
 
 	// The ordering bug the base package already fixed: validating before
-	// EnsureDefaults turned an unset Base.Name — the common case — into a noop
+	// defaulting turned an unset Base.Name — the common case — into a noop
 	// keyed breaker with a nil error.
 	T.Run("an unset base name still provides a real keyed breaker", func(t *testing.T) {
 		ctx := t.Context()

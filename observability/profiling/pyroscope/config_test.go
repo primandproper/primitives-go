@@ -30,10 +30,21 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		test.Error(t, c.ValidateWithContext(ctx))
 	})
 
-	T.Run("missing upload rate", func(t *testing.T) {
+	T.Run("missing upload rate takes the default", func(t *testing.T) {
 		t.Parallel()
 		c := &Config{
 			ServerAddress: "http://localhost:4040",
+		}
+		test.NoError(t, c.ValidateWithContext(ctx))
+		test.EqOp(t, DefaultUploadRate, c.WithDefaults().UploadRate)
+		test.EqOp(t, time.Duration(0), c.UploadRate)
+	})
+
+	T.Run("negative upload rate", func(t *testing.T) {
+		t.Parallel()
+		c := &Config{
+			ServerAddress: "http://localhost:4040",
+			UploadRate:    -time.Second,
 		}
 		test.Error(t, c.ValidateWithContext(ctx))
 	})

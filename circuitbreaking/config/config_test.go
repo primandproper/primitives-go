@@ -39,13 +39,30 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 
+		// An unset name is defaulted before the Required rule reads it, so the
+		// documented flow of loading a config and then validating it accepts the
+		// common case of an unnamed breaker.
 		cfg := &Config{
 			Name:      "",
 			ErrorRate: 0.99,
 		}
 
 		err := cfg.ValidateWithContext(ctx)
-		test.Error(t, err)
+		test.NoError(t, err)
+	})
+
+	T.Run("zero value", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, (&Config{}).ValidateWithContext(t.Context()))
+	})
+
+	T.Run("with negative error rate", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{ErrorRate: -1}
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("with error rate exceeding max", func(t *testing.T) {
@@ -62,14 +79,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("with empty config", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, "UNKNOWN", cfg.Name)
 		test.EqOp(t, float64(100), cfg.ErrorRate)
@@ -79,24 +95,42 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("does not override set values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			Name:                   "test",
 			ErrorRate:              50.0,
 			MinimumSampleThreshold: 500,
-		}
-		cfg.EnsureDefaults()
+		}.WithDefaults()
 
 		test.EqOp(t, "test", cfg.Name)
 		test.EqOp(t, 50.0, cfg.ErrorRate)
 		test.EqOp(t, uint64(500), cfg.MinimumSampleThreshold)
 	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{}, cfg)
+	})
+}
+
+//nolint:paralleltest // race condition in the core circuit breaker library, I think?
+func TestNewCircuitBreaker_LeavesTheConfigAlone(t *testing.T) {
+	cfg := &Config{}
+
+	cb, err := NewCircuitBreaker(t.Context(), cfg)
+	must.NoError(t, err)
+	must.NotNil(t, cb)
+
+	test.EqOp(t, Config{}, *cfg)
 }
 
 //nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -107,7 +141,6 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 
 	T.Run("with metric attributes", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -120,7 +153,6 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 
 	T.Run("with error providing first metric", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -140,7 +172,6 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 
 	T.Run("with error providing second metric", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -166,7 +197,6 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 
 	T.Run("with error providing third metric", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		ctx := t.Context()
 
@@ -235,7 +265,7 @@ func TestConfig_NewCircuitBreaker(T *testing.T) {
 	T.Run("with only an unset name still provides a real breaker", func(t *testing.T) {
 		ctx := t.Context()
 
-		// EnsureDefaults now runs before validation, so an unset NAME defaults to
+		// Defaults are applied before validation, so an unset NAME defaults to
 		// "UNKNOWN" and passes the Required check instead of degrading to a noop.
 		cfg := &Config{Name: ""}
 

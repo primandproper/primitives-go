@@ -28,17 +28,23 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets default values for zero fields.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default:
+// the same defaults a client built from no Options at all gets. It never
+// modifies cfg.
+func (cfg Config) WithDefaults() Config {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultTimeout
 	}
+
 	if cfg.MaxIdleConns == 0 {
 		cfg.MaxIdleConns = defaultMaxIdleConns
 	}
+
 	if cfg.MaxIdleConnsPerHost == 0 {
 		cfg.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
 	}
+
+	return cfg
 }
 
 // Options expresses the config as the equivalent list of Options, which is how a
@@ -46,29 +52,34 @@ func (cfg *Config) EnsureDefaults() {
 //
 //	client, err := httpclient.NewHTTPClient(cfg.Options()...)
 //
-// Callers can append further Options to override individual settings. Zero-valued
-// numeric fields yield Options that leave the package defaults in place, matching
-// EnsureDefaults; EnableTracing and DisableRedirects are applied as given. A nil
-// Config yields no Options.
+// Callers can append further Options to override individual settings. The
+// Options carry cfg with its defaults applied (see WithDefaults);
+// EnableTracing and DisableRedirects are applied as given. A nil Config yields
+// no Options.
 func (cfg *Config) Options() []Option {
 	if cfg == nil {
 		return nil
 	}
 
+	resolved := cfg.WithDefaults()
+
 	return []Option{
-		WithTimeout(cfg.Timeout),
-		WithMaxIdleConns(cfg.MaxIdleConns),
-		WithMaxIdleConnsPerHost(cfg.MaxIdleConnsPerHost),
-		WithTracing(cfg.EnableTracing),
-		WithFollowRedirects(!cfg.DisableRedirects),
+		WithTimeout(resolved.Timeout),
+		WithMaxIdleConns(resolved.MaxIdleConns),
+		WithMaxIdleConnsPerHost(resolved.MaxIdleConnsPerHost),
+		WithTracing(resolved.EnableTracing),
+		WithFollowRedirects(!resolved.DisableRedirects),
 	}
 }
 
-// ValidateWithContext validates the config.
+// ValidateWithContext validates cfg with its defaults applied, so the zero
+// Config — which builds a working client — also validates.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Timeout, validation.Required, validation.Min(time.Millisecond)),
-		validation.Field(&cfg.MaxIdleConns, validation.Required, validation.Min(1)),
-		validation.Field(&cfg.MaxIdleConnsPerHost, validation.Required, validation.Min(1)),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Timeout, validation.Min(time.Millisecond)),
+		validation.Field(&resolved.MaxIdleConns, validation.Min(1)),
+		validation.Field(&resolved.MaxIdleConnsPerHost, validation.Min(1)),
 	)
 }

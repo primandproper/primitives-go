@@ -39,9 +39,24 @@ const (
 // wait, while a fleet writing wake-up times wants retry.Full to spread them —
 // so the shared part is the schedule and the caller decides how to perturb it.
 // ScheduledDelayFor is the second of those, for callers that cannot sleep.
-// Callers pass a Config that has been through EnsureDefaults; DelayFor does not
-// mutate its argument.
+//
+// cfg's defaults are applied here, so a zero Config schedules the documented
+// backoff rather than none. cfg is not validated here: DelayFor runs once per
+// attempt and has no error to return, and by then the operation it paces has
+// already failed. Validate cfg where it is loaded. A Config embedded by value in
+// a larger one needs
+//
+//	validation.Field(&parent.Backoff, validation.By(func(any) error {
+//		return parent.Backoff.ValidateWithContext(ctx)
+//	}))
+//
+// in the parent's ValidateWithContext: Config validates on its pointer, and
+// ozzo hands a bare validation.Field(&parent.Backoff) the struct value, which
+// it skips without an error. An unvalidated negative delay or Multiplier below
+// 1 is used as given, so the waits are zero or shrink toward zero.
 func DelayFor(cfg Config, attempt uint) time.Duration {
+	cfg = cfg.WithDefaults()
+
 	if attempt < 1 {
 		attempt = 1
 	}
@@ -75,6 +90,10 @@ const minScheduledDelay = time.Millisecond
 // attempt is 1-indexed and signed because it usually arrives as a column: a
 // value below 1, negative included, is treated as the first attempt rather than
 // wrapping into an enormous exponent.
+//
+// As with DelayFor, cfg's defaults are applied but cfg is not validated; the
+// millisecond floor keeps an invalid schedule from becoming an immediate
+// retry, not from becoming a fast one.
 func ScheduledDelayFor(cfg Config, attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
@@ -112,8 +131,16 @@ type ExponentialBackoffPolicy struct {
 // Name it. A Config is embedded in most of the packages here that talk over a
 // network, so a deployment runs many of these at once and an unnamed one's
 // attempts land in the same counter as everyone else's.
+//
+// cfg's defaults are applied and the result validated, so the zero Config is
+// the documented schedule and a negative delay or a shrinking multiplier is an
+// error.
 func NewExponentialBackoffPolicy(cfg Config, opts ...Option) (*ExponentialBackoffPolicy, error) {
-	cfg.EnsureDefaults()
+	cfg = cfg.WithDefaults()
+
+	if err := cfg.validate(); err != nil {
+		return nil, platformerrors.Wrap(err, "validating retry config")
+	}
 
 	o := newOptions(opts)
 
@@ -236,7 +263,7 @@ func (e *ExponentialBackoffPolicy) wait(ctx context.Context, op observability.Op
 // exhausted reports a loop that spent every attempt it had.
 //
 // A loop with no error to report never ran — MaxAttempts is at least 1 after
-// EnsureDefaults, so this is unreachable — and nil is the honest answer either
+// WithDefaults, so this is unreachable — and nil is the honest answer either
 // way.
 func (e *ExponentialBackoffPolicy) exhausted(ctx context.Context, op observability.Operation, attempts uint, lastErr error) error {
 	op.SpanOnly(attemptsKey, attempts)

@@ -35,6 +35,9 @@ func NewPolicy(ctx context.Context, cfg *Config, opts ...Option) (retry.Policy, 
 		return nil, errors.ErrNilInputParameter
 	}
 
+	// Validated with its defaults applied, so the zero Config — documented as
+	// meaningful, and embedded unset in every package that retries — builds the
+	// default exponential policy rather than failing on three blank fields.
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating retry config")
 	}

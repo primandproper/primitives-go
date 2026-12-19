@@ -485,14 +485,31 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
+		cfg := &Config{BaseURL: srv.URL, Dimension: 3, Timeout: 0}
+		before := *cfg
+
 		idx, err := NewIndex[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: 0},
+			cfg,
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
 		must.NoError(t, err)
 		must.NotNil(t, idx)
+		test.EqOp(t, DefaultTimeout, idx.httpClient.Timeout)
+
+		// The defaults went into the index, not back into the caller's config.
+		test.EqOp(t, before, *cfg)
+	})
+
+	T.Run("negative timeout is refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewIndex[doc](t.Context(), &Config{
+			BaseURL:   "http://example",
+			Dimension: 3,
+			Timeout:   -time.Second,
+		}, "test", cbnoop.NewCircuitBreaker())
+		must.Error(t, err)
 	})
 
 	T.Run("sets api key header", func(t *testing.T) {
@@ -1048,13 +1065,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		must.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
-	T.Run("missing metric", func(t *testing.T) {
+	T.Run("missing metric takes the default", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{
 			BaseURL:   "http://localhost:6333",
 			Dimension: 128,
 		}
-		must.Error(t, cfg.ValidateWithContext(t.Context()))
+		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("invalid metric value", func(t *testing.T) {
@@ -1115,6 +1132,36 @@ func runWithContainerBackedQdrant(tb testing.TB, fn func(cfg *Config)) {
 			})
 		},
 	)
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3}.WithDefaults()
+
+		test.EqOp(t, DefaultMetric, cfg.Metric)
+		test.EqOp(t, DefaultTimeout, cfg.Timeout)
+	})
+
+	T.Run("keeps what is set", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3, Metric: vectorsearch.DistanceDotProduct, Timeout: time.Second}
+
+		test.EqOp(t, cfg, cfg.WithDefaults())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{Dimension: 3}, cfg)
+	})
 }
 
 func TestQdrantIndex_Container(T *testing.T) {

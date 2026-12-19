@@ -36,19 +36,26 @@ type Config struct {
 	Base circuitbreakingcfg.Config `env:",init" envPrefix:"BASE_"                   json:"base,omitzero"                yaml:"base,omitempty"`
 }
 
-// EnsureDefaults ensures the config has sane defaults.
-func (cfg *Config) EnsureDefaults() {
-	cfg.Base.EnsureDefaults()
+var _ validation.ValidatableWithContext = (*Config)(nil)
+
+// WithDefaults returns a copy of cfg with its base breaker's defaults applied.
+// It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.Base = cfg.Base.WithDefaults()
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	if err := cfg.Base.ValidateWithContext(ctx); err != nil {
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.Base.ValidateWithContext(ctx); err != nil {
 		return err
 	}
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Keys, validation.Each(validation.Required)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Keys, validation.Each(validation.Required)),
 	)
 }
 
@@ -67,23 +74,20 @@ func NewKeyedCircuitBreaker(ctx context.Context, cfg *Config, opts ...Option) (p
 
 	logger = logging.EnsureLogger(logger)
 
-	// Defaults are applied before validating, matching the base package: an unset
-	// Base.Name is the common case, and validating first turned it into a noop
-	// keyed breaker — protection that looks wired and does nothing.
-	cfg.EnsureDefaults()
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating keyed circuit breaker config")
 	}
 
-	global, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.Base, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider), circuitbreakingcfg.WithMetricAttributes(attribute.String(partitionAttributeKey, globalPartition)))
+	global, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.Base, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider), circuitbreakingcfg.WithMetricAttributes(attribute.String(partitionAttributeKey, globalPartition)))
 	if err != nil {
 		return nil, errors.Wrap(err, "providing global circuit breaker")
 	}
 
-	breakers := make(map[string]circuitbreaking.CircuitBreaker, len(cfg.Keys))
-	for _, key := range cfg.Keys {
-		cb, cbErr := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.Base, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider), circuitbreakingcfg.WithMetricAttributes(attribute.String(partitionAttributeKey, key)))
+	breakers := make(map[string]circuitbreaking.CircuitBreaker, len(resolved.Keys))
+	for _, key := range resolved.Keys {
+		cb, cbErr := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.Base, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider), circuitbreakingcfg.WithMetricAttributes(attribute.String(partitionAttributeKey, key)))
 		if cbErr != nil {
 			return nil, errors.Wrapf(cbErr, "providing circuit breaker for key %q", key)
 		}

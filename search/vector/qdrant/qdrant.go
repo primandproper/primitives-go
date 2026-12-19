@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
@@ -109,13 +108,14 @@ func NewIndex[T any](
 	if cfg == nil {
 		return nil, vectorsearch.ErrNilConfig
 	}
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	resolved := cfg.WithDefaults()
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating qdrant config")
 	}
 	if collection == "" {
 		return nil, platformerrors.ErrEmptyInputProvided
 	}
-	distance, err := metricToDistance(cfg.Metric)
+	distance, err := metricToDistance(resolved.Metric)
 	if err != nil {
 		return nil, err
 	}
@@ -148,14 +148,9 @@ func NewIndex[T any](
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-
 	im := &IndexManager[T]{
 		o11y:           observability.NewObserverWithValues(fmt.Sprintf("%s_%s", serviceName, collection), o.logger, o.tracerProvider, map[string]any{keys.IndexNameKey: collection}),
-		httpClient:     &http.Client{Timeout: timeout},
+		httpClient:     &http.Client{Timeout: resolved.Timeout},
 		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(cb, circuitbreakingcfg.WithLogger(o.logger)),
 		upsertCounter:  upsertCounter,
 		deleteCounter:  deleteCounter,
@@ -163,11 +158,11 @@ func NewIndex[T any](
 		queryCounter:   queryCounter,
 		errCounter:     errCounter,
 		latencyHist:    latencyHist,
-		baseURL:        strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:         cfg.APIKey,
+		baseURL:        strings.TrimRight(resolved.BaseURL, "/"),
+		apiKey:         resolved.APIKey,
 		collection:     collection,
 		distance:       distance,
-		dimension:      cfg.Dimension,
+		dimension:      resolved.Dimension,
 	}
 
 	if ensureErr := im.ensureCollection(ctx); ensureErr != nil {

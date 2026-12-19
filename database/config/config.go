@@ -7,7 +7,7 @@
 // SSL-mode handling live in one place rather than in each caller that assembles
 // a connection string by hand.
 //
-// Postgres is the default provider, applied by EnsureDefaults before validation
+// Postgres is the default provider, applied by WithDefaults before validation
 // runs, so an unset provider is a configured deployment rather than a validation
 // failure — and so the provider list this package validates against never has to
 // carry the empty string.
@@ -30,6 +30,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/sqlite"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -42,23 +43,31 @@ const (
 )
 
 // providers are every provider this package implements. Validation and
-// NewDatabase both read it. The empty string is absent because EnsureDefaults
+// NewDatabase both read it. The empty string is absent because WithDefaults
 // has already turned it into ProviderPostgres by the time either looks.
 var providers = []string{ProviderPostgres, ProviderMySQL, ProviderSQLite}
 
 type (
 	// Config represents our database configuration.
+	//
+	// The pool settings — MaxIdleConns, MaxOpenConns and ConnMaxLifetime — are
+	// pointers because zero is a setting of its own for each of them, distinct
+	// from leaving it unset: database/sql reads a zero as "keep no idle
+	// connections", "no limit on open connections" and "never retire a
+	// connection for its age". Unset (nil) takes the package default; a zero is
+	// kept.
 	Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		Provider              string            `env:"PROVIDER"                envDefault:"postgres"                  json:"provider,omitempty"              yaml:"provider,omitempty"`
+		ConnMaxLifetime *time.Duration `env:"CONN_MAX_LIFETIME" json:"connMaxLifetime,omitempty" yaml:"connMaxLifetime,omitempty"`
+		MaxIdleConns    *uint16        `env:"MAX_IDLE_CONNS"    json:"maxIdleConns,omitempty"    yaml:"maxIdleConns,omitempty"`
+		MaxOpenConns    *uint16        `env:"MAX_OPEN_CONNS"    json:"maxOpenConns,omitempty"    yaml:"maxOpenConns,omitempty"`
+
+		Provider              string            `env:"PROVIDER"                json:"provider,omitempty"              yaml:"provider,omitempty"`
 		ReadConnection        ConnectionDetails `envPrefix:"READ_CONNECTION_"  json:"readConnection,omitzero"         yaml:"readConnection,omitempty"`
 		WriteConnection       ConnectionDetails `envPrefix:"WRITE_CONNECTION_" json:"writeConnection,omitzero"        yaml:"writeConnection,omitempty"`
-		PingWaitPeriod        time.Duration     `env:"PING_WAIT_PERIOD"        envDefault:"1s"                        json:"pingWaitPeriod,omitempty"        yaml:"pingWaitPeriod,omitempty"`
+		PingWaitPeriod        time.Duration     `env:"PING_WAIT_PERIOD"        json:"pingWaitPeriod,omitempty"        yaml:"pingWaitPeriod,omitempty"`
 		MaxPingAttempts       uint64            `env:"MAX_PING_ATTEMPTS"       json:"maxPingAttempts,omitempty"       yaml:"maxPingAttempts,omitempty"`
-		ConnMaxLifetime       time.Duration     `env:"CONN_MAX_LIFETIME"       envDefault:"30m"                       json:"connMaxLifetime,omitempty"       yaml:"connMaxLifetime,omitempty"`
-		MaxIdleConns          uint16            `env:"MAX_IDLE_CONNS"          envDefault:"5"                         json:"maxIdleConns,omitempty"          yaml:"maxIdleConns,omitempty"`
-		MaxOpenConns          uint16            `env:"MAX_OPEN_CONNS"          envDefault:"7"                         json:"maxOpenConns,omitempty"          yaml:"maxOpenConns,omitempty"`
 		Debug                 bool              `env:"DEBUG"                   json:"debug,omitempty"                 yaml:"debug,omitempty"`
 		LogQueries            bool              `env:"LOG_QUERIES"             json:"logQueries,omitempty"            yaml:"logQueries,omitempty"`
 		RunMigrations         bool              `env:"RUN_MIGRATIONS"          json:"runMigrations,omitempty"         yaml:"runMigrations,omitempty"`
@@ -90,8 +99,10 @@ var (
 	_ database.ClientConfig             = (*Config)(nil)
 )
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg. A pool setting the caller set to zero is kept: see
+// Config.
+func (cfg Config) WithDefaults() Config {
 	if cfg.Provider == "" {
 		cfg.Provider = ProviderPostgres
 	}
@@ -100,21 +111,23 @@ func (cfg *Config) EnsureDefaults() {
 		cfg.PingWaitPeriod = defaultPingWaitPeriod
 	}
 
-	if cfg.ConnMaxLifetime == 0 {
-		cfg.ConnMaxLifetime = defaultConnMaxLifetime
+	if cfg.ConnMaxLifetime == nil {
+		cfg.ConnMaxLifetime = pointer.To(defaultConnMaxLifetime)
 	}
 
-	if cfg.MaxIdleConns == 0 {
-		cfg.MaxIdleConns = defaultMaxIdleConns
+	if cfg.MaxIdleConns == nil {
+		cfg.MaxIdleConns = pointer.To[uint16](defaultMaxIdleConns)
 	}
 
-	if cfg.MaxOpenConns == 0 {
-		cfg.MaxOpenConns = defaultMaxOpenConns
+	if cfg.MaxOpenConns == nil {
+		cfg.MaxOpenConns = pointer.To[uint16](defaultMaxOpenConns)
 	}
 
 	if cfg.MaxPingAttempts == 0 {
 		cfg.MaxPingAttempts = defaultMaxPingAttempts
 	}
+
+	return cfg
 }
 
 // GetReadConnectionString implements database.ClientConfig.
@@ -138,45 +151,37 @@ func (cfg *Config) connectionStringForProvider(cd ConnectionDetails) string {
 	}
 }
 
-// GetMaxPingAttempts implements database.ClientConfig.
-// Returns 50 when unset (zero) so IsReady retries rather than making a single attempt.
+// The getters below read cfg with its defaults applied, so a Config handed
+// straight to a client constructor — without going through NewDatabase — gets
+// the same defaults, from the one place they are written.
+
+// GetMaxPingAttempts implements database.ClientConfig. Unset, it is 50, so
+// IsReady retries rather than making a single attempt.
 func (cfg *Config) GetMaxPingAttempts() uint64 {
-	if cfg.MaxPingAttempts == 0 {
-		return defaultMaxPingAttempts
-	}
-	return cfg.MaxPingAttempts
+	return cfg.WithDefaults().MaxPingAttempts
 }
 
 // GetPingWaitPeriod implements database.ClientConfig.
 func (cfg *Config) GetPingWaitPeriod() time.Duration {
-	return cfg.PingWaitPeriod
+	return cfg.WithDefaults().PingWaitPeriod
 }
 
-// GetMaxIdleConns implements database.ClientConfig.
-// Returns 5 when unset (zero).
+// GetMaxIdleConns implements database.ClientConfig. Unset, it is 5; an
+// explicit zero keeps no idle connections.
 func (cfg *Config) GetMaxIdleConns() int {
-	if cfg.MaxIdleConns == 0 {
-		return 5
-	}
-	return int(cfg.MaxIdleConns)
+	return int(*cfg.WithDefaults().MaxIdleConns)
 }
 
-// GetMaxOpenConns implements database.ClientConfig.
-// Returns 7 when unset (zero).
+// GetMaxOpenConns implements database.ClientConfig. Unset, it is 7; an
+// explicit zero places no limit on open connections.
 func (cfg *Config) GetMaxOpenConns() int {
-	if cfg.MaxOpenConns == 0 {
-		return 7
-	}
-	return int(cfg.MaxOpenConns)
+	return int(*cfg.WithDefaults().MaxOpenConns)
 }
 
-// GetConnMaxLifetime implements database.ClientConfig.
-// Returns 30m when unset (zero).
+// GetConnMaxLifetime implements database.ClientConfig. Unset, it is 30m; an
+// explicit zero never retires a connection for its age.
 func (cfg *Config) GetConnMaxLifetime() time.Duration {
-	if cfg.ConnMaxLifetime <= 0 {
-		return 30 * time.Minute
-	}
-	return cfg.ConnMaxLifetime
+	return *cfg.WithDefaults().ConnMaxLifetime
 }
 
 // GetLogQueries reports whether SQL query text should be recorded on database
@@ -196,32 +201,38 @@ func (cfg *Config) GetLogQueries() bool {
 // The provider is checked normalized, matching dispatch, and against the same
 // list NewDatabase reads — an unrecognized one used to reach the connection
 // rules, pass them, and be refused only once a client was being built.
+//
+// It validates cfg with its defaults applied, so an unset provider is postgres
+// here exactly as it is in NewDatabase: a parent validating a sub-config it did
+// not default is not told the library's own default is unknown.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	// An unset provider reads as postgres, which is what EnsureDefaults and the
-	// envDefault tag both make it: a parent validating a sub-config it did not
-	// default should not be told the library's own default is unknown.
-	provider := cfgnorm.Provider(cfg.Provider)
-	if provider == "" {
-		provider = ProviderPostgres
+	resolved := cfg.WithDefaults()
+
+	// A negative lifetime used to be read as "use the default" by the getter.
+	// Nothing clamps it now, so it is refused rather than reaching database/sql
+	// as a value no operator meant.
+	if *resolved.ConnMaxLifetime < 0 {
+		return errors.Newf("connMaxLifetime must not be negative, got %s", *resolved.ConnMaxLifetime)
 	}
 
+	provider := cfgnorm.Provider(resolved.Provider)
 	if !slices.Contains(providers, provider) {
-		return errors.Wrapf(errors.ErrUnknownProvider, "database provider %q", cfg.Provider)
+		return errors.Wrapf(errors.ErrUnknownProvider, "database provider %q", resolved.Provider)
 	}
 
 	if provider == ProviderSQLite {
-		if cfg.ReadConnection.Database == "" && cfg.WriteConnection.Database == "" {
+		if resolved.ReadConnection.Database == "" && resolved.WriteConnection.Database == "" {
 			return errors.New("sqlite requires a database file path on the read or write connection")
 		}
 		return nil
 	}
 
-	if err := cfg.ReadConnection.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ReadConnection.ValidateWithContext(ctx); err != nil {
 		return errors.Wrap(err, "validating read connection")
 	}
 
-	if cfg.WriteConnection != (ConnectionDetails{}) {
-		if err := cfg.WriteConnection.ValidateWithContext(ctx); err != nil {
+	if resolved.WriteConnection != (ConnectionDetails{}) {
+		if err := resolved.WriteConnection.ValidateWithContext(ctx); err != nil {
 			return errors.Wrap(err, "validating write connection")
 		}
 	}
@@ -352,42 +363,42 @@ func NewDatabase(
 	}
 
 	// Defaults first: a hand-built Config leaves Provider empty, and postgres is
-	// the documented default rather than a validation failure. Only deployments
-	// that parse the environment got that for free, from the envDefault tag.
-	cfg.EnsureDefaults()
+	// the documented default rather than a validation failure. Everything below
+	// reads the defaulted copy; the caller's config is never written.
+	resolved := cfg.WithDefaults()
 
-	provider, err := cfgnorm.SelectProvider(cfg.Provider, providers, "database provider")
+	provider, err := cfgnorm.SelectProvider(resolved.Provider, providers, "database provider")
 	if err != nil {
 		return nil, err
 	}
 
-	if err = cfg.ValidateWithContext(ctx); err != nil {
+	if err = resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating database config")
 	}
 
 	var dbMetricsProvider metrics.Provider
-	if cfg.EnableDatabaseMetrics && metricsProvider != nil {
+	if resolved.EnableDatabaseMetrics && metricsProvider != nil {
 		dbMetricsProvider = metricsProvider
 	}
 
 	switch provider {
 	case ProviderPostgres:
-		client, err = postgres.NewDatabaseClient(ctx, cfg,
+		client, err = postgres.NewDatabaseClient(ctx, &resolved,
 			postgres.WithLogger(logger),
 			postgres.WithTracerProvider(tracerProvider),
 			postgres.WithMetricsProvider(dbMetricsProvider))
 	case ProviderMySQL:
-		client, err = mysql.NewDatabaseClient(ctx, cfg,
+		client, err = mysql.NewDatabaseClient(ctx, &resolved,
 			mysql.WithLogger(logger),
 			mysql.WithTracerProvider(tracerProvider),
 			mysql.WithMetricsProvider(dbMetricsProvider))
 	case ProviderSQLite:
-		client, err = sqlite.NewDatabaseClient(ctx, cfg,
+		client, err = sqlite.NewDatabaseClient(ctx, &resolved,
 			sqlite.WithLogger(logger),
 			sqlite.WithTracerProvider(tracerProvider),
 			sqlite.WithMetricsProvider(dbMetricsProvider))
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "database provider %q", cfg.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "database provider %q", resolved.Provider)
 	}
 
 	if err != nil {
@@ -397,7 +408,7 @@ func NewDatabase(
 	// Run migrations if enabled and migrator is provided. Migrations need the concrete
 	// *sql.DB, which lives behind the RawAccess capability rather than the safe Client
 	// surface.
-	if cfg.RunMigrations && migrator != nil {
+	if resolved.RunMigrations && migrator != nil {
 		raw, ok := client.(database.RawAccess)
 		if !ok {
 			return nil, errors.New("configured database client does not expose raw access required for migrations")

@@ -186,7 +186,7 @@ func (g *PoolGroup) resolve(ctx context.Context, spec *PoolSpec) (resolvedSpec, 
 		cfg.Topic = spec.Topic
 	}
 
-	cfg.EnsureDefaults()
+	cfg = cfg.WithDefaults()
 
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return resolvedSpec{}, platformerrors.Wrap(err, "validating job pool config")

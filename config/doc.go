@@ -4,8 +4,13 @@ structs the rest of this module is built around, and turns them back into files
 again.
 
 Every package here with a config subpackage tags its fields the caarlos0/env
-way — `env:`, `envPrefix:`, `envDefault:`, `env:",init"` — so an application
-composing several of them has one big struct whose leaves are already described.
+way — `env:`, `envPrefix:`, `env:",init"` — so an application composing several
+of them has one big struct whose leaves are already described. None of them
+declares a default in a tag: each config's defaults are applied by its
+WithDefaults method, to a copy, so they hold however the config was built —
+from the environment, from a file, or by hand. An application's own structs
+may still use `envDefault:`, and the loader honors it.
+
 This package is the application-agnostic place those tags get mounted onto a
 value. It knows nothing about any particular configuration, and it is not itself
 one of the config subpackages: nothing in it selects an implementation.
@@ -34,6 +39,8 @@ Validate is separate, and deliberately not called by the LoadFrom* functions. It
 runs the ozzo ValidatableWithContext a config implements, if it implements one,
 and it is a caller's line rather than a step — a config assembled from several
 LoadFrom* calls is validated once it is whole, not four times on the way there.
+Every config in this module validates itself with its defaults applied, so a
+field left to its default is never what fails.
 
 # Rendering
 

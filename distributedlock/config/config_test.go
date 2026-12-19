@@ -131,6 +131,27 @@ func TestNewLocker(T *testing.T) {
 		must.NoError(t, lock.Release(t.Context()))
 	})
 
+	T.Run("does not write to the config or its sub-configs", func(t *testing.T) {
+		t.Parallel()
+
+		newConfig := func() *Config {
+			return &Config{
+				Provider: PostgresProvider,
+				Postgres: &pglock.Config{Namespace: 7},
+				Redis:    &redislock.Config{Addresses: []string{"localhost:6379"}},
+			}
+		}
+		cfg := newConfig()
+		postgres := cfg.Postgres
+
+		l, err := NewLocker(t.Context(), cfg, &stubDBClient{})
+		must.NoError(t, err)
+		must.NotNil(t, l)
+
+		test.Eq(t, newConfig(), cfg)
+		test.EqOp(t, time.Duration(0), postgres.ConnWaitTimeout)
+	})
+
 	T.Run("noop provider", func(t *testing.T) {
 		t.Parallel()
 		l, err := NewLocker(
@@ -396,5 +417,47 @@ func TestNewLocker_nilInterfaceOnError(T *testing.T) {
 		l, err := NewLocker(t.Context(), &Config{Provider: MemoryProvider}, nil, WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.True(t, l == nil, test.Sprintf("expected a nil distributedlock.Locker, got a non-nil interface holding %T", l))
+	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults present sub-configs and the circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Redis:    &redislock.Config{},
+			Postgres: &pglock.Config{},
+		}.WithDefaults()
+
+		test.EqOp(t, redislock.DefaultKeyPrefix, cfg.Redis.KeyPrefix)
+		test.EqOp(t, pglock.DefaultConnWaitTimeout, cfg.Postgres.ConnWaitTimeout)
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves absent sub-configs absent", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}.WithDefaults()
+
+		test.Nil(t, cfg.Redis)
+		test.Nil(t, cfg.Postgres)
+	})
+
+	T.Run("never writes through the caller's pointers", func(t *testing.T) {
+		t.Parallel()
+
+		redis := &redislock.Config{}
+		postgres := &pglock.Config{}
+		cfg := Config{Redis: redis, Postgres: postgres}
+
+		resolved := cfg.WithDefaults()
+
+		test.Eq(t, &redislock.Config{}, redis)
+		test.Eq(t, &pglock.Config{}, postgres)
+		test.True(t, resolved.Redis != redis)
+		test.True(t, resolved.Postgres != postgres)
+		test.Eq(t, circuitbreakingcfg.Config{}, cfg.CircuitBreaker)
 	})
 }

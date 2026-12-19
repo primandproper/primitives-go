@@ -19,7 +19,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Storage: objectstorage.Config{
 				FilesystemConfig: &objectstorage.FilesystemConfig{RootDirectory: "/blah"},
 				BucketName:       "blahs",
-				Provider:         "blahs",
+				Provider:         objectstorage.FilesystemProvider,
 			},
 			Debug: false,
 		}
@@ -33,6 +33,23 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{}
 
-		test.NoError(t, cfg.ValidateWithContext(ctx))
+		test.Error(t, cfg.ValidateWithContext(ctx))
+	})
+
+	T.Run("with invalid storage", func(t *testing.T) {
+		t.Parallel()
+
+		// Storage is a struct value that validates on its pointer, which a bare
+		// validation.Field would skip: an unknown provider has to be reported.
+		ctx := t.Context()
+		cfg := &Config{
+			Storage: objectstorage.Config{
+				FilesystemConfig: &objectstorage.FilesystemConfig{RootDirectory: "/blah"},
+				BucketName:       "blahs",
+				Provider:         "blahs",
+			},
+		}
+
+		test.Error(t, cfg.ValidateWithContext(ctx))
 	})
 }

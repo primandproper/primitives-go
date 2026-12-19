@@ -10,14 +10,13 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("sets defaults for zero values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, defaultTimeout, cfg.Timeout)
 		test.EqOp(t, defaultMaxIdleConns, cfg.MaxIdleConns)
@@ -27,16 +26,37 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("preserves non-zero values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			Timeout:             5 * time.Second,
 			MaxIdleConns:        50,
 			MaxIdleConnsPerHost: 25,
-		}
-		cfg.EnsureDefaults()
+		}.WithDefaults()
 
 		test.EqOp(t, 5*time.Second, cfg.Timeout)
 		test.EqOp(t, 50, cfg.MaxIdleConns)
 		test.EqOp(t, 25, cfg.MaxIdleConnsPerHost)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{}, cfg)
+	})
+}
+
+func TestConfig_ValidateWithContext_ZeroValue(T *testing.T) {
+	T.Parallel()
+
+	// Validation used to require the three numeric fields that only an uncalled
+	// defaulting method supplied, so the zero Config failed to validate while
+	// building a client from it worked.
+	T.Run("zero value", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, (&Config{}).ValidateWithContext(t.Context()))
 	})
 }
 
@@ -143,7 +163,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
-			Timeout:             0,
+			Timeout:             -time.Second,
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 5,
 		}
@@ -158,7 +178,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := context.Background()
 		cfg := &Config{
 			Timeout:             time.Second,
-			MaxIdleConns:        0,
+			MaxIdleConns:        -1,
 			MaxIdleConnsPerHost: 5,
 		}
 
@@ -173,7 +193,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Timeout:             time.Second,
 			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 0,
+			MaxIdleConnsPerHost: -1,
 		}
 
 		err := cfg.ValidateWithContext(ctx)

@@ -3,15 +3,17 @@
 //
 // Its Config is embedded in the configs of the packages that retry (outbox,
 // saga, metering, dataprivacy, jobs, webhooks) as well as read from the
-// environment directly, which is why its zero value is meaningful and why
-// EnsureDefaults clamps rather than merely zero-checks: the constructor returns
-// no error a nonsensical multiplier could travel out through.
+// environment directly, which is why its zero value is meaningful: WithDefaults
+// fills it in, and every constructor here validates the result, so a
+// nonsensical multiplier is an error rather than a policy that shrinks its
+// backoff.
 //
 // It also exports the schedule itself. DelayFor and ScheduledDelayFor exist for
 // callers that cannot retry by sleeping — a worker persisting "try again at T"
 // into a row has to survive the process — so the backoff a policy would have
 // waited and the backoff a row is scheduled for are computed once rather than
-// twice.
+// twice. They are not constructors and do not validate: a caller passing them a
+// Config validates it where the Config is loaded.
 package retrycfg
 
 import (
@@ -32,7 +34,7 @@ const (
 //
 // It is embedded in the configs of packages that retry (outbox, saga, metering,
 // dataprivacy, jobs, webhooks) as well as read from the environment directly,
-// which is why the zero value is meaningful: EnsureDefaults fills it in.
+// which is why the zero value is meaningful: WithDefaults fills it in.
 type Config struct {
 	Provider     string        `env:"PROVIDER"      json:"provider,omitempty"     yaml:"provider,omitempty"`
 	MaxAttempts  uint          `env:"MAX_ATTEMPTS"  json:"maxAttempts,omitempty"  yaml:"maxAttempts,omitempty"`
@@ -44,35 +46,59 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets default values for zero (and invalid) fields. It clamps
-// rather than merely zero-checking so a nonsensical config — a negative delay or
-// a Multiplier below 1 that would shrink the backoff — can't produce a
-// pathological policy, since the constructor returns no error to reject it.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg.
+//
+// Only an unset field is defaulted. A value that is set and nonsensical — a
+// negative delay, or a Multiplier below 1 that would shrink the backoff — is
+// left as it is for ValidateWithContext to refuse, rather than quietly replaced
+// by a default the operator did not ask for.
+func (cfg Config) WithDefaults() Config {
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = defaultMaxAttempts
 	}
 
-	if cfg.InitialDelay <= 0 {
+	if cfg.InitialDelay == 0 {
 		cfg.InitialDelay = defaultInitialDelay
 	}
 
-	if cfg.MaxDelay <= 0 {
+	if cfg.MaxDelay == 0 {
 		cfg.MaxDelay = defaultMaxDelay
 	}
 
-	if cfg.Multiplier < 1 {
+	if cfg.Multiplier == 0 {
 		cfg.Multiplier = defaultMultiplier
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates the config.
+// ValidateWithContext validates cfg with its defaults applied, so the zero
+// value is valid.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved, resolved.fieldRules()...)
+}
+
+// validate is ValidateWithContext for the constructors that take no context.
+// The rules read nothing a context would carry.
+func (cfg *Config) validate() error {
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStruct(&resolved, resolved.fieldRules()...)
+}
+
+// fieldRules are the rules both validators apply to a defaulted config.
+func (cfg *Config) fieldRules() []*validation.FieldRules {
+	return []*validation.FieldRules{
 		validation.Field(&cfg.Provider, validation.In(providers...)),
-		validation.Field(&cfg.MaxAttempts, validation.Required, validation.Min(uint(1))),
-		validation.Field(&cfg.InitialDelay, validation.Required, validation.Min(time.Millisecond)),
-		validation.Field(&cfg.MaxDelay, validation.Required, validation.Min(time.Millisecond)),
+		validation.Field(&cfg.MaxAttempts, validation.Min(uint(1))),
+		// Positive rather than a floor: once defaults are applied the only way to
+		// fail this is to have set a negative delay, and that — not a short
+		// one — is what is nonsensical.
+		validation.Field(&cfg.InitialDelay, validation.Min(time.Duration(1))),
+		validation.Field(&cfg.MaxDelay, validation.Min(time.Duration(1))),
 		validation.Field(&cfg.Multiplier, validation.Min(1.0)),
-	)
+	}
 }

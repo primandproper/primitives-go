@@ -16,7 +16,6 @@ import (
 func TestRegisterCircuitBreaker(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.EnsureDefaults()
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())

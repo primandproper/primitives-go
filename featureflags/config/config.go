@@ -52,24 +52,30 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *Config) EnsureDefaults() {
-	cfg.CircuitBreaker.EnsureDefaults()
+// WithDefaults returns a copy of cfg with its circuit breaker's defaults
+// applied. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
 }
 
-// ValidateWithContext validates the config.
-func (c *Config) ValidateWithContext(ctx context.Context) error {
+// ValidateWithContext validates cfg with its defaults applied. It never
+// modifies cfg.
+func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled in.
 	// Without this they reach their own validation, which requires the credentials
 	// they would need if they were the selected provider — and rejects every config
-	// that named a different one.
-	cfgnorm.ZeroToNil(&c.LaunchDarkly)
-	cfgnorm.ZeroToNil(&c.PostHog)
+	// that named a different one. It releases them from the copy, not from cfg.
+	cfgnorm.ZeroToNil(&resolved.LaunchDarkly)
+	cfgnorm.ZeroToNil(&resolved.PostHog)
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.Provider, validation.Required, validation.In(ProviderLaunchDarkly, ProviderPostHog, ProviderNoop)),
-		validation.Field(&c.LaunchDarkly, validation.When(c.Provider == ProviderLaunchDarkly, validation.Required)),
-		validation.Field(&c.PostHog, validation.When(c.Provider == ProviderPostHog, validation.Required)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.In(ProviderLaunchDarkly, ProviderPostHog, ProviderNoop)),
+		validation.Field(&resolved.LaunchDarkly, validation.When(resolved.Provider == ProviderLaunchDarkly, validation.Required)),
+		validation.Field(&resolved.PostHog, validation.When(resolved.Provider == ProviderPostHog, validation.Required)),
 	)
 }
 
@@ -80,11 +86,12 @@ func (c *Config) ValidateWithContext(ctx context.Context) error {
 // so returning one straight through would convert a nil *launchdarkly.FeatureFlagManager into a
 // non-nil featureflags.FeatureFlagManager on the error path, and a caller testing the result against
 // nil would find a manager that panics on first use.
-func (c *Config) NewFeatureFlagManager(ctx context.Context, httpClient *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (featureflags.FeatureFlagManager, error) {
+func (cfg *Config) NewFeatureFlagManager(ctx context.Context, httpClient *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (featureflags.FeatureFlagManager, error) {
 	o := newOptions(opts)
 	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
-	c.EnsureDefaults()
+	// Everything below reads the defaulted copy; the receiver is the caller's.
+	c := cfg.WithDefaults()
 
 	if err := c.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating feature flag config")

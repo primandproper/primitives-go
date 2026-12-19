@@ -71,6 +71,12 @@ type (
 // unselected provider's own rules were enforced and a service logging with slog
 // could not load.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	// Validate a shallow copy: releasing the unconfigured sub-configs below is
+	// a reading of the config, not a change the caller asked for, and a
+	// validator that rewrote its input changed what a later Render* wrote out.
+	copied := *cfg
+	cfg = &copied
+
 	// Release the sub-config env parsing's ",init" allocated and nothing filled
 	// in, so the rule below reads "the operator configured this" rather than
 	// "env parsing ran". Without it a logger naming no provider at all fails

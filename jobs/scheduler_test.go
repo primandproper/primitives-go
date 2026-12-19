@@ -215,18 +215,42 @@ func TestSchedulerOptions(T *testing.T) {
 	})
 }
 
-func TestSchedulerConfig_EnsureDefaults(T *testing.T) {
+func TestSchedulerConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills unset knobs", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &jobs.SchedulerConfig{}
-		cfg.EnsureDefaults()
+		cfg := jobs.SchedulerConfig{}.WithDefaults()
 
 		test.EqOp(t, jobs.DefaultLockKeyPrefix, cfg.LockKeyPrefix)
 		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.DefaultLeaseTTL)
-		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+		test.EqOp(t, jobs.DefaultTimezone, cfg.Timezone)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := jobs.SchedulerConfig{}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, jobs.SchedulerConfig{}, cfg)
+	})
+}
+
+func TestSchedulerConfig_ValidateWithContext(T *testing.T) {
+	T.Parallel()
+
+	T.Run("zero value", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, (&jobs.SchedulerConfig{}).ValidateWithContext(t.Context()))
+	})
+
+	T.Run("a negative lease is refused rather than defaulted", func(t *testing.T) {
+		t.Parallel()
+
+		test.Error(t, (&jobs.SchedulerConfig{DefaultLeaseTTL: -time.Second}).ValidateWithContext(t.Context()))
 	})
 }
 
@@ -780,12 +804,12 @@ func TestNewScheduler_Timezone(T *testing.T) {
 		t.Parallel()
 
 		cfg := &jobs.SchedulerConfig{}
-		cfg.EnsureDefaults()
-
-		test.EqOp(t, jobs.DefaultTimezone, cfg.Timezone)
 
 		_, err := jobs.NewScheduler(t.Context(), cfg, newTestLocker(t))
 		test.NoError(t, err)
+
+		// Defaulted on a copy; the caller's config is as written.
+		test.EqOp(t, jobs.SchedulerConfig{}, *cfg)
 	})
 }
 

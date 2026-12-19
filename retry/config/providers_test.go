@@ -40,6 +40,27 @@ func TestNewPolicy(T *testing.T) {
 		test.EqOp(t, 3, attempts)
 	})
 
+	T.Run("zero config builds the default exponential policy", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{}
+
+		policy, err := NewPolicy(t.Context(), cfg)
+		must.NoError(t, err)
+		must.NotNil(t, policy)
+
+		// Built from the defaulted copy, not by defaulting the caller's config.
+		test.EqOp(t, Config{}, *cfg)
+	})
+
+	T.Run("a set but invalid field is an error rather than clamped", func(t *testing.T) {
+		t.Parallel()
+
+		policy, err := NewPolicy(t.Context(), &Config{Multiplier: 0.5})
+		must.Error(t, err)
+		test.Nil(t, policy)
+	})
+
 	T.Run("exponential named explicitly", func(t *testing.T) {
 		t.Parallel()
 

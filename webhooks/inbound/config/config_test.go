@@ -44,14 +44,13 @@ func validConfig() *Config {
 	}
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills the unset knobs", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, inbound.DefaultTolerance, cfg.Tolerance)
 		test.EqOp(t, inbound.DefaultMaxBodyBytes, cfg.MaxBodyBytes)
@@ -60,12 +59,41 @@ func TestConfig_EnsureDefaults(T *testing.T) {
 	T.Run("leaves what was set alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Tolerance: time.Minute, MaxBodyBytes: 1024}
-		cfg.EnsureDefaults()
+		cfg := Config{Tolerance: time.Minute, MaxBodyBytes: 1024}.WithDefaults()
 
 		test.EqOp(t, time.Minute, cfg.Tolerance)
 		test.EqOp(t, int64(1024), cfg.MaxBodyBytes)
 	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderStripe}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderStripe}, cfg)
+	})
+
+	T.Run("leaves a negative for validation to refuse", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderStripe, Topic: "t", Secret: "s", Tolerance: -time.Second}
+
+		test.EqOp(t, -time.Second, cfg.WithDefaults().Tolerance)
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+}
+
+func TestNewVerifier_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Provider: ProviderStripe, Topic: "t", Secret: "whsec_test"}
+	before := *cfg
+
+	_, err := NewVerifier(t.Context(), cfg)
+	must.NoError(t, err)
+
+	test.Eq(t, before, *cfg)
 }
 
 func TestConfig_ValidateWithContext(T *testing.T) {

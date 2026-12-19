@@ -22,6 +22,7 @@
 //		Prefix:       "EXAMPLE_",
 //		UnionKey:     "internal/config.configurations",
 //		Dependencies: []string{"github.com/primandproper/platform-go"},
+//		Defaults:     []any{config.APIServiceConfig{}},
 //		OutputPath:   "internal/config/envvars/env_vars.go",
 //	})
 //
@@ -41,6 +42,14 @@
 // dbconfig.Config resolves through the declaring file's imports — so a
 // configuration assembled through an interface, an alias chain this package
 // cannot see, or reflection is not visible here.
+//
+// Defaults are the one exception, because a default can be code. One written
+// in an `envDefault:` tag is in the source and is read from there; one applied
+// by a WithDefaults method — which is how every configuration struct in this
+// module declares its defaults — is only learned by running it. Options.Defaults
+// takes values of the configuration structs from the generator's main package,
+// which can import what it describes, and the generated documentation states
+// what WithDefaults makes of each field.
 //
 // # Completeness by construction
 //

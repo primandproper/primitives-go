@@ -50,21 +50,30 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct.
-func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Path, validation.Required),
-	)
-}
-
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *Config) EnsureDefaults() {
-	if cfg.MaxBytes <= 0 {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default. It never modifies cfg. A negative knob is left for validation to
+// refuse.
+func (cfg Config) WithDefaults() Config {
+	if cfg.MaxBytes == 0 {
 		cfg.MaxBytes = DefaultMaxBytes
 	}
-	if cfg.MaxFiles <= 0 {
+
+	if cfg.MaxFiles == 0 {
 		cfg.MaxFiles = DefaultMaxFiles
 	}
+
+	return cfg
+}
+
+// ValidateWithContext validates a Config struct with its defaults applied.
+func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Path, validation.Required),
+		validation.Field(&resolved.MaxBytes, validation.Min(int64(1))),
+		validation.Field(&resolved.MaxFiles, validation.Min(1)),
+	)
 }
 
 var _ eventcapture.Sink = (*Sink)(nil)
@@ -118,12 +127,16 @@ func NewSink(cfg *Config, opts ...Option) (*Sink, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("jsonl sink path is required")
 	}
-	cfg.EnsureDefaults()
+
+	resolved := cfg.WithDefaults()
+	if resolved.MaxBytes < 0 || resolved.MaxFiles < 0 {
+		return nil, errors.New("jsonl sink MaxBytes and MaxFiles must not be negative")
+	}
 
 	s := &Sink{
-		path:     filepath.Clean(cfg.Path),
-		maxBytes: cfg.MaxBytes,
-		maxFiles: cfg.MaxFiles,
+		path:     filepath.Clean(resolved.Path),
+		maxBytes: resolved.MaxBytes,
+		maxFiles: resolved.MaxFiles,
 		clock:    clock.NewClock(),
 		logger:   logging.NewNamedLogger(nil, "jsonl_capture_sink"),
 	}

@@ -26,9 +26,26 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct.
+// WithDefaults returns a copy of cfg with its storage config's defaults
+// applied. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.Storage = cfg.Storage.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates a Config struct with its defaults applied.
+//
+// Storage is validated through a validation.By closure because ozzo
+// dereferences a struct-value field before checking ValidatableWithContext,
+// and objectstorage.Config validates on its pointer, so a bare
+// validation.Field(&resolved.Storage) would skip it without an error.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Storage),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Storage, validation.By(func(any) error {
+			return resolved.Storage.ValidateWithContext(ctx)
+		})),
 	)
 }

@@ -17,8 +17,8 @@ type appConfig struct {
 }
 
 // TestLoadFromJSONFile_DatabaseProvider pins the case that motivated keeping
-// a file's value over an envDefault: a checked-in config naming sqlite loaded
-// as postgres, so the file lied about which database the service talked to.
+// a file's value over a default: a checked-in config naming sqlite loaded as
+// postgres, so the file lied about which database the service talked to.
 func TestLoadFromJSONFile_DatabaseProvider(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	must.NoError(t, os.WriteFile(path, []byte(`{"database": {"provider": "sqlite", "maxIdleConns": 2}}`), 0o600))
@@ -28,8 +28,8 @@ func TestLoadFromJSONFile_DatabaseProvider(t *testing.T) {
 		must.NoError(t, err)
 
 		test.EqOp(t, databasecfg.ProviderSQLite, cfg.Database.Provider)
-		test.EqOp(t, 2, cfg.Database.MaxIdleConns)
-		test.EqOp(t, 7, cfg.Database.MaxOpenConns) // left out of the file, so the envDefault
+		test.EqOp(t, 2, cfg.Database.GetMaxIdleConns())
+		test.EqOp(t, 7, cfg.Database.GetMaxOpenConns()) // left out of the file, so the default
 	})
 
 	t.Run("a set variable still overrides the file's provider", func(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
@@ -169,6 +170,27 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults the circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BucketName: "b", Provider: MemoryProvider}.WithDefaults()
+
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BucketName: "b", Provider: MemoryProvider}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{BucketName: "b", Provider: MemoryProvider}, cfg)
+	})
+}
+
 func TestNewUploadManager(T *testing.T) {
 	T.Parallel()
 
@@ -185,6 +207,26 @@ func TestNewUploadManager(T *testing.T) {
 		x, err := NewUploadManager(ctx, cfg, WithLogger(l))
 		test.NotNil(t, x)
 		test.NoError(t, err)
+	})
+
+	T.Run("leaves the config alone", func(t *testing.T) {
+		t.Parallel()
+
+		// A mixed-case provider and an unconfigured sub-config are both
+		// normalized, but in the copy the constructor reads.
+		empty := &R2Config{}
+		cfg := &Config{
+			BucketName: t.Name(),
+			Provider:   " Memory ",
+			R2Config:   empty,
+		}
+
+		x, err := NewUploadManager(t.Context(), cfg)
+		test.NotNil(t, x)
+		test.NoError(t, err)
+
+		test.Eq(t, &Config{BucketName: t.Name(), Provider: " Memory ", R2Config: &R2Config{}}, cfg)
+		test.True(t, cfg.R2Config == empty)
 	})
 
 	T.Run("with nil config", func(t *testing.T) {

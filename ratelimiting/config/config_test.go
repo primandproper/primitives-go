@@ -5,36 +5,47 @@ import (
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 	redisrl "github.com/primandproper/primitives-go/v3/ratelimiting/redis"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("sets defaults for zero values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, 10.0, cfg.RequestsPerSec)
 		test.EqOp(t, 20, cfg.BurstSize)
+		test.EqOp(t, ratelimiting.DefaultMaxLimiters, cfg.MaxLimiters)
 	})
 
 	T.Run("preserves non-zero values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			RequestsPerSec: 5.0,
 			BurstSize:      10,
-		}
-		cfg.EnsureDefaults()
+			MaxLimiters:    -1,
+		}.WithDefaults()
 
 		test.EqOp(t, 5.0, cfg.RequestsPerSec)
 		test.EqOp(t, 10, cfg.BurstSize)
+		test.EqOp(t, -1, cfg.MaxLimiters)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderMemory}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderMemory}, cfg)
 	})
 }
 
@@ -57,6 +68,19 @@ func TestNewRateLimiter(T *testing.T) {
 		limiter, err := NewRateLimiter(context.Background(), &Config{Provider: ""})
 		must.Error(t, err)
 		test.Nil(t, limiter)
+	})
+
+	T.Run("leaves the config alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderMemory}
+
+		limiter, err := NewRateLimiter(t.Context(), cfg)
+		must.NoError(t, err)
+		must.NotNil(t, limiter)
+		t.Cleanup(func() { _ = limiter.Close() })
+
+		test.Eq(t, &Config{Provider: ProviderMemory}, cfg)
 	})
 
 	T.Run("noop provider returns noop", func(t *testing.T) {
@@ -187,6 +211,12 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		err := cfg.ValidateWithContext(ctx)
 		must.NoError(t, err)
+	})
+
+	T.Run("only a provider", func(t *testing.T) {
+		t.Parallel()
+
+		must.NoError(t, (&Config{Provider: ProviderMemory}).ValidateWithContext(t.Context()))
 	})
 
 	T.Run("missing provider", func(t *testing.T) {

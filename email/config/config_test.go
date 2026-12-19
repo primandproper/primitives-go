@@ -106,15 +106,23 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 		test.NotEq(t, "", cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderNoop}, cfg)
 	})
 }
 
@@ -134,18 +142,24 @@ func TestConfig_NewEmailer(T *testing.T) {
 			t.Parallel()
 
 			logger := loggingnoop.NewLogger()
-			cfg := &Config{
-				Provider: provider,
-				Sendgrid: &sendgrid.Config{APIToken: t.Name()},
-				Mailgun:  &mailgun.Config{PrivateAPIKey: t.Name(), Domain: t.Name()},
-				Mailjet:  &mailjet.Config{APIKey: t.Name(), SecretKey: t.Name()},
-				Resend:   &resend.Config{APIToken: t.Name()},
-				Postmark: &postmark.Config{ServerToken: t.Name()},
+			newConfig := func() *Config {
+				return &Config{
+					Provider: provider,
+					Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+					Mailgun:  &mailgun.Config{PrivateAPIKey: t.Name(), Domain: t.Name()},
+					Mailjet:  &mailjet.Config{APIKey: t.Name(), SecretKey: t.Name()},
+					Resend:   &resend.Config{APIToken: t.Name()},
+					Postmark: &postmark.Config{ServerToken: t.Name()},
+				}
 			}
+			cfg := newConfig()
 
 			actual, err := NewEmailer(t.Context(), cfg, &http.Client{}, WithCircuitBreaker(cbnoop.NewCircuitBreaker()), nil, WithLogger(logger))
 			test.NotNil(t, actual)
 			test.NoError(t, err)
+
+			// Built from a defaulted copy; the caller's config is as written.
+			test.Eq(t, newConfig(), cfg)
 		})
 	}
 

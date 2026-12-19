@@ -49,15 +49,13 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, cfg *Confi
 		return nil, errors.Wrap(errors.ErrNilInputParameter, "nil pprof config")
 	}
 
-	port := cfg.Port
-	if port == 0 {
-		port = DefaultPort
-	}
+	resolved := cfg.WithDefaults()
+	port := resolved.Port
 
-	if cfg.EnableMutexProfile {
+	if resolved.EnableMutexProfile {
 		runtime.SetMutexProfileFraction(5)
 	}
-	if cfg.EnableBlockProfile {
+	if resolved.EnableBlockProfile {
 		runtime.SetBlockProfileRate(5)
 	}
 

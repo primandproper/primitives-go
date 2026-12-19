@@ -56,18 +56,22 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // must be usable. Presence of a sub-config decides nothing, which is what lets an
 // empty FCM block mean "use Application Default Credentials" rather than
 // "Android is off".
+//
+// It never modifies cfg: the normalization below happens on a copy.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	provider := cfgnorm.Provider(cfg.Provider)
+	normalized := *cfg
+	provider := cfgnorm.Provider(normalized.Provider)
 
 	// Release an APNs block env parsing's ",init" allocated and nothing filled in,
 	// so a deployment that selected FCM alone is not asked for iOS credentials by
-	// the APNsConfig validation below.
-	cfgnorm.ZeroToNil(&cfg.APNs)
+	// the APNsConfig validation below. It is released from the copy, so
+	// validating a config is not also a way to change it.
+	cfgnorm.ZeroToNil(&normalized.APNs)
 
 	return validation.ValidateStructWithContext(
 		ctx,
-		cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
+		&normalized,
+		validation.Field(&normalized.Provider, validation.Required, validation.By(func(any) error {
 			// Checked normalized, matching dispatch: validating the raw string
 			// rejected "APNS" and " apns_fcm " while NewPushSender built them —
 			// and, worse, the When guard below keys on the same normalized
@@ -79,7 +83,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 
 			return nil
 		})),
-		validation.Field(&cfg.APNs, validation.When(
+		validation.Field(&normalized.APNs, validation.When(
 			provider == ProviderAPNs || provider == ProviderAPNsFCM,
 			validation.Required,
 		)),
@@ -100,9 +104,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // for one behavior is two places for a caller to read a different contract,
 // and this is the spelling every sibling seam's constructor uses.
 //
-// It takes *Config rather than a Config, which is what the free half used to
-// take: EnsureDefaults runs against the value it is given, and a copy meant
-// every default this constructor applied was discarded when it returned.
+// It never modifies cfg. This config has no defaults to apply — an unset
+// provider is an error, and an empty FCM block is itself the instruction to use
+// Application Default Credentials — so there is no WithDefaults to resolve.
 func NewPushSender(
 	ctx context.Context,
 	cfg *Config,
