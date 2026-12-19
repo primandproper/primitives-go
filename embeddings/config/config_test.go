@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/embeddings/cohere"
 	"github.com/primandproper/primitives-go/v3/embeddings/ollama"
 	"github.com/primandproper/primitives-go/v3/embeddings/openai"
@@ -53,7 +54,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderOpenAI,
-			OpenAI:   &openai.Config{APIKey: t.Name()},
+			OpenAI:   &openai.Config{APIKey: config.Secret(t.Name())},
 		}
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -87,7 +88,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderCohere,
-			Cohere:   &cohere.Config{APIKey: t.Name()},
+			Cohere:   &cohere.Config{APIKey: config.Secret(t.Name())},
 		}
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})

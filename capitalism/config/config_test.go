@@ -6,6 +6,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/capitalism/revenuecat"
 	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -20,7 +21,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -42,7 +43,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		test.NoError(t, (&Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}).ValidateWithContext(ctx))
 
 		test.Error(t, (&Config{Provider: RevenueCatProvider}).ValidateWithContext(ctx))
@@ -57,7 +58,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		// never named it.
 		cfg := &Config{
 			Provider:   StripeProvider,
-			Stripe:     &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:     &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 			RevenueCat: &revenuecat.Config{},
 		}
 
@@ -95,7 +96,7 @@ func TestNewPaymentManager(T *testing.T) {
 
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		pm, err := NewPaymentManager(t.Context(), cfg)
@@ -108,7 +109,7 @@ func TestNewPaymentManager(T *testing.T) {
 
 		cfg := &Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		pm, err := NewPaymentManager(t.Context(), cfg)
@@ -147,7 +148,7 @@ func TestNewUsageReporter(T *testing.T) {
 
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: config.Secret(t.Name())},
 		}
 
 		reporter, err := NewUsageReporter(t.Context(), cfg)
@@ -162,7 +163,7 @@ func TestNewUsageReporter(T *testing.T) {
 		// key could do nothing at all.
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		_, err := NewUsageReporter(t.Context(), cfg)
@@ -178,7 +179,7 @@ func TestNewUsageReporter(T *testing.T) {
 		// from one that is billing.
 		cfg := &Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		reporter, err := NewUsageReporter(t.Context(), cfg)

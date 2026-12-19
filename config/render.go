@@ -19,11 +19,11 @@ const (
 	// last rendered it produces a diff that is all whitespace.
 	jsonIndent = "\t"
 
-	// defaultRenderFileMode is the mode a rendered file is created with. It is
-	// owner-only because that is the safe thing to create a file as; a repo
+	// defaultRenderFileMode is the mode a rendered file is written with. It is
+	// owner-only because that is the safe thing to write a file as; a repo
 	// checking these in and expecting other users to read them wants
-	// WithFileMode(0o644). Note that os.WriteFile does not chmod a file that
-	// already exists, so this applies on first render only.
+	// WithFileMode(0o644). Every render replaces the file, so the mode holds
+	// on a re-render as well as the first.
 	defaultRenderFileMode fs.FileMode = 0o600
 
 	// defaultRenderDirMode is the mode any parent directory is created with.
@@ -58,14 +58,28 @@ type Environment[T any] struct {
 type RenderOption func(*renderOptions)
 
 type renderOptions struct {
-	dirMode  fs.FileMode
-	fileMode fs.FileMode
+	dirMode       fs.FileMode
+	fileMode      fs.FileMode
+	revealSecrets bool
 }
 
-// WithFileMode sets the mode rendered files are created with, overriding the
-// owner-only default. It has no effect on a file that already exists.
+// WithFileMode sets the mode rendered files are written with, overriding the
+// owner-only default. It applies to a file that already exists too: a render
+// replaces the file rather than writing into it.
 func WithFileMode(mode fs.FileMode) RenderOption {
 	return func(o *renderOptions) { o.fileMode = mode }
+}
+
+// WithSecretsRevealed writes every Secret's value into the rendered file, where
+// by default each is left out. It is for the caller rendering to somewhere that
+// is meant to hold credentials — a secret store, a sealed file — and it is an
+// option rather than a default because the default output is a file the
+// package doc expects to be checked in.
+//
+// Nothing else changes: a revealed Secret is written under the same key, and
+// read back by the same LoadFrom* function, as an unrevealed one would be.
+func WithSecretsRevealed() RenderOption {
+	return func(o *renderOptions) { o.revealSecrets = true }
 }
 
 // WithDirMode sets the mode parent directories are created with, overriding the
@@ -104,6 +118,17 @@ func newRenderOptions(opts ...RenderOption) *renderOptions {
 //
 // The output is stable across runs — struct fields render in declaration order
 // and encoding/json sorts map keys — and ends in exactly one newline.
+//
+// Every Secret in the config is left out of the file, key and all, unless
+// WithSecretsRevealed asks for it. The secret is expected to arrive the way
+// LoadFrom* layers it in: from the environment.
+//
+// Each file is replaced rather than written into: the content goes to a
+// temporary file in the same directory, with the requested mode, is synced,
+// and is renamed over the path. A reader sees the old file or the new one,
+// never part of either, and an existing file ends up with the requested mode
+// rather than keeping its own. A path that is a symbolic link has its target
+// replaced, and stays a link.
 func RenderJSONFiles[T any](ctx context.Context, envs []Environment[T], opts ...RenderOption) error {
 	return render(ctx, envs, encoding.ContentTypeJSON, opts...)
 }
@@ -172,7 +197,12 @@ func render[T any](ctx context.Context, envs []Environment[T], ct encoding.Conte
 			return errors.Wrapf(err, "environment %q", env.Name)
 		}
 
-		data, err := encoder.Marshal(ctx, env.Config)
+		value, err := secretsHandled(env.Config, o.revealSecrets)
+		if err != nil {
+			return errors.Wrapf(err, "rendering %s config", env.Name)
+		}
+
+		data, err := encoder.Marshal(ctx, value)
 		if err != nil {
 			return errors.Wrapf(err, "marshaling %s config", env.Name)
 		}
@@ -202,9 +232,83 @@ func render[T any](ctx context.Context, envs []Environment[T], ct encoding.Conte
 			return errors.Wrapf(err, "creating directory for %s config", env.Name)
 		}
 
-		if err := os.WriteFile(env.Path, rendered[i], o.fileMode); err != nil {
+		if err := replaceFile(env.Path, rendered[i], o.fileMode); err != nil {
 			return errors.Wrapf(err, "writing %s config", env.Name)
 		}
+	}
+
+	return nil
+}
+
+// secretsHandled returns what render marshals for cfg: cfg with every Secret
+// removed, or with every Secret turned into its value.
+//
+// Removing them is what keeps a TOML file free of empty secret keys; JSON and
+// YAML would leave them out regardless, through the tags every Secret field in
+// this module carries. A config shape the projection cannot rebuild is then
+// marshaled as it is, which is still safe: a Secret marshals as the empty
+// string whatever holds it. Revealing has no such fallback, and a shape it
+// cannot rebuild is an error rather than a file missing the secrets it was
+// asked for.
+func secretsHandled(cfg any, reveal bool) (any, error) {
+	if reveal {
+		return projectSecrets(cfg, revealSecrets)
+	}
+
+	projected, err := projectSecrets(cfg, omitSecrets)
+	if err != nil {
+		return cfg, nil //nolint:nilerr // the unprojected config withholds its secrets too; see above
+	}
+
+	return projected, nil
+}
+
+// replaceFile writes data to path by way of a temporary file in the same
+// directory, which is synced and then renamed over path. A rename within a
+// directory is atomic, so a reader opening path sees the old content or the
+// new, never a partial write; and the temporary file is created by this
+// function, so it carries mode whether or not path already existed.
+//
+// A path that is a symbolic link has its target replaced, so the link is
+// kept, as writing through it would have kept it.
+func replaceFile(path string, data []byte, mode fs.FileMode) (err error) {
+	if target, linkErr := filepath.EvalSymlinks(path); linkErr == nil {
+		path = target
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return errors.Wrap(err, "creating temporary file")
+	}
+
+	tmpPath := tmp.Name()
+
+	defer func() {
+		if err != nil {
+			// The rename did not happen, so the temporary file is ours to remove.
+			_ = tmp.Close()        //nolint:errcheck // already failing; the first error is the one reported
+			_ = os.Remove(tmpPath) //nolint:errcheck // already failing; the first error is the one reported
+		}
+	}()
+
+	if err = tmp.Chmod(mode); err != nil {
+		return errors.Wrap(err, "setting file mode")
+	}
+
+	if _, err = tmp.Write(data); err != nil {
+		return errors.Wrap(err, "writing temporary file")
+	}
+
+	if err = tmp.Sync(); err != nil {
+		return errors.Wrap(err, "syncing temporary file")
+	}
+
+	if err = tmp.Close(); err != nil {
+		return errors.Wrap(err, "closing temporary file")
+	}
+
+	if err = os.Rename(tmpPath, path); err != nil {
+		return errors.Wrap(err, "replacing file")
 	}
 
 	return nil

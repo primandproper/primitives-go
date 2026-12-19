@@ -82,7 +82,7 @@ func NewSendGridEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		sendCounter:    sendCounter,
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
-		client:         sendgrid.NewSendClient(cfg.APIToken),
+		client:         sendgrid.NewSendClient(cfg.APIToken.Reveal()),
 		restClient:     &rest.Client{HTTPClient: client},
 		circuitBreaker: circuitBreaker,
 	}

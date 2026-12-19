@@ -4,13 +4,15 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 type Config struct {
 	Address               string        `env:"ADDRESS"                 json:"address,omitempty"               yaml:"address,omitempty"`
 	Username              string        `env:"USERNAME"                json:"username,omitempty"              yaml:"username,omitempty"`
-	Password              string        `env:"PASSWORD"                json:"password,omitempty"              yaml:"password,omitempty"`
+	Password              config.Secret `env:"PASSWORD"                json:"password,omitzero"               yaml:"password,omitempty"`
 	CACert                []byte        `env:"CA_CERT"                 json:"caCert,omitempty"                yaml:"caCert,omitempty"`
 	IndexOperationTimeout time.Duration `env:"INDEX_OPERATION_TIMEOUT" json:"indexOperationTimeout,omitempty" yaml:"indexOperationTimeout,omitempty"`
 }

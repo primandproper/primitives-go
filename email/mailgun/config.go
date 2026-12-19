@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -24,8 +25,8 @@ const (
 type (
 	// Config configures Mailgun to send email.
 	Config struct {
-		PrivateAPIKey string `env:"PRIVATE_API_KEY" json:"privateAPIKey,omitempty" yaml:"privateAPIKey,omitempty"`
-		Domain        string `env:"DOMAIN"          json:"domain,omitempty"        yaml:"domain,omitempty"`
+		PrivateAPIKey config.Secret `env:"PRIVATE_API_KEY" json:"privateAPIKey,omitzero" yaml:"privateAPIKey,omitempty"`
+		Domain        string        `env:"DOMAIN"          json:"domain,omitempty"       yaml:"domain,omitempty"`
 		// BaseURL is the Mailgun API base to send through. Empty means the
 		// SDK's default, which is the US region: an EU-provisioned account must
 		// set this to BaseURLEU or it will not be reached. Pointing it at a

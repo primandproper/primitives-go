@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -20,8 +21,8 @@ const (
 
 func buildConfigForTest() *Config {
 	return &Config{
-		Base64EncodedHashKey:  base64.StdEncoding.EncodeToString([]byte(testKey)),
-		Base64EncodedBlockKey: base64.StdEncoding.EncodeToString([]byte(testKey)),
+		Base64EncodedHashKey:  config.Secret(base64.StdEncoding.EncodeToString([]byte(testKey))),
+		Base64EncodedBlockKey: config.Secret(base64.StdEncoding.EncodeToString([]byte(testKey))),
 	}
 }
 
@@ -83,7 +84,7 @@ func TestNewCookieManager(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, m)
 		// The error must never echo the (secret) key material back to logs.
-		test.StrNotContains(t, err.Error(), cfg.Base64EncodedHashKey)
+		test.StrNotContains(t, err.Error(), cfg.Base64EncodedHashKey.Reveal())
 	})
 
 	T.Run("with invalid block key", func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestNewCookieManager(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, m)
 		// The error must never echo the (secret) key material back to logs.
-		test.StrNotContains(t, err.Error(), cfg.Base64EncodedBlockKey)
+		test.StrNotContains(t, err.Error(), cfg.Base64EncodedBlockKey.Reveal())
 	})
 
 	T.Run("rejects a block key that is not an AES key length", func(t *testing.T) {
@@ -107,12 +108,12 @@ func TestNewCookieManager(T *testing.T) {
 		// manager and failed at the first Encode.
 		for _, length := range []int{1, 15, 17, 31, 33, 64} {
 			cfg := buildConfigForTest()
-			cfg.Base64EncodedBlockKey = base64.StdEncoding.EncodeToString(make([]byte, length))
+			cfg.Base64EncodedBlockKey = config.Secret(base64.StdEncoding.EncodeToString(make([]byte, length)))
 
 			m, err := NewCookieManager(cfg)
 			test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue, test.Sprintf("length %d", length))
 			test.Nil(t, m, test.Sprintf("length %d", length))
-			test.StrNotContains(t, err.Error(), cfg.Base64EncodedBlockKey, test.Sprintf("length %d", length))
+			test.StrNotContains(t, err.Error(), cfg.Base64EncodedBlockKey.Reveal(), test.Sprintf("length %d", length))
 		}
 	})
 
@@ -121,7 +122,7 @@ func TestNewCookieManager(T *testing.T) {
 
 		for _, length := range []int{16, 24, 32} {
 			cfg := buildConfigForTest()
-			cfg.Base64EncodedBlockKey = base64.StdEncoding.EncodeToString(make([]byte, length))
+			cfg.Base64EncodedBlockKey = config.Secret(base64.StdEncoding.EncodeToString(make([]byte, length)))
 
 			m, err := NewCookieManager(cfg)
 			must.NoError(t, err, must.Sprintf("length %d", length))

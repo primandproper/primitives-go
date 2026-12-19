@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/email/sendgrid"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
@@ -24,7 +25,7 @@ func TestRegisterEmailer(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderSendgrid,
-			Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+			Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
 		}
 		cfg.CircuitBreaker.Name = t.Name()
 

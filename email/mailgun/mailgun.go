@@ -82,7 +82,7 @@ func NewMailgunEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	mg := mailgun.NewMailgun(cfg.Domain, cfg.PrivateAPIKey)
+	mg := mailgun.NewMailgun(cfg.Domain, cfg.PrivateAPIKey.Reveal())
 	mg.SetClient(client)
 
 	// Left unset, the SDK sends to its own default host, which is the US

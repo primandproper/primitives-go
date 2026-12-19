@@ -288,7 +288,7 @@ func (l *Listener) connect(ctx context.Context) (*pgx.Conn, error) {
 	ctx, op := l.o11y.Begin(ctx)
 	defer op.End()
 
-	conn, err := pgx.Connect(ctx, l.cfg.ConnectionString)
+	conn, err := pgx.Connect(ctx, l.cfg.ConnectionString.Reveal())
 	if err != nil {
 		return nil, op.Error(err, "connecting to postgres for LISTEN")
 	}

@@ -85,7 +85,7 @@ func NewMailjetEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	mj := mailjet.NewMailjetClient(cfg.APIKey, cfg.SecretKey)
+	mj := mailjet.NewMailjetClient(cfg.APIKey.Reveal(), cfg.SecretKey.Reveal())
 	mj.SetClient(client)
 
 	e := &Emailer{

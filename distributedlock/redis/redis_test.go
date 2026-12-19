@@ -50,7 +50,7 @@ func directRedisClient(t *testing.T, cfg *Config) *redis.Client {
 	return redis.NewClient(&redis.Options{
 		Addr:     cfg.Addresses[0],
 		Username: cfg.Username,
-		Password: cfg.Password,
+		Password: cfg.Password.Reveal(),
 	})
 }
 

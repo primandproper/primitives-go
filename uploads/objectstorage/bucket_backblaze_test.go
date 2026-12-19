@@ -3,6 +3,8 @@ package objectstorage
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -15,7 +17,7 @@ func TestBackblazeB2Config_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &BackblazeB2Config{
 			ApplicationKeyID: t.Name(),
-			ApplicationKey:   t.Name(),
+			ApplicationKey:   config.Secret(t.Name()),
 			Region:           t.Name(),
 		}
 
@@ -27,7 +29,7 @@ func TestBackblazeB2Config_ValidateWithContext(T *testing.T) {
 
 		ctx := t.Context()
 		cfg := &BackblazeB2Config{
-			ApplicationKey: t.Name(),
+			ApplicationKey: config.Secret(t.Name()),
 			Region:         t.Name(),
 		}
 
@@ -52,7 +54,7 @@ func TestBackblazeB2Config_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &BackblazeB2Config{
 			ApplicationKeyID: t.Name(),
-			ApplicationKey:   t.Name(),
+			ApplicationKey:   config.Secret(t.Name()),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))

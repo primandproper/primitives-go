@@ -326,6 +326,82 @@ func TestRenderJSONFiles_Modes(t *testing.T) {
 	})
 }
 
+func TestRenderJSONFiles_ReplacesTheFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a re-render leaves an existing file at the requested mode", func(t *testing.T) {
+		t.Parallel()
+
+		dev, _ := sampleRenderConfigs()
+		path := filepath.Join(t.TempDir(), "config.json")
+		must.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+		must.NoError(t, os.Chmod(path, 0o644))
+
+		must.NoError(t, RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: path}}))
+		test.FileMode(t, path, 0o600)
+
+		must.NoError(t, RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: path}}, WithFileMode(0o640)))
+		test.FileMode(t, path, 0o640)
+	})
+
+	t.Run("renames a new file into place rather than writing into the old one", func(t *testing.T) {
+		t.Parallel()
+
+		dev, _ := sampleRenderConfigs()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.json")
+		must.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+
+		// A second name for the old file. A write in place would change what it
+		// reads, and a rename leaves it alone: it is how a reader holding the
+		// old file open sees it, whole, rather than a truncated new one.
+		reader := filepath.Join(dir, "held-open")
+		must.NoError(t, os.Link(path, reader))
+
+		before, err := os.Stat(path)
+		must.NoError(t, err)
+
+		must.NoError(t, RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: path}}))
+
+		after, err := os.Stat(path)
+		must.NoError(t, err)
+		test.False(t, os.SameFile(before, after), test.Sprint("the rendered path is still the old file"))
+
+		old, err := os.ReadFile(reader)
+		must.NoError(t, err)
+		test.EqOp(t, "old", string(old))
+
+		loaded, err := LoadFromJSONFile[renderConfig](t.Context(), path)
+		must.NoError(t, err)
+		test.Eq(t, dev, loaded)
+
+		entries, err := os.ReadDir(dir)
+		must.NoError(t, err)
+		test.SliceLen(t, 2, entries, test.Sprint("a temporary file was left behind"))
+	})
+
+	t.Run("keeps a symbolic link, replacing its target", func(t *testing.T) {
+		t.Parallel()
+
+		dev, _ := sampleRenderConfigs()
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.json")
+		link := filepath.Join(dir, "config.json")
+		must.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+		must.NoError(t, os.Symlink(target, link))
+
+		must.NoError(t, RenderJSONFiles(t.Context(), []Environment[renderConfig]{{Config: dev, Name: "localdev", Path: link}}))
+
+		info, err := os.Lstat(link)
+		must.NoError(t, err)
+		test.True(t, info.Mode()&os.ModeSymlink != 0, test.Sprint("the link was replaced by a file"))
+
+		loaded, err := LoadFromJSONFile[renderConfig](t.Context(), target)
+		must.NoError(t, err)
+		test.Eq(t, dev, loaded)
+	})
+}
+
 func TestRenderJSONFiles_WriteErrors(t *testing.T) {
 	t.Parallel()
 
@@ -362,6 +438,11 @@ func TestRenderJSONFiles_WriteErrors(t *testing.T) {
 		})
 		must.Error(t, err)
 		test.StrContains(t, err.Error(), "writing localdev config")
+
+		// The temporary file the failed rename left is removed.
+		entries, readErr := os.ReadDir(dir)
+		must.NoError(t, readErr)
+		test.SliceLen(t, 1, entries)
 	})
 }
 

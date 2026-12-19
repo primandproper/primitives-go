@@ -6,6 +6,7 @@ import (
 
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -40,9 +41,9 @@ func TestNewEventReporter(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{APIKey: t.Name()}
+		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 		must.NotNil(t, collector)
 	})
@@ -52,7 +53,7 @@ func TestNewEventReporter(T *testing.T) {
 
 		cfg := &Config{}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
 		must.Nil(t, collector)
 	})
@@ -160,9 +161,9 @@ func TestPostHogEventReporter_Close(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{APIKey: t.Name()}
+		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 		must.NotNil(t, collector)
 

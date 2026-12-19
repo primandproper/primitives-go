@@ -44,7 +44,7 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 	client := &pushersdk.Client{
 		AppID:   cfg.AppID,
 		Key:     cfg.Key,
-		Secret:  cfg.Secret,
+		Secret:  cfg.Secret.Reveal(),
 		Cluster: cfg.Cluster,
 		Secure:  cfg.Secure,
 	}
