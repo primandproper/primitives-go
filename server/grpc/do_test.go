@@ -6,7 +6,9 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/healthcheck"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -25,8 +27,8 @@ func TestRegisterGRPCServer(T *testing.T) {
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, &Config{Port: 0})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, []grpc.UnaryServerInterceptor(nil))
 		do.ProvideValue(i, []grpc.StreamServerInterceptor(nil))
 		do.ProvideValue(i, []RegistrationFunc(nil))
@@ -50,8 +52,8 @@ func TestRegisterGRPCServer(T *testing.T) {
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, &Config{Port: 0})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, []grpc.UnaryServerInterceptor(nil))
 		do.ProvideValue(i, []grpc.StreamServerInterceptor(nil))
 		do.ProvideValue(i, []RegistrationFunc(nil))
@@ -76,8 +78,8 @@ func TestRegisterGRPCServer(T *testing.T) {
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, &Config{Port: 0})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, []grpc.UnaryServerInterceptor(nil))
 		do.ProvideValue(i, []grpc.StreamServerInterceptor(nil))
 		do.ProvideValue(i, []RegistrationFunc(nil))

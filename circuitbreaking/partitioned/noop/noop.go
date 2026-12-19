@@ -17,20 +17,22 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking/partitioned"
 )
 
-var _ partitioned.KeyedCircuitBreaker = (*keyedCircuitBreaker)(nil)
+var _ partitioned.KeyedCircuitBreaker = (*KeyedCircuitBreaker)(nil)
 
-// keyedCircuitBreaker is a no-op implementation that always allows operations to proceed.
-type keyedCircuitBreaker struct {
-	breaker circuitbreaking.CircuitBreaker
+// KeyedCircuitBreaker is the partitioned.KeyedCircuitBreaker that never opens for
+// any key. Every key shares one stateless circuitbreaking/noop breaker.
+type KeyedCircuitBreaker struct {
+	breaker *cbnoop.CircuitBreaker
 }
 
 // NewKeyedCircuitBreaker returns a KeyedCircuitBreaker that always allows operations to proceed.
-func NewKeyedCircuitBreaker() partitioned.KeyedCircuitBreaker {
-	return &keyedCircuitBreaker{
+func NewKeyedCircuitBreaker() *KeyedCircuitBreaker {
+	return &KeyedCircuitBreaker{
 		breaker: cbnoop.NewCircuitBreaker(),
 	}
 }
 
-func (n *keyedCircuitBreaker) For(string) circuitbreaking.CircuitBreaker {
+// For returns the shared no-op breaker, whatever the key.
+func (n *KeyedCircuitBreaker) For(string) circuitbreaking.CircuitBreaker {
 	return n.breaker
 }

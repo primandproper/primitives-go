@@ -5,7 +5,9 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
 	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -21,8 +23,8 @@ func TestRegisterPaymentManager(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
 			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
@@ -44,8 +46,8 @@ func TestRegisterUsageReporter(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
 			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: t.Name()},
@@ -65,8 +67,8 @@ func TestRegisterUsageReporter(T *testing.T) {
 		// worker reports usage — so a deployment registers whichever it runs.
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{Provider: NoopProvider})
 
 		RegisterUsageReporter(i)

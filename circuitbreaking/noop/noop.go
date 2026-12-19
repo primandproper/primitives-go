@@ -19,24 +19,29 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 )
 
-var _ circuitbreaking.CircuitBreaker = (*circuitBreaker)(nil)
+var _ circuitbreaking.CircuitBreaker = (*CircuitBreaker)(nil)
 
-// circuitBreaker is a no-op implementation that always allows operations to proceed.
-type circuitBreaker struct{}
+// CircuitBreaker is the circuitbreaking.CircuitBreaker that never opens. It holds
+// no state, so one value is safe to share between any number of callers.
+type CircuitBreaker struct{}
 
 // NewCircuitBreaker returns a CircuitBreaker that always allows operations to proceed.
-func NewCircuitBreaker() circuitbreaking.CircuitBreaker {
-	return &circuitBreaker{}
+func NewCircuitBreaker() *CircuitBreaker {
+	return &CircuitBreaker{}
 }
 
-func (n *circuitBreaker) Failed() {}
+// Failed is a no-op.
+func (*CircuitBreaker) Failed() {}
 
-func (n *circuitBreaker) Succeeded() {}
+// Succeeded is a no-op.
+func (*CircuitBreaker) Succeeded() {}
 
-func (n *circuitBreaker) CanProceed() bool {
+// CanProceed always returns true.
+func (*CircuitBreaker) CanProceed() bool {
 	return true
 }
 
-func (n *circuitBreaker) CannotProceed() bool {
+// CannotProceed always returns false.
+func (*CircuitBreaker) CannotProceed() bool {
 	return false
 }

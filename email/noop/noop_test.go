@@ -7,7 +7,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/email"
 
 	"github.com/shoenig/test"
-	"github.com/shoenig/test/must"
 )
 
 func TestNewEmailer(T *testing.T) {
@@ -16,9 +15,7 @@ func TestNewEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
-		test.NotNil(t, e)
+		test.NotNil(t, NewEmailer())
 	})
 }
 
@@ -28,10 +25,9 @@ func TestEmailer_SendEmail(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
+		e := NewEmailer()
 
-		err = e.SendEmail(context.Background(), &email.OutboundEmailMessage{
+		err := e.SendEmail(context.Background(), &email.OutboundEmailMessage{
 			ToAddress:   "test@example.com",
 			Subject:     "Test",
 			HTMLContent: "<p>hello</p>",
@@ -42,10 +38,8 @@ func TestEmailer_SendEmail(T *testing.T) {
 	T.Run("with nil message", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
+		e := NewEmailer()
 
-		err = e.SendEmail(context.Background(), nil)
-		test.NoError(t, err)
+		test.NoError(t, e.SendEmail(context.Background(), nil))
 	})
 }

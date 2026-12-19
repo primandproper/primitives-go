@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	"github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -230,7 +231,7 @@ func TestEnsureCircuitBreaker(T *testing.T) {
 	})
 
 	T.Run("with non-nil breaker", func(t *testing.T) {
-		input := noop.NewCircuitBreaker()
+		var input circuitbreaking.CircuitBreaker = noop.NewCircuitBreaker()
 		actual := EnsureCircuitBreaker(input)
 		test.Eq(t, input, actual)
 	})

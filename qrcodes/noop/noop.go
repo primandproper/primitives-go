@@ -25,7 +25,7 @@ var _ qrcodes.Builder = (*Builder)(nil)
 type Builder struct{}
 
 // NewBuilder returns a no-op Builder.
-func NewBuilder() qrcodes.Builder {
+func NewBuilder() *Builder {
 	return &Builder{}
 }
 
