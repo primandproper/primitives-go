@@ -73,12 +73,12 @@ func NewCookieManager(cfg *Config, opts ...Option) (*SecureCookieManager, error)
 		return nil, fmt.Errorf("validating cookie config: %w", err)
 	}
 
-	decodedHashkey, err := base64.StdEncoding.DecodeString(cfg.Base64EncodedHashKey)
+	decodedHashkey, err := base64.StdEncoding.DecodeString(cfg.Base64EncodedHashKey.Reveal())
 	if err != nil {
 		return nil, fmt.Errorf("decoding HashKey: %w", err)
 	}
 
-	decodedBlockKey, err := base64.StdEncoding.DecodeString(cfg.Base64EncodedBlockKey)
+	decodedBlockKey, err := base64.StdEncoding.DecodeString(cfg.Base64EncodedBlockKey.Reveal())
 	if err != nil {
 		return nil, fmt.Errorf("decoding BlockKey: %w", err)
 	}

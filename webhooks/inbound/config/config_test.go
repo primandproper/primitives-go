@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
 	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -231,7 +232,7 @@ func TestNewVerifier(T *testing.T) {
 
 		cfg := validConfig()
 		cfg.Secret = "incoming"
-		cfg.AdditionalSecrets = []string{"outgoing"}
+		cfg.AdditionalSecrets = []config.Secret{"outgoing"}
 
 		verifier, err := NewVerifier(t.Context(), cfg)
 		must.NoError(t, err)

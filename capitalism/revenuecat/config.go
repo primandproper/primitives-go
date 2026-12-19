@@ -3,6 +3,8 @@ package revenuecat
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -15,13 +17,13 @@ type Config struct {
 	// WebhookSecret is the signing secret shown on the webhook integration in
 	// RevenueCat's dashboard. Required.
 	//
-	// It is json:"-" and yaml:"-" so that a config dump — a debug endpoint, a
-	// startup log line, an error rendering the struct — cannot print the one
-	// value that makes this endpoint's verification mean anything. That is
-	// webhooks/inbound's config's rule rather than capitalism/stripe's, and it
-	// applies with more force here: this struct is nothing but the secret, so a
-	// dump of it would be nothing but the secret.
-	WebhookSecret string `env:"WEBHOOK_SECRET" json:"-" yaml:"-"`
+	// It is a config.Secret, as every credential in the module is, so that a
+	// config dump — a debug endpoint, a startup log line, an error rendering
+	// the struct — cannot print the one value that makes this endpoint's
+	// verification mean anything. That matters more here than anywhere: this
+	// struct is nothing but the secret, so a dump of it would be nothing but
+	// the secret.
+	WebhookSecret config.Secret `env:"WEBHOOK_SECRET" json:"webhookSecret,omitzero" yaml:"webhookSecret,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)

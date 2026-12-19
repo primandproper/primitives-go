@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/random"
@@ -23,7 +24,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Provider:                ProviderJWT,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		must.NoError(t, cfg.ValidateWithContext(ctx))
@@ -48,7 +49,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Provider:                "not-a-real-provider",
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		must.Error(t, cfg.ValidateWithContext(ctx))
@@ -62,7 +63,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Provider:                "",
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		must.Error(t, cfg.ValidateWithContext(ctx))
@@ -81,7 +82,7 @@ func TestConfig_NewTokenIssuer(T *testing.T) {
 			Provider:                ProviderJWT,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		actual, err := NewTokenIssuer(t.Context(), cfg, WithLogger(logger))
@@ -110,7 +111,7 @@ func TestConfig_NewTokenIssuer(T *testing.T) {
 			Provider:                ProviderPASETO,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		actual, err := NewTokenIssuer(t.Context(), cfg)
@@ -126,7 +127,7 @@ func TestConfig_NewTokenIssuer(T *testing.T) {
 			Provider:                "some-unknown-provider",
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		actual, err := NewTokenIssuer(t.Context(), cfg)
@@ -142,7 +143,7 @@ func TestConfig_NewTokenIssuer(T *testing.T) {
 			Provider:                "",
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		actual, err := NewTokenIssuer(t.Context(), cfg)
@@ -173,7 +174,7 @@ func TestConfig_NewTokenIssuer(T *testing.T) {
 			Provider:                ProviderJWT,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 16)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 16))),
 		}
 
 		actual, err := NewTokenIssuer(t.Context(), cfg)

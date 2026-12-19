@@ -78,7 +78,7 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceNam
 		Tags:              tags,
 		Logger:            nil, // disable pyroscope's own logging; we use our logger
 		BasicAuthUser:     cfg.BasicAuthUser,
-		BasicAuthPassword: cfg.BasicAuthPassword,
+		BasicAuthPassword: cfg.BasicAuthPassword.Reveal(),
 	}
 
 	if cfg.Insecure {

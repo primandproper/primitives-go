@@ -3,6 +3,8 @@ package twilio
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -14,7 +16,7 @@ type (
 		// alone would authenticate.
 		AccountSID string `env:"ACCOUNT_SID" json:"accountSID,omitempty" yaml:"accountSID,omitempty"`
 		// AuthToken is the account's auth token, sent as the HTTP basic password.
-		AuthToken string `env:"AUTH_TOKEN" json:"authToken,omitempty" yaml:"authToken,omitempty"`
+		AuthToken config.Secret `env:"AUTH_TOKEN" json:"authToken,omitzero" yaml:"authToken,omitempty"`
 		// BaseURL overrides the API base URL (e.g. for testing with httptest).
 		BaseURL string `env:"BASE_URL" json:"baseURL,omitempty" yaml:"baseURL,omitempty"`
 	}

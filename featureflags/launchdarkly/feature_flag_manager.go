@@ -144,7 +144,7 @@ func NewFeatureFlagManager(cfg *Config, httpClient *http.Client, circuitBreaker 
 	domain := fmt.Sprintf("%s_%s", clientDomain, identifiers.New())
 
 	client, err := ld.MakeCustomClient(
-		resolved.SDKKey,
+		resolved.SDKKey.Reveal(),
 		ldConfig,
 		resolved.InitTimeout,
 	)

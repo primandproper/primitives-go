@@ -3,6 +3,8 @@ package redis
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -15,7 +17,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Username:       t.Name(),
-			Password:       t.Name(),
+			Password:       config.Secret(t.Name()),
 			QueueAddresses: []string{t.Name()},
 		}
 

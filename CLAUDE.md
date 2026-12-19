@@ -165,6 +165,35 @@ seam does not.
 - `make test` runs every package (`./...`)
 - Test command: `CGO_ENABLED=1 RUN_CONTAINER_TESTS=<true|false> go test -shuffle=on -race -vet=all -failfast`
 
+### Property tests
+
+Example tests stay. Property tests, with `pgregory.net/rapid`, are for code whose
+input space is too large to enumerate: round trips, parsers and validators,
+algebraic laws, and state machines checked against a trivially correct model.
+
+- They live beside the example tests in `<name>_property_test.go`, named after the
+  file under test, and are named `TestProperty_<Subject>_<Property>`
+  (`TestProperty_Keyring_RoundTrip`, `TestProperty_MemoryCache_MatchesModel`).
+- They call `t.Parallel()` like everything else, and run under `make test` at
+  rapid's default check count (100). Do not lower it per test; raise it for a
+  deeper run with `-rapid.checks=N` (or `RAPID_CHECKS=N`).
+- `*rapid.T` satisfies `test` and `must` as it is — pass it straight in, and a
+  failing `must` is shrunk like any other failure. No adapter.
+- A failure prints its seed and writes a fail file under `testdata/rapid/`, which
+  is gitignored. The fix PR pins the shrunk case as a plain example test, so it is
+  checked forever without depending on rapid finding it again.
+- Generators for the module's own types (`tenancy.Scope`, `filtering.QueryFilter`,
+  an encryption keyset and ring, ...) live in `testutils/gen` and are written once.
+  A generator produces every value a caller could legitimately hold; where it
+  narrows, its doc says what it leaves out and why.
+- No property test needs a container. State machines run against the in-memory
+  implementations; the conformance suites already check real backends match them.
+- A property that fails because of a bug already filed stays, skipped as narrowly
+  as possible with `t.Skip("blocked by #N")` (a single codec's subtest, not the
+  whole property), so the fix PR turns it on.
+- An in-package test cannot import `testutils/gen` when `gen` imports that package;
+  such a property goes in the `_test` package, or draws its inputs inline.
+
 ## Linting
 
 - 42+ linters enabled via `.golangci.yml` (golangci-lint v2 format)

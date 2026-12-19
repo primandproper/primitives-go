@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/gorilla/securecookie"
 	"github.com/shoenig/test/must"
 )
@@ -43,8 +45,8 @@ func benchManager(b *testing.B) Manager {
 	}
 
 	m, err := NewCookieManager(&Config{
-		Base64EncodedHashKey:  base64.StdEncoding.EncodeToString(hashKey),
-		Base64EncodedBlockKey: base64.StdEncoding.EncodeToString(blockKey),
+		Base64EncodedHashKey:  config.Secret(base64.StdEncoding.EncodeToString(hashKey)),
+		Base64EncodedBlockKey: config.Secret(base64.StdEncoding.EncodeToString(blockKey)),
 		Domain:                "example.com",
 		SameSite:              SameSiteLax,
 		Lifetime:              time.Hour,

@@ -204,7 +204,7 @@ func (e *Embedder) GenerateEmbeddings(ctx context.Context, inputs []*embeddings.
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", e.cfg.APIKey))
+	req.Header.Set("Authorization", "Bearer "+e.cfg.APIKey.Reveal())
 
 	resp, err := e.client.Do(req)
 	if err != nil {

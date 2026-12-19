@@ -47,7 +47,7 @@ func NewIndexManager[T any](
 
 	clientConfig := algolia.Configuration{
 		AppID:  cfg.AppID,
-		APIKey: cfg.APIKey,
+		APIKey: cfg.APIKey.Reveal(),
 	}
 	// Honor a configured timeout for both read and write operations; leave the
 	// SDK's own defaults in place when unset.

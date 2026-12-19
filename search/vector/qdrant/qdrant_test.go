@@ -129,7 +129,7 @@ func buildStubIndex(t *testing.T, stub *qdrantStub, cb circuitbreaking.CircuitBr
 		cb = cbnoop.NewCircuitBreaker()
 	}
 
-	idx, err := NewIndex[doc](
+	idx, err := NewIndexManager[doc](
 		t.Context(),
 		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 		"test",
@@ -370,18 +370,18 @@ func TestCollectionPath(T *testing.T) {
 	})
 }
 
-func TestNewIndex(T *testing.T) {
+func TestNewIndexManager(T *testing.T) {
 	T.Parallel()
 
 	T.Run("nil config", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, vectorsearch.ErrNilConfig)
 	})
 
 	T.Run("empty collection", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
 			Metric:    vectorsearch.DistanceCosine,
@@ -391,7 +391,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid metric", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
 			Metric:    "weird",
@@ -401,7 +401,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid dimension", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 0,
 			Metric:    vectorsearch.DistanceCosine,
@@ -411,7 +411,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid config missing base URL", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			Dimension: 3,
 			Metric:    vectorsearch.DistanceCosine,
 		}, "test", cbnoop.NewCircuitBreaker())
@@ -425,7 +425,7 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -441,7 +441,7 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -459,7 +459,7 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -470,7 +470,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("ensureCollection unreachable server", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: "http://127.0.0.1:1", Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: 100 * time.Millisecond},
 			"test",
@@ -488,7 +488,7 @@ func TestNewIndex(T *testing.T) {
 		cfg := &Config{BaseURL: srv.URL, Dimension: 3, Timeout: 0}
 		before := *cfg
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			cfg,
 			"test",
@@ -504,7 +504,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("negative timeout is refused", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
 			Timeout:   -time.Second,
@@ -522,7 +522,7 @@ func TestNewIndex(T *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, APIKey: "secret", Timeout: time.Second},
 			"test",
@@ -534,7 +534,7 @@ func TestNewIndex(T *testing.T) {
 }
 
 // httptest-based test verifies the request shape we send to qdrant without needing a real qdrant.
-func TestNewIndex_StubsCollectionCreation(T *testing.T) {
+func TestNewIndexManager_StubsCollectionCreation(T *testing.T) {
 	T.Parallel()
 
 	var (
@@ -559,7 +559,7 @@ func TestNewIndex_StubsCollectionCreation(T *testing.T) {
 	}))
 	defer srv.Close()
 
-	idx, err := NewIndex[doc](
+	idx, err := NewIndexManager[doc](
 		T.Context(),
 		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 		"stub",
@@ -663,7 +663,7 @@ func TestUpsert(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -726,7 +726,7 @@ func TestDelete(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -782,10 +782,10 @@ func TestWipe(T *testing.T) {
 		callCount := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
-			// Initial GET during NewIndex — collection exists
+			// Initial GET during NewIndexManager — collection exists
 			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/collections/"):
 				if callCount == 0 {
-					// First GET (NewIndex ensureCollection) — exists
+					// First GET (NewIndexManager ensureCollection) — exists
 					callCount++
 					w.WriteHeader(http.StatusOK)
 					_, _ = w.Write([]byte(`{"result":true}`))
@@ -806,7 +806,7 @@ func TestWipe(T *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -822,7 +822,7 @@ func TestWipe(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -883,7 +883,7 @@ func TestQuery(T *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -948,7 +948,7 @@ func TestQuery(T *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -1013,7 +1013,7 @@ func TestQuery(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
 			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
 			"test",
@@ -1170,7 +1170,7 @@ func TestQdrantIndex_Container(T *testing.T) {
 	runWithContainerBackedQdrant(T, func(cfg *Config) {
 		provide := func(t *testing.T, name string) vectorsearch.Index[doc] {
 			t.Helper()
-			idx, err := NewIndex[doc](t.Context(), cfg, name, cbnoop.NewCircuitBreaker())
+			idx, err := NewIndexManager[doc](t.Context(), cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
 			return idx
 		}
@@ -1312,13 +1312,13 @@ func TestQdrantIndex_Container(T *testing.T) {
 			))
 		})
 
-		T.Run("NewIndex is idempotent", func(t *testing.T) {
+		T.Run("NewIndexManager is idempotent", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			name := "idem_" + identifiers.New()
-			idx1, err := NewIndex[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
+			idx1, err := NewIndexManager[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
-			idx2, err := NewIndex[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
+			idx2, err := NewIndexManager[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
 
 			must.NoError(t, idx1.Upsert(ctx, vectorsearch.Vector[doc]{ID: "11111111-eeee-eeee-eeee-111111111111", Embedding: []float32{1, 0, 0}}))

@@ -8,6 +8,7 @@ import (
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/featureflags/launchdarkly"
 	"github.com/primandproper/primitives-go/v3/featureflags/posthog"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -27,7 +28,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			LaunchDarkly: &launchdarkly.Config{
-				SDKKey:      t.Name(),
+				SDKKey:      config.Secret(t.Name()),
 				InitTimeout: 123,
 			},
 			Provider: ProviderLaunchDarkly,
@@ -64,8 +65,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			PostHog: &posthog.Config{
-				ProjectAPIKey:  t.Name(),
-				PersonalAPIKey: t.Name(),
+				ProjectAPIKey:  config.Secret(t.Name()),
+				PersonalAPIKey: config.Secret(t.Name()),
 			},
 			Provider: ProviderPostHog,
 		}

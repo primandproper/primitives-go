@@ -12,6 +12,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/featureflags"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -83,8 +84,8 @@ func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker, configMod
 	t.Helper()
 
 	cfg := &Config{
-		ProjectAPIKey:  t.Name(),
-		PersonalAPIKey: t.Name(),
+		ProjectAPIKey:  config.Secret(t.Name()),
+		PersonalAPIKey: config.Secret(t.Name()),
 	}
 
 	ffm, err := NewFeatureFlagManager(cfg, cb, WithConfigModifiers(configModifiers...))
@@ -159,8 +160,8 @@ func TestNewFeatureFlagManager(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			ProjectAPIKey:  t.Name(),
-			PersonalAPIKey: t.Name(),
+			ProjectAPIKey:  config.Secret(t.Name()),
+			PersonalAPIKey: config.Secret(t.Name()),
 		}
 
 		actual, err := NewFeatureFlagManager(cfg, cbnoop.NewCircuitBreaker())
@@ -190,7 +191,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			ProjectAPIKey: t.Name(),
+			ProjectAPIKey: config.Secret(t.Name()),
 		}
 
 		actual, err := NewFeatureFlagManager(cfg, cbnoop.NewCircuitBreaker())
@@ -202,8 +203,8 @@ func TestNewFeatureFlagManager(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			ProjectAPIKey:  t.Name(),
-			PersonalAPIKey: t.Name(),
+			ProjectAPIKey:  config.Secret(t.Name()),
+			PersonalAPIKey: config.Secret(t.Name()),
 		}
 
 		actual, err := NewFeatureFlagManager(
@@ -232,7 +233,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{ProjectAPIKey: t.Name(), PersonalAPIKey: t.Name()},
+			&Config{ProjectAPIKey: config.Secret(t.Name()), PersonalAPIKey: config.Secret(t.Name())},
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),
 		)
@@ -258,7 +259,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{ProjectAPIKey: t.Name(), PersonalAPIKey: t.Name()},
+			&Config{ProjectAPIKey: config.Secret(t.Name()), PersonalAPIKey: config.Secret(t.Name())},
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),
 		)
@@ -281,7 +282,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{ProjectAPIKey: t.Name(), PersonalAPIKey: t.Name()},
+			&Config{ProjectAPIKey: config.Secret(t.Name()), PersonalAPIKey: config.Secret(t.Name())},
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),
 		)

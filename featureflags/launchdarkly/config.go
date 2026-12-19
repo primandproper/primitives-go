@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -13,7 +15,7 @@ const DefaultInitTimeout = 5 * time.Second
 
 type (
 	Config struct {
-		SDKKey      string        `env:"SDK_KEY"      json:"sdkKey,omitempty"      yaml:"sdkKey,omitempty"`
+		SDKKey      config.Secret `env:"SDK_KEY"      json:"sdkKey,omitzero"       yaml:"sdkKey,omitempty"`
 		InitTimeout time.Duration `env:"INIT_TIMEOUT" json:"initTimeout,omitempty" yaml:"initTimeout,omitempty"`
 	}
 )

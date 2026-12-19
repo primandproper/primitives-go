@@ -13,6 +13,7 @@ import (
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/featureflags"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -110,7 +111,7 @@ func testFlagItems() []ldstoretypes.KeyedItemDescriptor {
 func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker) *FeatureFlagManager {
 	t.Helper()
 
-	cfg := &Config{SDKKey: t.Name()}
+	cfg := &Config{SDKKey: config.Secret(t.Name())}
 
 	ffm, err := NewFeatureFlagManager(
 		cfg,
@@ -155,7 +156,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{SDKKey: t.Name()}
+		cfg := &Config{SDKKey: config.Secret(t.Name())}
 
 		actual, err := NewFeatureFlagManager(
 			cfg,
@@ -170,7 +171,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 	T.Run("with missing http client", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{SDKKey: t.Name()}
+		cfg := &Config{SDKKey: config.Secret(t.Name())}
 
 		actual, err := NewFeatureFlagManager(cfg, nil, cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
@@ -203,7 +204,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 	T.Run("with zero init timeout gets default", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{SDKKey: t.Name(), InitTimeout: 0}
+		cfg := &Config{SDKKey: config.Secret(t.Name()), InitTimeout: 0}
 
 		actual, err := NewFeatureFlagManager(
 			cfg,
@@ -563,7 +564,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: config.Secret(t.Name())},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),
@@ -590,7 +591,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: config.Secret(t.Name())},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),
@@ -614,7 +615,7 @@ func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {
 		}
 
 		actual, err := NewFeatureFlagManager(
-			&Config{SDKKey: t.Name()},
+			&Config{SDKKey: config.Secret(t.Name())},
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
 			WithMetricsProvider(mp),

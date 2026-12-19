@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
@@ -84,7 +85,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			R2Config: &R2Config{
 				AccountID:       t.Name(),
 				AccessKeyID:     t.Name(),
-				SecretAccessKey: t.Name(),
+				SecretAccessKey: config.Secret(t.Name()),
 			},
 		}
 
@@ -112,7 +113,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Provider:   BackblazeB2Provider,
 			BackblazeB2Config: &BackblazeB2Config{
 				ApplicationKeyID: t.Name(),
-				ApplicationKey:   t.Name(),
+				ApplicationKey:   config.Secret(t.Name()),
 				Region:           t.Name(),
 			},
 		}
@@ -342,7 +343,7 @@ func TestUploader_selectBucket(T *testing.T) {
 			R2Config: &R2Config{
 				AccountID:       t.Name(),
 				AccessKeyID:     t.Name(),
-				SecretAccessKey: t.Name(),
+				SecretAccessKey: config.Secret(t.Name()),
 			},
 		}
 
@@ -373,7 +374,7 @@ func TestUploader_selectBucket(T *testing.T) {
 			Provider:   BackblazeB2Provider,
 			BackblazeB2Config: &BackblazeB2Config{
 				ApplicationKeyID: t.Name(),
-				ApplicationKey:   t.Name(),
+				ApplicationKey:   config.Secret(t.Name()),
 				Region:           t.Name(),
 			},
 		}

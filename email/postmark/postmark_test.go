@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -69,9 +70,9 @@ func TestNewPostmarkEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{ServerToken: t.Name()}
+		cfg := &Config{ServerToken: config.Secret(t.Name())}
 
-		client, err := NewPostmarkEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -87,9 +88,9 @@ func TestNewPostmarkEmailer(T *testing.T) {
 	T.Run("with missing server token", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{}
+		cfg := &Config{}
 
-		client, err := NewPostmarkEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -97,9 +98,9 @@ func TestNewPostmarkEmailer(T *testing.T) {
 	T.Run("with missing HTTP client", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{ServerToken: t.Name()}
+		cfg := &Config{ServerToken: config.Secret(t.Name())}
 
-		client, err := NewPostmarkEmailer(config, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -121,7 +122,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			}))
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := testEmailMessage(t)
 		must.NoError(t, c.SendEmail(t.Context(), details))
@@ -143,7 +144,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(&emailResponse{Message: "OK", MessageID: t.Name(), SubmittedAt: "2010-11-26T12:01:05-05:00"}))
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := &email.OutboundEmailMessage{
 			ToAddress:   "recipient@example.com",
@@ -171,7 +172,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(&emailResponse{Message: "OK", MessageID: t.Name(), SubmittedAt: "2010-11-26T12:01:05-05:00"}))
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := &email.OutboundEmailMessage{
 			ToAddress:      "recipient@example.com",
@@ -197,7 +198,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		must.Error(t, c.SendEmail(t.Context(), nil))
 	})
@@ -212,7 +213,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		c, obs := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, client)
+		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, client)
 
 		details := testEmailMessage(t)
 		must.Error(t, c.SendEmail(t.Context(), details))
@@ -233,7 +234,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{ServerToken: t.Name(), BaseURL: ts.URL}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := testEmailMessage(t)
 		must.Error(t, c.SendEmail(t.Context(), details))
