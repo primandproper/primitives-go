@@ -45,3 +45,6 @@ artifacts/
 *.wasm
 
 TODO.md
+
+# rapid writes a failing case here; pin it as an example test instead
+testdata/rapid/
