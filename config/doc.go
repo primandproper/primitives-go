@@ -57,6 +57,21 @@ rather than a second source of truth. Encoding runs through
 [github.com/primandproper/primitives-go/v3/encoding], so what is written is what
 the LoadFrom* side reads.
 
+A file that is checked in must not hold credentials, so every [Secret] is left
+out of it, key and all, and is expected to arrive from the environment.
+WithSecretsRevealed writes them, for a file bound for a secret store instead.
+Each file is replaced rather than written into — a temporary file in the same
+directory, synced, then renamed over the path — so a reader never sees half of
+one, and the requested mode holds on every render, not only the first.
+
+# Secrets
+
+Every credential in this module's configs is a [Secret]: a string that loads
+from the environment and from all three file formats like any other, prints as
+"[REDACTED]", marshals as nothing, and gives up its value only to Reveal. A
+config can be logged, dumped and rendered without a password in the output,
+and every place the module uses one is a search for Reveal away.
+
 # The variables themselves
 
 [github.com/primandproper/primitives-go/v3/config/envvars] answers what the

@@ -3,14 +3,16 @@ package mailjet
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 type (
 	// Config configures Mailjet to send email.
 	Config struct {
-		APIKey    string `env:"API_KEY"    json:"publicKey,omitempty" yaml:"publicKey,omitempty"`
-		SecretKey string `env:"SECRET_KEY" json:"secretKey,omitempty" yaml:"secretKey,omitempty"`
+		APIKey    config.Secret `env:"API_KEY"    json:"publicKey,omitzero" yaml:"publicKey,omitempty"`
+		SecretKey config.Secret `env:"SECRET_KEY" json:"secretKey,omitzero" yaml:"secretKey,omitempty"`
 	}
 )
 

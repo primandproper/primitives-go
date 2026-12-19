@@ -140,7 +140,7 @@ func NewRedisConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (
 
 	client, err := redisclient.New(redisclient.Config{
 		Username:  cfg.Username,
-		Password:  cfg.Password,
+		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.QueueAddresses,
 	})
 	if err != nil {

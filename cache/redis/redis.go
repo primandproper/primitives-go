@@ -715,7 +715,7 @@ func (i *Cache[T]) decode(s string) (*T, error) {
 func buildRedisClient(cfg *Config) (redisClient, error) {
 	return redisclient.New(redisclient.Config{
 		Username:  cfg.Username,
-		Password:  cfg.Password,
+		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
 		Cluster:   cfg.clusterMode(),
 	})

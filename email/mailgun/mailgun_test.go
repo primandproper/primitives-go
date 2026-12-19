@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -61,9 +62,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -79,9 +80,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing config domain", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{PrivateAPIKey: t.Name()}
+		cfg := &Config{PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -89,9 +90,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing config private key", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain}
+		cfg := &Config{Domain: exampleDomain}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -99,9 +100,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing HTTP client", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -123,7 +124,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			}))
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 
 		c, obs := newRecordingEmailer(t, cfg, ts.Client())
 
@@ -162,7 +163,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(sendMessageResponse{Message: "Queued. Thank you.", Id: t.Name()}))
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 		c, _ := newRecordingEmailer(t, cfg, ts.Client())
 
 		details := testEmailMessage(t)
@@ -193,7 +194,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 
 		// The trailing slash is deliberate: the SDK joins the base to each path
 		// with a separator of its own, so it must be trimmed off.
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4/"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4/"}
 
 		c, _ := newRecordingEmailer(t, cfg, ts.Client())
 
@@ -211,7 +212,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
 		c, obs := newRecordingEmailer(t, cfg, client)
 
@@ -234,7 +235,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 
 		c, obs := newRecordingEmailer(t, cfg, ts.Client())
 

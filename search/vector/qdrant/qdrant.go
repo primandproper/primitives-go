@@ -159,7 +159,7 @@ func NewIndex[T any](
 		errCounter:     errCounter,
 		latencyHist:    latencyHist,
 		baseURL:        strings.TrimRight(resolved.BaseURL, "/"),
-		apiKey:         resolved.APIKey,
+		apiKey:         resolved.APIKey.Reveal(),
 		collection:     collection,
 		distance:       distance,
 		dimension:      resolved.Dimension,

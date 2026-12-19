@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/database/mysql"
@@ -77,12 +78,12 @@ type (
 	ConnectionDetails struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		Username   string `env:"USERNAME"    json:"username,omitempty"   yaml:"username,omitempty"`
-		Password   string `env:"PASSWORD"    json:"password,omitempty"   yaml:"password,omitempty"`
-		Database   string `env:"DATABASE"    json:"database,omitempty"   yaml:"database,omitempty"`
-		Host       string `env:"HOST"        json:"hostname,omitempty"   yaml:"hostname,omitempty"`
-		Port       uint16 `env:"PORT"        json:"port,omitempty"       yaml:"port,omitempty"`
-		DisableSSL bool   `env:"DISABLE_SSL" json:"disableSSL,omitempty" yaml:"disableSSL,omitempty"`
+		Username   string        `env:"USERNAME"    json:"username,omitempty"   yaml:"username,omitempty"`
+		Password   config.Secret `env:"PASSWORD"    json:"password,omitzero"    yaml:"password,omitempty"`
+		Database   string        `env:"DATABASE"    json:"database,omitempty"   yaml:"database,omitempty"`
+		Host       string        `env:"HOST"        json:"hostname,omitempty"   yaml:"hostname,omitempty"`
+		Port       uint16        `env:"PORT"        json:"port,omitempty"       yaml:"port,omitempty"`
+		DisableSSL bool          `env:"DISABLE_SSL" json:"disableSSL,omitempty" yaml:"disableSSL,omitempty"`
 	}
 )
 
@@ -147,7 +148,7 @@ func (cfg *Config) connectionStringForProvider(cd ConnectionDetails) string {
 	case ProviderSQLite:
 		return cd.SQLiteDSN()
 	default:
-		return cd.String()
+		return cd.PostgresDSN()
 	}
 }
 
@@ -279,10 +280,25 @@ func quotePGConnValue(v string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 }
 
+// String describes the connection in the libpq keyword form PostgresDSN
+// returns, with the password replaced by a redaction, so that %v, %s and a
+// structured log field of a ConnectionDetails cannot show it. It is not a
+// connection string: hand a driver PostgresDSN, MySQLDSN or SQLiteDSN.
 func (x *ConnectionDetails) String() string {
+	return x.keywordForm(x.Password.String())
+}
+
+// PostgresDSN returns the libpq keyword/value connection string for these
+// details, password included, every value quoted.
+func (x *ConnectionDetails) PostgresDSN() string {
+	return x.keywordForm(quotePGConnValue(x.Password.Reveal()))
+}
+
+// keywordForm is the libpq keyword/value form, with password already rendered.
+func (x *ConnectionDetails) keywordForm(password string) string {
 	return strings.Join([]string{
 		"user=" + quotePGConnValue(x.Username),
-		"password=" + quotePGConnValue(x.Password),
+		"password=" + password,
 		"database=" + quotePGConnValue(x.Database),
 		"host=" + quotePGConnValue(x.Host),
 		fmt.Sprintf("port=%d", x.Port),
@@ -290,10 +306,12 @@ func (x *ConnectionDetails) String() string {
 	}, " ")
 }
 
+// URI returns the details as a postgres:// URL, password included. Like
+// PostgresDSN, and unlike String, it is a credential.
 func (x *ConnectionDetails) URI() string {
 	u := url.URL{
 		Scheme:   "postgres",
-		User:     url.UserPassword(x.Username, x.Password),
+		User:     url.UserPassword(x.Username, x.Password.Reveal()),
 		Host:     net.JoinHostPort(x.Host, strconv.FormatUint(uint64(x.Port), 10)),
 		Path:     "/" + x.Database,
 		RawQuery: url.Values{"sslmode": {x.sslMode()}}.Encode(),
@@ -309,7 +327,7 @@ func (x *ConnectionDetails) URI() string {
 func (x *ConnectionDetails) MySQLDSN() string {
 	cfg := mysqldriver.NewConfig()
 	cfg.User = x.Username
-	cfg.Passwd = x.Password
+	cfg.Passwd = x.Password.Reveal()
 	cfg.Net = "tcp"
 	cfg.Addr = net.JoinHostPort(x.Host, strconv.FormatUint(uint64(x.Port), 10))
 	cfg.DBName = x.Database
@@ -335,8 +353,10 @@ func (x *ConnectionDetails) LoadFromURL(u string) error {
 		return err
 	}
 
+	password, _ := z.User.Password()
+
 	x.Username = z.User.Username()
-	x.Password, _ = z.User.Password()
+	x.Password = config.Secret(password)
 	x.Host = z.Hostname()
 	x.Port = uint16(port)
 	x.Database = strings.TrimPrefix(z.Path, "/")

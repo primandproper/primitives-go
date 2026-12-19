@@ -49,7 +49,7 @@ func NewPostmarkEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		return nil, ErrNilConfig
 	}
 
-	if strings.TrimSpace(cfg.ServerToken) == "" {
+	if strings.TrimSpace(cfg.ServerToken.Reveal()) == "" {
 		return nil, ErrEmptyServerToken
 	}
 
@@ -76,7 +76,7 @@ func NewPostmarkEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	pm := postmark.NewClient(cfg.ServerToken, "")
+	pm := postmark.NewClient(cfg.ServerToken.Reveal(), "")
 	pm.HTTPClient = client
 	if cfg.BaseURL != "" {
 		pm.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")

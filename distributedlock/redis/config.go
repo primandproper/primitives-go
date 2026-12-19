@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -13,8 +14,8 @@ const DefaultKeyPrefix = "lock:"
 
 // Config configures a Redis-backed distributed locker.
 type Config struct {
-	Username string `env:"USERNAME" json:"username,omitempty" yaml:"username,omitempty"`
-	Password string `env:"PASSWORD" json:"password,omitempty" yaml:"password,omitempty"`
+	Username string        `env:"USERNAME" json:"username,omitempty" yaml:"username,omitempty"`
+	Password config.Secret `env:"PASSWORD" json:"password,omitzero"  yaml:"password,omitempty"`
 	// KeyPrefix is prepended to every lock key. It defaults to
 	// DefaultKeyPrefix.
 	KeyPrefix string   `env:"KEY_PREFIX" json:"keyPrefix,omitempty" yaml:"keyPrefix,omitempty"`

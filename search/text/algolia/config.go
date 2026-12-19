@@ -4,13 +4,15 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 type Config struct {
-	AppID   string        `env:"APP_ID"  json:"appID,omitempty"       yaml:"appID,omitempty"`
-	APIKey  string        `env:"API_KEY" json:"writeAPIKey,omitempty" yaml:"writeAPIKey,omitempty"`
-	Timeout time.Duration `env:"TIMEOUT" json:"timeout,omitempty"     yaml:"timeout,omitempty"`
+	AppID   string        `env:"APP_ID"  json:"appID,omitempty"      yaml:"appID,omitempty"`
+	APIKey  config.Secret `env:"API_KEY" json:"writeAPIKey,omitzero" yaml:"writeAPIKey,omitempty"`
+	Timeout time.Duration `env:"TIMEOUT" json:"timeout,omitempty"    yaml:"timeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)

@@ -96,7 +96,7 @@ func NewUsageReporter(cfg *Config, opts ...Option) (*UsageReporter, error) {
 	}
 
 	sc := &client.API{}
-	sc.Init(cfg.APIKey, nil)
+	sc.Init(cfg.APIKey.Reveal(), nil)
 
 	return &UsageReporter{
 		client:      sc,

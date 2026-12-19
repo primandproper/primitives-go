@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/config"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 	"github.com/primandproper/primitives-go/v3/random"
@@ -26,7 +27,7 @@ func TestNewTokenIssuer(T *testing.T) {
 			Provider:                ProviderJWT,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		issuer, err := NewTokenIssuer(ctx, cfg)
@@ -46,7 +47,7 @@ func TestRegisterTokenIssuer(T *testing.T) {
 			Provider:                ProviderJWT,
 			Issuer:                  t.Name(),
 			Audience:                t.Name(),
-			Base64EncodedSigningKey: base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32)),
+			Base64EncodedSigningKey: config.Secret(base64.URLEncoding.EncodeToString(random.MustGenerateRawBytes(ctx, 32))),
 		}
 
 		i := do.New()

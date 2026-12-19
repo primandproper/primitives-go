@@ -15,6 +15,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
 	"github.com/primandproper/primitives-go/v3/authentication/tokens/jwt"
 	"github.com/primandproper/primitives-go/v3/authentication/tokens/paseto"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 
@@ -31,10 +32,10 @@ const (
 type (
 	// Config is the configuration structure.
 	Config struct {
-		Provider                string `env:"PROVIDER"    json:"provider,omitempty"                yaml:"provider,omitempty"`
-		Issuer                  string `env:"ISSUER"      json:"issuer,omitempty"                  yaml:"issuer,omitempty"`
-		Audience                string `env:"AUDIENCE"    json:"audience,omitempty"                yaml:"audience,omitempty"`
-		Base64EncodedSigningKey string `env:"SIGNING_KEY" json:"base64EncodedSigningKey,omitempty" yaml:"base64EncodedSigningKey,omitempty"`
+		Provider                string        `env:"PROVIDER"    json:"provider,omitempty"               yaml:"provider,omitempty"`
+		Issuer                  string        `env:"ISSUER"      json:"issuer,omitempty"                 yaml:"issuer,omitempty"`
+		Audience                string        `env:"AUDIENCE"    json:"audience,omitempty"               yaml:"audience,omitempty"`
+		Base64EncodedSigningKey config.Secret `env:"SIGNING_KEY" json:"base64EncodedSigningKey,omitzero" yaml:"base64EncodedSigningKey,omitempty"`
 	}
 )
 
@@ -69,7 +70,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		// refuses without. A key that was Required here and the wrong size
 		// there passed config validation and failed to build.
 		validation.Field(&cfg.Base64EncodedSigningKey, validation.Required, validation.By(func(any) error {
-			key, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey)
+			key, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey.Reveal())
 			if err != nil {
 				return errors.Wrap(err, "decoding the signing key")
 			}
@@ -118,7 +119,7 @@ func NewTokenIssuer(ctx context.Context, cfg *Config, opts ...Option) (tokens.Is
 	}
 
 	// Cannot fail: validation decoded the same string and checked its length.
-	decryptedSigningKey, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey)
+	decryptedSigningKey, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey.Reveal())
 	if err != nil {
 		return nil, errors.Wrap(err, "decoding the token signing key")
 	}

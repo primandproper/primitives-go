@@ -5,6 +5,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/analytics"
 	"github.com/primandproper/primitives-go/v3/analytics/segment"
+	"github.com/primandproper/primitives-go/v3/config"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
@@ -28,7 +29,7 @@ func TestRegisterEventReporter(T *testing.T) {
 		do.ProvideValue[metrics.Provider](i, metricsnoop.NewMetricsProvider())
 		do.ProvideValue(i, &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 		})
 
 		RegisterEventReporter(i)
