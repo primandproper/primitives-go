@@ -36,7 +36,10 @@ func TestPillars_Deps(T *testing.T) {
 
 		var l logging.Logger = loggingnoop.NewLogger()
 
-		tp, mp := tracingnoop.NewTracerProvider(), metricsnoop.NewMetricsProvider()
+		var (
+			tp tracing.Provider = tracingnoop.NewTracerProvider()
+			mp metrics.Provider = metricsnoop.NewMetricsProvider()
+		)
 
 		logger, tracerProvider, metricsProvider := (&Pillars{
 			Logger:          l,
@@ -100,6 +103,51 @@ func TestInvokePillars(T *testing.T) {
 		// Never registered, so still absent rather than defaulted here — the
 		// constructor being handed these is what resolves an absent one.
 		test.Nil(t, pillars.TracerProvider)
+	})
+
+	// The noop constructors return their concrete type, so a registration has
+	// to spell the interface key for InvokePillars to find it. These two pin
+	// both halves: the spelled key resolves to the noop that was registered,
+	// and the inferred one is keyed on the pointer type and found by nobody.
+	T.Run("resolves noops registered under their interface keys", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[metrics.Provider](i, metricsnoop.NewMetricsProvider())
+
+		pillars, err := InvokePillars(i)
+		must.NoError(t, err)
+		must.NotNil(t, pillars)
+
+		// InvokePillars substitutes nothing for an absent pillar, so a non-nil
+		// value of the noop's own type can only be the registered one.
+		_, ok := pillars.Logger.(*loggingnoop.Logger)
+		test.True(t, ok, test.Sprint("logger was not the registered noop"))
+
+		_, ok = pillars.TracerProvider.(*tracingnoop.TracerProvider)
+		test.True(t, ok, test.Sprint("tracer provider was not the registered noop"))
+
+		_, ok = pillars.MetricsProvider.(*metricsnoop.MetricsProvider)
+		test.True(t, ok, test.Sprint("metrics provider was not the registered noop"))
+	})
+
+	T.Run("a noop registered under its inferred concrete key is not found", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue(i, metricsnoop.NewMetricsProvider())
+
+		pillars, err := InvokePillars(i)
+		must.NoError(t, err)
+		must.NotNil(t, pillars)
+
+		test.Nil(t, pillars.Logger)
+		test.Nil(t, pillars.TracerProvider)
+		test.Nil(t, pillars.MetricsProvider)
 	})
 
 	// Distinguishing a pillar that failed to build from one nobody registered is

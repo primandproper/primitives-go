@@ -18,17 +18,18 @@ import (
 	"github.com/primandproper/primitives-go/v3/retry"
 )
 
-var _ retry.Policy = (*policy)(nil)
+var _ retry.Policy = (*Policy)(nil)
 
-// policy executes the operation exactly once with no retries.
-type policy struct{}
+// Policy is the retry.Policy that executes the operation exactly once with no
+// retries.
+type Policy struct{}
 
 // Execute runs the operation once.
-func (n *policy) Execute(ctx context.Context, operation func(ctx context.Context) error) error {
+func (*Policy) Execute(ctx context.Context, operation func(ctx context.Context) error) error {
 	return operation(ctx)
 }
 
 // NewPolicy returns a Policy that never retries.
-func NewPolicy() retry.Policy {
-	return &policy{}
+func NewPolicy() *Policy {
+	return &Policy{}
 }

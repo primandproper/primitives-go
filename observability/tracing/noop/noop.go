@@ -32,7 +32,7 @@ type TracerProvider struct {
 }
 
 // NewTracerProvider returns a no-op TracerProvider.
-func NewTracerProvider() tracing.Provider {
+func NewTracerProvider() *TracerProvider {
 	return &TracerProvider{}
 }
 

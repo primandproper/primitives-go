@@ -135,7 +135,7 @@ func NewIndex[T any](
 
 		return index, nil
 	case ProviderNoop:
-		return noop.NewIndex[T](), nil
+		return noop.NewIndexManager[T](), nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "vector search provider %q", cfg.Provider)
 	}

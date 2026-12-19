@@ -3,8 +3,11 @@ package routingcfg
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 	"github.com/primandproper/primitives-go/v3/routing"
 	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
@@ -26,9 +29,9 @@ func TestRegisterRouter(T *testing.T) {
 			Provider: ProviderChi,
 			Chi:      &chi.Config{ServiceName: t.Name()},
 		})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
-		do.ProvideValue(i, metricsnoop.NewMetricsProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[metrics.Provider](i, metricsnoop.NewMetricsProvider())
 		do.ProvideValue(i, testEncoder())
 
 		RegisterRouter(i)

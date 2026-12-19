@@ -3,7 +3,9 @@ package encoding
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
@@ -19,8 +21,8 @@ func TestRegisterServerEncoderDecoder(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, Config{ContentType: "application/json"})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterServerEncoderDecoder(i)
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
@@ -20,7 +21,7 @@ func TestRegisterMetricsProvider(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, &Config{})
 
 		RegisterMetricsProvider(i)
