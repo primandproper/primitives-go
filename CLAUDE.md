@@ -141,6 +141,8 @@ implementation written twice — extracted to `featureflags/internal/openfeature
 and embedded. Two translations to two APIs stay; one implementation against one
 seam does not.
 
+**No vendor SDK type in an exported signature.** A provider package translates between this module's types and one vendor's API, and the vendor's types stop at its boundary. That is what makes an SDK major bump an internal change that ships in a minor release. Where a caller needs to reach vendor configuration, add a named option in this module's types.
+
 ## Testing
 
 - **`stretchr/testify` is banned in its entirety** (`assert`, `require`, and `mock`).
