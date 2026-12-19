@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/encoding"
 	"github.com/primandproper/primitives-go/v3/observability"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
@@ -271,7 +272,7 @@ func TestStripePaymentManager_HandleEventWebhook_ReturnsEvent(T *testing.T) {
 		secret, err := random.GenerateHexEncodedString(t.Context(), 32)
 		must.NoError(t, err)
 
-		pm, err := NewPaymentManager(&Config{WebhookSecret: secret})
+		pm, err := NewPaymentManager(&Config{WebhookSecret: config.Secret(secret)})
 		must.NoError(t, err)
 
 		return pm, secret

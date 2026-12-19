@@ -80,7 +80,7 @@ func NewResendEmailer(cfg *Config, client *http.Client, circuitBreaker circuitbr
 		sendCounter:    sendCounter,
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
-		client:         resend.NewCustomClient(client, cfg.APIToken),
+		client:         resend.NewCustomClient(client, cfg.APIToken.Reveal()),
 		circuitBreaker: circuitBreaker,
 	}
 

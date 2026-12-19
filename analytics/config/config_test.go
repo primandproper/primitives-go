@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/analytics/posthog"
 	"github.com/primandproper/primitives-go/v3/analytics/segment"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
@@ -25,7 +26,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 		}
 
 		must.NoError(t, cfg.ValidateWithContext(ctx))
@@ -48,7 +49,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			// A proxy source with no provider/credentials must fail validation rather
 			// than silently degrading to a noop at runtime.
 			ProxySources: ProxySourcesConfig{
@@ -65,9 +66,9 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			ProxySources: ProxySourcesConfig{
-				"web": {Provider: ProviderSegment, Segment: &segment.Config{APIToken: t.Name()}},
+				"web": {Provider: ProviderSegment, Segment: &segment.Config{APIToken: config.Secret(t.Name())}},
 			},
 		}
 
@@ -91,8 +92,8 @@ func TestConfig_NewCollector(T *testing.T) {
 		for _, provider := range allProviders {
 			cfg := &Config{
 				Provider:       provider,
-				Segment:        &segment.Config{APIToken: t.Name()},
-				Posthog:        &posthog.Config{APIKey: t.Name()},
+				Segment:        &segment.Config{APIToken: config.Secret(t.Name())},
+				Posthog:        &posthog.Config{APIKey: config.Secret(t.Name())},
 				CircuitBreaker: circuitbreakingcfg.Config{},
 			}
 
@@ -170,7 +171,7 @@ func TestConfig_NewCollector(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			CircuitBreaker: circuitbreakingcfg.Config{
 				Name:                   t.Name(),
 				ErrorRate:              99,

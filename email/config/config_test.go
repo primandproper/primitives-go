@@ -7,6 +7,7 @@ import (
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email/mailgun"
 	"github.com/primandproper/primitives-go/v3/email/mailjet"
 	"github.com/primandproper/primitives-go/v3/email/postmark"
@@ -32,7 +33,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSendgrid,
-			Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+			Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
 		}
 
 		must.NoError(t, cfg.ValidateWithContext(ctx))
@@ -145,11 +146,11 @@ func TestConfig_NewEmailer(T *testing.T) {
 			newConfig := func() *Config {
 				return &Config{
 					Provider: provider,
-					Sendgrid: &sendgrid.Config{APIToken: t.Name()},
-					Mailgun:  &mailgun.Config{PrivateAPIKey: t.Name(), Domain: t.Name()},
-					Mailjet:  &mailjet.Config{APIKey: t.Name(), SecretKey: t.Name()},
-					Resend:   &resend.Config{APIToken: t.Name()},
-					Postmark: &postmark.Config{ServerToken: t.Name()},
+					Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
+					Mailgun:  &mailgun.Config{PrivateAPIKey: config.Secret(t.Name()), Domain: t.Name()},
+					Mailjet:  &mailjet.Config{APIKey: config.Secret(t.Name()), SecretKey: config.Secret(t.Name())},
+					Resend:   &resend.Config{APIToken: config.Secret(t.Name())},
+					Postmark: &postmark.Config{ServerToken: config.Secret(t.Name())},
 				}
 			}
 			cfg := newConfig()
@@ -236,7 +237,7 @@ func TestNewEmailer(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderSendgrid,
-			Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+			Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
 		}
 		cfg.CircuitBreaker.Name = t.Name()
 

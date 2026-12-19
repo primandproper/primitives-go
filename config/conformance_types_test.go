@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	analyticsconfigpkg "github.com/primandproper/primitives-go/v3/analytics/config"

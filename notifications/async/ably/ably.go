@@ -51,7 +51,7 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 
 	o := newOptions(opts)
 
-	client, err := ablyrest.NewREST(ablyrest.WithKey(cfg.APIKey))
+	client, err := ablyrest.NewREST(ablyrest.WithKey(cfg.APIKey.Reveal()))
 	if err != nil {
 		return nil, errors.Wrap(err, "creating ably client")
 	}

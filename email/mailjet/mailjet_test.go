@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -68,9 +69,9 @@ func TestNewMailjetEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{SecretKey: t.Name(), APIKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -86,9 +87,9 @@ func TestNewMailjetEmailer(T *testing.T) {
 	T.Run("with missing config secret key", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{APIKey: t.Name()}
+		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -96,9 +97,9 @@ func TestNewMailjetEmailer(T *testing.T) {
 	T.Run("with missing config public key", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{SecretKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -106,9 +107,9 @@ func TestNewMailjetEmailer(T *testing.T) {
 	T.Run("with missing HTTP client", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{SecretKey: t.Name(), APIKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(config, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -124,9 +125,9 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(&mailjet.ResultsV31{}))
 		}))
 
-		config := &Config{SecretKey: t.Name(), APIKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		c, obs := newRecordingEmailer(t, config, ts.Client(), ts.URL)
+		c, obs := newRecordingEmailer(t, cfg, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
 		must.NoError(t, c.SendEmail(t.Context(), details))
@@ -140,9 +141,9 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 	T.Run("sends the correct request shape", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{SecretKey: t.Name(), APIKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		c, err := NewMailjetEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		c, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 
 		fake := &recordingMailjetClient{result: &mailjet.ResultsV31{}}
@@ -180,7 +181,7 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
 		t.Parallel()
 
-		c, err := NewMailjetEmailer(&Config{SecretKey: t.Name(), APIKey: t.Name()}, &http.Client{}, cbnoop.NewCircuitBreaker())
+		c, err := NewMailjetEmailer(&Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 
 		fake := &recordingMailjetClient{result: &mailjet.ResultsV31{}}
@@ -212,10 +213,10 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 			time.Sleep(time.Hour)
 		}))
 
-		config := &Config{SecretKey: t.Name(), APIKey: t.Name()}
+		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 		client := ts.Client()
 
-		c, obs := newRecordingEmailer(t, config, client, ts.URL)
+		c, obs := newRecordingEmailer(t, cfg, client, ts.URL)
 
 		client.Timeout = time.Millisecond
 

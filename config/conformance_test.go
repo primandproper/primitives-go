@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"encoding"
@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -30,7 +32,9 @@ import (
 //   - the zero value validates, unless a field is one only an operator can
 //     choose;
 //   - loading from the environment, loading from a file, and building by hand
-//     produce the same config when the same fields are set.
+//     produce the same config when the same fields are set;
+//   - every credential is a config.Secret, and no output shows one
+//     (conformance_secrets_test.go).
 //
 // They live here rather than in each config package because the point is that
 // no package is exempt, and a table in one place is the only way to see that.
@@ -253,7 +257,7 @@ func TestConfigConformance(T *testing.T) {
 				t.Parallel()
 
 				parsed := reflect.New(typ)
-				must.NoError(t, applyEnvironment(parsed.Interface(), newOptions(), map[string]string{}))
+				must.NoError(t, config.ApplyEnvironmentForTest(parsed.Interface(), map[string]string{}))
 
 				test.True(t, reflect.DeepEqual(envInitialized(typ).Interface(), parsed.Elem().Interface()),
 					test.Sprintf("parsing an empty environment set fields; a default may be hiding in a tag:\n%+v", parsed.Elem().Interface()))
@@ -267,16 +271,21 @@ func TestConfigConformance(T *testing.T) {
 				fill(hand, "", environment, 0)
 
 				fromEnv := reflect.New(typ)
-				must.NoError(t, applyEnvironment(fromEnv.Interface(), newOptions(), environment))
+				must.NoError(t, config.ApplyEnvironmentForTest(fromEnv.Interface(), environment))
 
 				test.True(t, reflect.DeepEqual(hand.Interface(), fromEnv.Elem().Interface()),
 					test.Sprintf("environment %v\nhand-built: %+v\nfrom env:   %+v", environment, hand.Interface(), fromEnv.Elem().Interface()))
 
-				contents, err := json.Marshal(hand.Interface())
+				// The file is written with its secrets revealed: a file that
+				// left them out would agree with nothing.
+				revealed, err := config.RevealSecretsForTest(hand.Addr().Interface())
+				must.NoError(t, err)
+
+				contents, err := json.Marshal(revealed)
 				must.NoError(t, err)
 
 				fromFile := reflect.New(typ)
-				must.NoError(t, applyEnvironment(fromFile.Interface(), newOptions(), map[string]string{}))
+				must.NoError(t, config.ApplyEnvironmentForTest(fromFile.Interface(), map[string]string{}))
 				must.NoError(t, json.Unmarshal(contents, fromFile.Interface()))
 
 				test.True(t, reflect.DeepEqual(hand.Interface(), fromFile.Elem().Interface()),

@@ -146,7 +146,7 @@ func NewPaymentManager(cfg *Config, opts ...Option) (*PaymentManager, error) {
 		return nil, err
 	}
 
-	verifier, err := inbound.NewRevenueCatVerifier(cfg.WebhookSecret)
+	verifier, err := inbound.NewRevenueCatVerifier(cfg.WebhookSecret.Reveal())
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building the revenuecat webhook verifier")
 	}

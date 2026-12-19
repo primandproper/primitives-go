@@ -12,6 +12,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
@@ -96,7 +97,7 @@ func runWithContainerBackedElasticsearch(tb testing.TB, fn func(cfg *Config)) {
 				Address:               container.Settings.Address,
 				IndexOperationTimeout: 0,
 				Username:              "elastic",
-				Password:              container.Settings.Password,
+				Password:              config.Secret(container.Settings.Password),
 				CACert:                container.Settings.CACert,
 			})
 		},

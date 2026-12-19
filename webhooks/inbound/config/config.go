@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
@@ -95,16 +96,19 @@ type (
 
 		// Secret is the provider's webhook signing secret. Required.
 		//
-		// It is json:"-" and yaml:"-" so that a config dump — a debug endpoint,
-		// a startup log line, an error message rendering the struct — cannot
-		// print the one value that makes this endpoint's verification mean
-		// anything.
-		Secret string `env:"SECRET" json:"-" yaml:"-"`
+		// It is a config.Secret, as every credential in the module is, so that
+		// a config dump — a debug endpoint, a startup log line, an error
+		// message rendering the struct — cannot print the one value that makes
+		// this endpoint's verification mean anything, while a file can still
+		// set it.
+		Secret config.Secret `env:"SECRET" json:"secret,omitzero" yaml:"secret,omitempty"`
 
 		// AdditionalSecrets are further secrets a delivery may be signed
 		// under, held while a secret is being rotated. Comma-separated in the
-		// environment.
-		AdditionalSecrets []string `env:"ADDITIONAL_SECRETS" json:"-" yaml:"-"`
+		// environment. Marshaled directly, each is written as "" — a slice
+		// cannot omit its elements — and an empty entry is ignored by the
+		// verifier; a rendered file leaves the field out altogether.
+		AdditionalSecrets []config.Secret `env:"ADDITIONAL_SECRETS" json:"additionalSecrets,omitempty" yaml:"additionalSecrets,omitempty"`
 
 		// ForwardedHeaders narrows the headers a Delivery carries to those
 		// named. Empty forwards everything but credential headers.
@@ -213,28 +217,28 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 	o := newOptions(opts)
 
 	base := []inbound.VerifierOption{
-		inbound.WithAdditionalSecrets(cfg.AdditionalSecrets...),
+		inbound.WithAdditionalSecrets(revealAll(cfg.AdditionalSecrets)...),
 		inbound.WithTolerance(cfg.Tolerance),
 	}
 	base = append(base, o.verifier...)
 
 	switch normalize(cfg.Provider) {
 	case ProviderStripe:
-		v, verifierErr := inbound.NewStripeVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewStripeVerifier(cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
 
 		return v, nil
 	case ProviderGitHub:
-		v, verifierErr := inbound.NewGitHubVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewGitHubVerifier(cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
 
 		return v, nil
 	case ProviderRevenueCat:
-		v, verifierErr := inbound.NewRevenueCatVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewRevenueCatVerifier(cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
@@ -247,7 +251,7 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 			Prefix:   cfg.HMAC.Prefix,
 			Digest:   inbound.Digest(normalize(cfg.HMAC.Digest)),
 			Encoding: inbound.Encoding(normalize(cfg.HMAC.Encoding)),
-		}, cfg.Secret, base...)
+		}, cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
@@ -306,4 +310,15 @@ func NewReceiver(ctx context.Context, cfg *Config, publishers messagequeue.Publi
 	}
 
 	return inbound.NewReceiver(verifier, publisher, append(base, o.receiver...)...)
+}
+
+// revealAll returns the values of secrets, for the verifier options that take
+// them as strings.
+func revealAll(secrets []config.Secret) []string {
+	revealed := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		revealed = append(revealed, s.Reveal())
+	}
+
+	return revealed
 }

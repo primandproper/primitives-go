@@ -168,7 +168,7 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 		endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.R2Config.AccountID)
 		client := s3v2.New(s3v2.Options{
 			BaseEndpoint: aws.String(endpoint),
-			Credentials:  credentials.NewStaticCredentialsProvider(cfg.R2Config.AccessKeyID, cfg.R2Config.SecretAccessKey, ""),
+			Credentials:  credentials.NewStaticCredentialsProvider(cfg.R2Config.AccessKeyID, cfg.R2Config.SecretAccessKey.Reveal(), ""),
 			Region:       "auto",
 		})
 
@@ -185,7 +185,7 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 		endpoint := fmt.Sprintf("https://s3.%s.backblazeb2.com", cfg.BackblazeB2Config.Region)
 		client := s3v2.New(s3v2.Options{
 			BaseEndpoint: aws.String(endpoint),
-			Credentials:  credentials.NewStaticCredentialsProvider(cfg.BackblazeB2Config.ApplicationKeyID, cfg.BackblazeB2Config.ApplicationKey, ""),
+			Credentials:  credentials.NewStaticCredentialsProvider(cfg.BackblazeB2Config.ApplicationKeyID, cfg.BackblazeB2Config.ApplicationKey.Reveal(), ""),
 			Region:       cfg.BackblazeB2Config.Region,
 		})
 

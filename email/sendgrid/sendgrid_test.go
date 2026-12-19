@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -74,7 +75,7 @@ func TestNewSendGridEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewSendGridEmailer(&Config{APIToken: t.Name()}, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewSendGridEmailer(&Config{APIToken: config.Secret(t.Name())}, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -90,7 +91,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
@@ -112,7 +113,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := &email.OutboundEmailMessage{
@@ -153,7 +154,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := &email.OutboundEmailMessage{
@@ -183,7 +184,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, client)
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, client)
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
@@ -204,7 +205,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
