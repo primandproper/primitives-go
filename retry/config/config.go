@@ -12,7 +12,8 @@
 // callers that cannot retry by sleeping — a worker persisting "try again at T"
 // into a row has to survive the process — so the backoff a policy would have
 // waited and the backoff a row is scheduled for are computed once rather than
-// twice.
+// twice. They are not constructors and do not validate: a caller passing them a
+// Config validates it where the Config is loaded.
 package retrycfg
 
 import (

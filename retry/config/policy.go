@@ -39,8 +39,14 @@ const (
 // wait, while a fleet writing wake-up times wants retry.Full to spread them —
 // so the shared part is the schedule and the caller decides how to perturb it.
 // ScheduledDelayFor is the second of those, for callers that cannot sleep.
+//
 // cfg's defaults are applied here, so a zero Config schedules the documented
-// backoff rather than none.
+// backoff rather than none. cfg is not validated here: DelayFor runs once per
+// attempt and has no error to return, and by then the operation it paces has
+// already failed. Validate cfg where it is loaded — a Config embedded in a
+// larger one needs validation.Field(&parent.Backoff) in the parent's
+// ValidateWithContext. An unvalidated negative delay or Multiplier below 1 is
+// used as given, so the waits are zero or shrink toward zero.
 func DelayFor(cfg Config, attempt uint) time.Duration {
 	cfg = cfg.WithDefaults()
 
@@ -77,6 +83,10 @@ const minScheduledDelay = time.Millisecond
 // attempt is 1-indexed and signed because it usually arrives as a column: a
 // value below 1, negative included, is treated as the first attempt rather than
 // wrapping into an enormous exponent.
+//
+// As with DelayFor, cfg's defaults are applied but cfg is not validated; the
+// millisecond floor keeps an invalid schedule from becoming an immediate
+// retry, not from becoming a fast one.
 func ScheduledDelayFor(cfg Config, attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
