@@ -2,37 +2,35 @@ package launchdarkly
 
 import (
 	"errors"
-	"fmt"
+	"maps"
 	"net/http"
-	"strings"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/featureflags"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
-	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
-	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v2/ldmodel"
-	ld "github.com/launchdarkly/go-server-sdk/v6"
-	"github.com/launchdarkly/go-server-sdk/v6/ldcomponents"
 	"github.com/launchdarkly/go-server-sdk/v6/subsystems"
 	"github.com/launchdarkly/go-server-sdk/v6/subsystems/ldstoreimpl"
 	"github.com/launchdarkly/go-server-sdk/v6/subsystems/ldstoretypes"
-	ofld "github.com/open-feature/go-sdk-contrib/providers/launchdarkly/pkg"
-	"github.com/open-feature/go-sdk/openfeature"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func evalCtx(targetingKey string) featureflags.EvaluationContext {
@@ -119,10 +117,7 @@ func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker) *FeatureF
 		cfg,
 		http.DefaultClient,
 		cb,
-		WithConfigModifiers(func(config ld.Config) ld.Config {
-			config.DataSource = &fakeLaunchDarklyDataSourceBuilder{}
-			return config
-		}),
+		withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
 	)
 	must.NoError(t, err)
 	must.NotNil(t, ffm)
@@ -133,44 +128,17 @@ func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker) *FeatureF
 func buildTestManagerWithFlags(t *testing.T, cb circuitbreaking.CircuitBreaker, flags []ldstoretypes.KeyedItemDescriptor) *FeatureFlagManager {
 	t.Helper()
 
-	ldConfig := ld.Config{
-		DataSource: &testDataSourceBuilder{flags: flags},
-		Events:     ldcomponents.NoEvents(),
-	}
+	ffm, err := NewFeatureFlagManager(
+		&Config{SDKKey: testSDKKey},
+		http.DefaultClient,
+		cb,
+		withDataSource(&testDataSourceBuilder{flags: flags}),
+	)
+	must.NoError(t, err)
+	must.NotNil(t, ffm)
+	t.Cleanup(func() { _ = ffm.Close() })
 
-	client, err := ld.MakeCustomClient(t.Name(), ldConfig, 5*time.Second)
-	must.NoError(t, err)
-	t.Cleanup(func() { client.Close() })
-
-	// Use a unique domain per test to avoid global OpenFeature provider conflicts.
-	domain := "test_" + strings.ReplaceAll(t.Name(), "/", "_")
-	provider := ofld.NewProvider(client)
-	err = openfeature.SetNamedProviderAndWait(domain, provider)
-	must.NoError(t, err)
-
-	ofClient := openfeature.NewClient(domain)
-
-	mp := metrics.EnsureMetricsProvider(nil)
-	evalCounter, err := mp.NewInt64Counter(fmt.Sprintf("%s_evaluations", serviceName))
-	must.NoError(t, err)
-	errorCounter, err := mp.NewInt64Counter(fmt.Sprintf("%s_errors", serviceName))
-	must.NoError(t, err)
-	notFoundCounter, err := mp.NewInt64Counter(fmt.Sprintf("%s_flags_not_found", serviceName))
-	must.NoError(t, err)
-	latencyHist, err := mp.NewFloat64Histogram(fmt.Sprintf("%s_latency_ms", serviceName))
-	must.NoError(t, err)
-
-	return &FeatureFlagManager{
-		ldClient:        client,
-		Client:          ofClient,
-		CircuitBreaker:  cb,
-		O11y:            observability.NewObserver(serviceName, loggingnoop.NewLogger(), tracingnoop.NewTracerProvider()),
-		Domain:          domain,
-		EvalCounter:     evalCounter,
-		ErrorCounter:    errorCounter,
-		NotFoundCounter: notFoundCounter,
-		LatencyHist:     latencyHist,
-	}
+	return ffm
 }
 
 // withRecordingObserver swaps a RecordingObserver into the manager and returns it,
@@ -194,10 +162,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 			cfg,
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
-			WithConfigModifiers(func(config ld.Config) ld.Config {
-				config.DataSource = &fakeLaunchDarklyDataSourceBuilder{}
-				return config
-			}),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
 		)
 		must.NoError(t, err)
 		must.NotNil(t, actual)
@@ -230,10 +195,7 @@ func TestNewFeatureFlagManager(T *testing.T) {
 			cfg,
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
-			WithConfigModifiers(func(config ld.Config) ld.Config {
-				config.DataSource = &fakeLaunchDarklyDataSourceBuilder{}
-				return config
-			}),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
 		)
 		must.Error(t, err)
 		must.Nil(t, actual)
@@ -248,13 +210,343 @@ func TestNewFeatureFlagManager(T *testing.T) {
 			cfg,
 			http.DefaultClient,
 			cbnoop.NewCircuitBreaker(),
-			WithConfigModifiers(func(config ld.Config) ld.Config {
-				config.DataSource = &fakeLaunchDarklyDataSourceBuilder{}
-				return config
-			}),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
 		)
 		must.NoError(t, err)
 		must.NotNil(t, actual)
+	})
+}
+
+// testSDKKey is untyped so that it is assignable to Config.SDKKey whatever
+// string type that field has.
+const testSDKKey = "test-sdk-key"
+
+func TestNewFeatureFlagManager_InitTimeout(T *testing.T) {
+	T.Parallel()
+
+	T.Run("leaves the caller's config alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{SDKKey: testSDKKey}
+
+		actual, err := NewFeatureFlagManager(
+			cfg,
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, actual)
+		t.Cleanup(func() { test.NoError(t, actual.Close()) })
+
+		test.Eq(t, &Config{SDKKey: testSDKKey}, cfg, test.Sprint("the constructor wrote its default into the caller's config"))
+	})
+
+	T.Run("refuses a negative timeout", func(t *testing.T) {
+		t.Parallel()
+
+		actual, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey, InitTimeout: -1},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
+		)
+		test.ErrorIs(t, err, ErrNegativeInitTimeout)
+		test.Nil(t, actual)
+	})
+}
+
+// refusingTransport fails every request and counts them, so a test can show a
+// client made no network call.
+type refusingTransport struct {
+	calls atomic.Int64
+}
+
+func (r *refusingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.calls.Add(1)
+	return nil, errors.New("this client makes no network calls")
+}
+
+// logLine is one line a recordingLogger was given.
+type logLine struct {
+	values  map[string]any
+	message string
+	level   logging.Level
+}
+
+// recordingLogger keeps what it was told, so a test can assert what an offline
+// manager logged and with which values. Derived loggers share the root's lines.
+type recordingLogger struct {
+	lines  *[]logLine
+	values map[string]any
+	mu     *sync.Mutex
+}
+
+func newRecordingLogger() *recordingLogger {
+	return &recordingLogger{lines: &[]logLine{}, values: map[string]any{}, mu: &sync.Mutex{}}
+}
+
+func (l *recordingLogger) record(level logging.Level, message string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	*l.lines = append(*l.lines, logLine{level: level, message: message, values: maps.Clone(l.values)})
+}
+
+func (l *recordingLogger) at(level logging.Level) []logLine {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	var out []logLine
+	for i := range *l.lines {
+		if (*l.lines)[i].level == level {
+			out = append(out, (*l.lines)[i])
+		}
+	}
+
+	return out
+}
+
+func (l *recordingLogger) with(values map[string]any) logging.Logger {
+	merged := maps.Clone(l.values)
+	maps.Copy(merged, values)
+
+	return &recordingLogger{lines: l.lines, values: merged, mu: l.mu}
+}
+
+func (l *recordingLogger) Info(message string)           { l.record(logging.InfoLevel, message) }
+func (l *recordingLogger) Debug(message string)          { l.record(logging.DebugLevel, message) }
+func (l *recordingLogger) Warn(message string)           { l.record(logging.WarnLevel, message) }
+func (l *recordingLogger) Error(message string, _ error) { l.record(logging.ErrorLevel, message) }
+
+func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
+
+func (l *recordingLogger) Clone() logging.Logger { return l.with(nil) }
+func (l *recordingLogger) WithName(name string) logging.Logger {
+	return l.with(map[string]any{logging.LoggerNameKey: name})
+}
+func (l *recordingLogger) WithValues(v map[string]any) logging.Logger { return l.with(v) }
+func (l *recordingLogger) WithValue(k string, v any) logging.Logger {
+	return l.with(map[string]any{k: v})
+}
+func (l *recordingLogger) WithRequest(*http.Request) logging.Logger   { return l.with(nil) }
+func (l *recordingLogger) WithResponse(*http.Response) logging.Logger { return l.with(nil) }
+func (l *recordingLogger) WithError(error) logging.Logger             { return l.with(nil) }
+func (l *recordingLogger) WithSpan(trace.Span) logging.Logger         { return l.with(nil) }
+
+func TestNewFeatureFlagManager_WithOffline(T *testing.T) {
+	T.Parallel()
+
+	T.Run("answers like a LaunchDarkly with no flags, without the network", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &refusingTransport{}
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CanProceedFunc: func() bool { return true },
+			SucceededFunc:  func() {},
+			FailedFunc:     func() {},
+		}
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			&http.Client{Transport: transport},
+			cb,
+			WithOffline(),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, ffm)
+
+		str, err := ffm.GetStringValue(t.Context(), "any-flag", "the-default", evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		test.EqOp(t, "the-default", str)
+
+		i, err := ffm.GetInt64Value(t.Context(), "any-flag", 42, evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		test.EqOp(t, int64(42), i)
+
+		f, err := ffm.GetFloat64Value(t.Context(), "any-flag", 1.5, evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		test.EqOp(t, 1.5, f)
+
+		obj, err := ffm.GetObjectValue(t.Context(), "any-flag", "the-default", evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		test.Eq[any](t, "the-default", obj)
+
+		// LaunchDarkly reports a missing boolean flag as missing too (see the
+		// "with flag not found" case of TestFeatureFlagManager_CanUseFeature), so
+		// offline CanUseFeature is (false, ErrFlagNotFound), the same answer an
+		// online manager gives for a flag nobody has created.
+		allowed, err := ffm.CanUseFeature(t.Context(), "any-flag", evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		test.False(t, allowed)
+
+		// Every one of those is a correct negative answer, not a failing service.
+		test.SliceLen(t, 0, cb.FailedCalls())
+		test.SliceLen(t, 5, cb.SucceededCalls())
+
+		must.NoError(t, ffm.Close())
+		test.EqOp(t, int64(0), transport.calls.Load())
+	})
+
+	T.Run("a breaker with a hair trigger stays closed across many reads", func(t *testing.T) {
+		t.Parallel()
+
+		// One failure in two samples would trip this breaker.
+		cb, err := circuitbreakingcfg.NewCircuitBreaker(t.Context(), &circuitbreakingcfg.Config{
+			Name:                   t.Name(),
+			ErrorRate:              1,
+			MinimumSampleThreshold: 2,
+		})
+		must.NoError(t, err)
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			&http.Client{Transport: &refusingTransport{}},
+			cb,
+			WithOffline(),
+		)
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = ffm.Close() })
+
+		for range 50 {
+			_, err = ffm.GetStringValue(t.Context(), "any-flag", "the-default", evalCtx("user123"))
+			must.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+
+			_, err = ffm.CanUseFeature(t.Context(), "any-flag", evalCtx("user123"))
+			must.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+		}
+
+		test.True(t, cb.CanProceed())
+	})
+
+	T.Run("warns once at construction and marks the manager's logger", func(t *testing.T) {
+		t.Parallel()
+
+		logger := newRecordingLogger()
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			&http.Client{Transport: &refusingTransport{}},
+			cbnoop.NewCircuitBreaker(),
+			WithOffline(),
+			WithLogger(logger),
+		)
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = ffm.Close() })
+
+		warnings := logger.at(logging.WarnLevel)
+		must.SliceLen(t, 1, warnings)
+		test.StrContains(t, warnings[0].message, "OFFLINE")
+		test.StrContains(t, warnings[0].message, "no network calls")
+		test.Eq[any](t, true, warnings[0].values[offlineKey])
+
+		// Everything the manager logs afterwards carries the attribute too, so
+		// an evaluation's log lines say the manager is offline.
+		ffm.O11y.Logger().Info("probe")
+		probes := logger.at(logging.InfoLevel)
+		must.SliceLen(t, 1, probes)
+		test.Eq[any](t, true, probes[0].values[offlineKey])
+	})
+
+	T.Run("an online manager neither warns nor carries the attribute", func(t *testing.T) {
+		t.Parallel()
+
+		logger := newRecordingLogger()
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			withDataSource(&fakeLaunchDarklyDataSourceBuilder{}),
+			WithLogger(logger),
+		)
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = ffm.Close() })
+
+		test.SliceLen(t, 0, logger.at(logging.WarnLevel))
+
+		ffm.O11y.Logger().Info("probe")
+		probes := logger.at(logging.InfoLevel)
+		must.SliceLen(t, 1, probes)
+		_, marked := probes[0].values[offlineKey]
+		test.False(t, marked)
+	})
+
+	T.Run("conflicts with flag files", func(t *testing.T) {
+		t.Parallel()
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			WithOffline(),
+			WithFlagFiles(filepath.Join("testdata", "flags.json")),
+		)
+		test.ErrorIs(t, err, ErrConflictingDataSources)
+		test.Nil(t, ffm)
+	})
+}
+
+func TestNewFeatureFlagManager_WithFlagFiles(T *testing.T) {
+	T.Parallel()
+
+	T.Run("evaluates flags defined in the file", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &refusingTransport{}
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			&http.Client{Transport: transport},
+			cbnoop.NewCircuitBreaker(),
+			WithFlagFiles(filepath.Join("testdata", "flags.json")),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, ffm)
+		t.Cleanup(func() { _ = ffm.Close() })
+
+		allowed, err := ffm.CanUseFeature(t.Context(), "file-bool-flag", evalCtx("user123"))
+		test.NoError(t, err)
+		test.True(t, allowed)
+
+		str, err := ffm.GetStringValue(t.Context(), "file-string-flag", "fallback", evalCtx("user123"))
+		test.NoError(t, err)
+		test.EqOp(t, "from-a-file", str)
+
+		i, err := ffm.GetInt64Value(t.Context(), "file-int-flag", 0, evalCtx("user123"))
+		test.NoError(t, err)
+		test.EqOp(t, int64(7), i)
+
+		_, err = ffm.GetStringValue(t.Context(), "not-in-the-file", "fallback", evalCtx("user123"))
+		test.ErrorIs(t, err, featureflags.ErrFlagNotFound)
+
+		test.EqOp(t, int64(0), transport.calls.Load())
+	})
+
+	T.Run("a missing file is a construction error", func(t *testing.T) {
+		t.Parallel()
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			WithFlagFiles(filepath.Join(t.TempDir(), "absent.json")),
+		)
+		test.Error(t, err)
+		test.Nil(t, ffm)
+	})
+
+	T.Run("no paths is a construction error", func(t *testing.T) {
+		t.Parallel()
+
+		ffm, err := NewFeatureFlagManager(
+			&Config{SDKKey: testSDKKey},
+			http.DefaultClient,
+			cbnoop.NewCircuitBreaker(),
+			WithFlagFiles(),
+		)
+		test.ErrorIs(t, err, ErrNoFlagFiles)
+		test.Nil(t, ffm)
 	})
 }
 
