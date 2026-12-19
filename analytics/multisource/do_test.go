@@ -5,6 +5,7 @@ import (
 
 	analyticscfg "github.com/primandproper/primitives-go/v3/analytics/config"
 	"github.com/primandproper/primitives-go/v3/analytics/segment"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -31,7 +32,7 @@ func TestRegisterMultiSourceEventReporter(T *testing.T) {
 		do.ProvideValue(i, map[string]*analyticscfg.SourceConfig{
 			"ios": {
 				Provider: analyticscfg.ProviderSegment,
-				Segment:  &segment.Config{APIToken: t.Name()},
+				Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			},
 		})
 

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -26,7 +27,7 @@ func TestRegisterSender(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderTwilio,
-			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: t.Name()},
+			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: config.Secret(t.Name())},
 		}
 
 		i := do.New()

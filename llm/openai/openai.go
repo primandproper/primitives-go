@@ -34,7 +34,7 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 	}
 
 	providerOpts := []anyllm.Option{
-		anyllm.WithAPIKey(cfg.APIKey),
+		anyllm.WithAPIKey(cfg.APIKey.Reveal()),
 	}
 	if cfg.BaseURL != "" {
 		providerOpts = append(providerOpts, anyllm.WithBaseURL(cfg.BaseURL))

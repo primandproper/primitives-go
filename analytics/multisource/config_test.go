@@ -6,6 +6,7 @@ import (
 	analyticscfg "github.com/primandproper/primitives-go/v3/analytics/config"
 	"github.com/primandproper/primitives-go/v3/analytics/posthog"
 	"github.com/primandproper/primitives-go/v3/analytics/segment"
+	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -32,7 +33,7 @@ func TestNewMultiSourceEventReporterFromConfig(T *testing.T) {
 		sources := map[string]*analyticscfg.SourceConfig{
 			"ios": {
 				Provider: analyticscfg.ProviderSegment,
-				Segment:  &segment.Config{APIToken: t.Name()},
+				Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			},
 		}
 
@@ -84,11 +85,11 @@ func TestNewMultiSourceEventReporterFromConfig(T *testing.T) {
 		sources := map[string]*analyticscfg.SourceConfig{
 			"ios": {
 				Provider: analyticscfg.ProviderPostHog,
-				Posthog:  &posthog.Config{APIKey: t.Name()},
+				Posthog:  &posthog.Config{APIKey: config.Secret(t.Name())},
 			},
 			"web": {
 				Provider: analyticscfg.ProviderPostHog,
-				Posthog:  &posthog.Config{APIKey: t.Name()},
+				Posthog:  &posthog.Config{APIKey: config.Secret(t.Name())},
 			},
 		}
 

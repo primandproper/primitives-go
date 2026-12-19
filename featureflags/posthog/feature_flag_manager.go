@@ -98,7 +98,7 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	domain := fmt.Sprintf("%s_%s", clientDomain, identifiers.New())
 
 	phc := posthog.Config{
-		PersonalApiKey: cfg.PersonalAPIKey,
+		PersonalApiKey: cfg.PersonalAPIKey.Reveal(),
 		Endpoint:       cfg.Endpoint,
 	}
 
@@ -107,7 +107,7 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	}
 
 	client, err := posthog.NewWithConfig(
-		cfg.ProjectAPIKey,
+		cfg.ProjectAPIKey.Reveal(),
 		phc,
 	)
 	if err != nil {

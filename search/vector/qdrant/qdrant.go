@@ -74,7 +74,7 @@ func scoreToDistance(distance string, score float32) float32 {
 }
 
 // IndexManager is the Qdrant vectorsearch.Index. It is exported, and returned by
-// NewIndex, so a caller who has chosen Qdrant can depend on that choice rather
+// NewIndexManager, so a caller who has chosen Qdrant can depend on that choice rather
 // than on the seam every vector index shares.
 type IndexManager[T any] struct {
 	o11y           observability.Observer
@@ -95,10 +95,10 @@ type IndexManager[T any] struct {
 
 var _ vectorsearch.Index[any] = (*IndexManager[any])(nil)
 
-// NewIndex builds a qdrant-backed vectorsearch.Index. The constructor performs
+// NewIndexManager builds a qdrant-backed IndexManager. The constructor performs
 // an idempotent collection-creation step (PUT /collections/{name}); existing
 // collections with the same name and shape are left untouched.
-func NewIndex[T any](
+func NewIndexManager[T any](
 	ctx context.Context,
 	cfg *Config,
 	collection string,
@@ -159,7 +159,7 @@ func NewIndex[T any](
 		errCounter:     errCounter,
 		latencyHist:    latencyHist,
 		baseURL:        strings.TrimRight(resolved.BaseURL, "/"),
-		apiKey:         resolved.APIKey,
+		apiKey:         resolved.APIKey.Reveal(),
 		collection:     collection,
 		distance:       distance,
 		dimension:      resolved.Dimension,

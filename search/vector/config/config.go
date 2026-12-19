@@ -121,14 +121,14 @@ func NewIndex[T any](
 
 	switch strings.TrimSpace(strings.ToLower(resolved.Provider)) {
 	case PGvectorProvider:
-		index, indexErr := pgvector.NewIndex[T](ctx, resolved.Pgvector, db, indexName, circuitBreaker, pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider))
+		index, indexErr := pgvector.NewIndexManager[T](ctx, resolved.Pgvector, db, indexName, circuitBreaker, pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider))
 		if indexErr != nil {
 			return nil, indexErr
 		}
 
 		return index, nil
 	case QdrantProvider:
-		index, indexErr := qdrant.NewIndex[T](ctx, resolved.Qdrant, indexName, circuitBreaker, qdrant.WithLogger(logger), qdrant.WithTracerProvider(tracerProvider), qdrant.WithMetricsProvider(metricsProvider))
+		index, indexErr := qdrant.NewIndexManager[T](ctx, resolved.Qdrant, indexName, circuitBreaker, qdrant.WithLogger(logger), qdrant.WithTracerProvider(tracerProvider), qdrant.WithMetricsProvider(metricsProvider))
 		if indexErr != nil {
 			return nil, indexErr
 		}

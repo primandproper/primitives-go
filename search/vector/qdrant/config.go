@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 
@@ -17,7 +18,7 @@ import (
 // request, to DefaultTimeout.
 type Config struct {
 	BaseURL   string                      `env:"BASE_URL"  json:"baseURL,omitempty"   yaml:"baseURL,omitempty"`
-	APIKey    string                      `env:"API_KEY"   json:"apiKey,omitempty"    yaml:"apiKey,omitempty"`
+	APIKey    config.Secret               `env:"API_KEY"   json:"apiKey,omitzero"     yaml:"apiKey,omitempty"`
 	Metric    vectorsearch.DistanceMetric `env:"METRIC"    json:"metric,omitempty"    yaml:"metric,omitempty"`
 	Timeout   time.Duration               `env:"TIMEOUT"   json:"timeout,omitempty"   yaml:"timeout,omitempty"`
 	Dimension int                         `env:"DIMENSION" json:"dimension,omitempty" yaml:"dimension,omitempty"`

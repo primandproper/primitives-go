@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
@@ -31,7 +32,7 @@ const signalTimeout = 15 * time.Second
 func startListener(t *testing.T, dsn, channel string) *Listener {
 	t.Helper()
 
-	l, err := NewListener(t.Context(), &Config{ConnectionString: dsn, Channel: channel})
+	l, err := NewListener(t.Context(), &Config{ConnectionString: config.Secret(dsn), Channel: channel})
 	must.NoError(t, err)
 
 	go l.Run()

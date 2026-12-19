@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/secret"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -17,7 +19,7 @@ type Config struct {
 	Tags               map[string]string `env:"-"                    json:"tags,omitempty"               yaml:"tags,omitempty"`
 	ServerAddress      string            `env:"SERVER_ADDRESS"       json:"serverAddress,omitempty"      yaml:"serverAddress,omitempty"`
 	BasicAuthUser      string            `env:"BASIC_AUTH_USER"      json:"basicAuthUser,omitempty"      yaml:"basicAuthUser,omitempty"`
-	BasicAuthPassword  string            `env:"BASIC_AUTH_PASSWORD"  json:"basicAuthPassword,omitempty"  yaml:"basicAuthPassword,omitempty"`
+	BasicAuthPassword  secret.Secret     `env:"BASIC_AUTH_PASSWORD"  json:"basicAuthPassword,omitzero"   yaml:"basicAuthPassword,omitempty"`
 	UploadRate         time.Duration     `env:"UPLOAD_RATE"          json:"uploadRate,omitempty"         yaml:"uploadRate,omitempty"`
 	Insecure           bool              `env:"INSECURE"             json:"insecure,omitempty"           yaml:"insecure,omitempty"`
 	EnableMutexProfile bool              `env:"ENABLE_MUTEX_PROFILE" json:"enableMutexProfile,omitempty" yaml:"enableMutexProfile,omitempty"`

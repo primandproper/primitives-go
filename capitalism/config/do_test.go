@@ -5,6 +5,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
 	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
@@ -27,7 +28,7 @@ func TestRegisterPaymentManager(T *testing.T) {
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		})
 
 		RegisterPaymentManager(i)
@@ -50,7 +51,7 @@ func TestRegisterUsageReporter(T *testing.T) {
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: config.Secret(t.Name())},
 		})
 
 		RegisterUsageReporter(i)

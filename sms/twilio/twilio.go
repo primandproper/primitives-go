@@ -135,7 +135,7 @@ func NewSender(cfg *Config, client *http.Client, opts ...Option) (*Sender, error
 		return nil, ErrEmptyAccountSID
 	}
 
-	if strings.TrimSpace(cfg.AuthToken) == "" {
+	if strings.TrimSpace(cfg.AuthToken.Reveal()) == "" {
 		return nil, ErrEmptyAuthToken
 	}
 
@@ -166,7 +166,7 @@ func NewSender(cfg *Config, client *http.Client, opts ...Option) (*Sender, error
 		client:      client,
 		messagesURL: messagesURL,
 		accountSID:  accountSID,
-		authToken:   cfg.AuthToken,
+		authToken:   cfg.AuthToken.Reveal(),
 	}, nil
 }
 

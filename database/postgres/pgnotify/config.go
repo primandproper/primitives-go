@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -39,7 +41,7 @@ type Config struct {
 	// It must also not pass through a pooler in transaction or statement
 	// pooling mode, which breaks LISTEN outright. See the package
 	// documentation.
-	ConnectionString string `env:"CONNECTION_STRING" json:"connectionString,omitempty" yaml:"connectionString,omitempty"`
+	ConnectionString config.Secret `env:"CONNECTION_STRING" json:"connectionString,omitzero" yaml:"connectionString,omitempty"`
 
 	// Channel is the NOTIFY channel to listen on. It is validated as a SQL
 	// identifier because LISTEN is a utility statement and cannot bind

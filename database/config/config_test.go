@@ -1,9 +1,12 @@
 package databasecfg
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -421,6 +424,50 @@ func TestConfig_LoadConnectionDetailsFromURL(T *testing.T) {
 func TestConnectionDetails_String(T *testing.T) {
 	T.Parallel()
 
+	details := &ConnectionDetails{
+		Username: "admin",
+		Password: "hunter2-do-not-print",
+		Database: "mydb",
+		Host:     "dbhost",
+		Port:     5432,
+	}
+
+	T.Run("redacts the password", func(t *testing.T) {
+		t.Parallel()
+
+		expected := "user='admin' password=[REDACTED] database='mydb' host='dbhost' port=5432 sslmode=prefer"
+		test.EqOp(t, expected, details.String())
+	})
+
+	T.Run("no fmt verb prints the password", func(t *testing.T) {
+		t.Parallel()
+
+		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
+			test.StrNotContains(t, fmt.Sprintf(format, details), "hunter2", test.Sprintf("pointer, %s", format))
+			test.StrNotContains(t, fmt.Sprintf(format, *details), "hunter2", test.Sprintf("value, %s", format))
+		}
+	})
+
+	T.Run("a structured log does not print the password", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		slog.New(slog.NewTextHandler(&out, nil)).Info("connecting", "details", details, "value", *details)
+		slog.New(slog.NewJSONHandler(&out, nil)).Info("connecting", "details", details, "value", *details)
+
+		test.StrNotContains(t, out.String(), "hunter2")
+	})
+
+	T.Run("the DSN carries it", func(t *testing.T) {
+		t.Parallel()
+
+		test.StrContains(t, details.PostgresDSN(), "password='hunter2-do-not-print'")
+	})
+}
+
+func TestConnectionDetails_PostgresDSN(T *testing.T) {
+	T.Parallel()
+
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
@@ -433,7 +480,7 @@ func TestConnectionDetails_String(T *testing.T) {
 		}
 
 		expected := "user='admin' password='secret' database='mydb' host='dbhost' port=5432 sslmode=prefer"
-		test.EqOp(t, expected, d.String())
+		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
 	T.Run("quotes and escapes values so they cannot inject parameters", func(t *testing.T) {
@@ -450,7 +497,7 @@ func TestConnectionDetails_String(T *testing.T) {
 		// The password's space, single-quote, and "host=evil" payload must stay
 		// inside the quoted value rather than adding a second host= parameter.
 		expected := `user='admin' password='p\'w s host=evil' database='mydb' host='dbhost' port=5432 sslmode=prefer`
-		test.EqOp(t, expected, d.String())
+		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
 	T.Run("DisableSSL emits sslmode=disable", func(t *testing.T) {
@@ -465,7 +512,7 @@ func TestConnectionDetails_String(T *testing.T) {
 			DisableSSL: true,
 		}
 
-		test.StrContains(t, d.String(), "sslmode=disable")
+		test.StrContains(t, d.PostgresDSN(), "sslmode=disable")
 	})
 }
 

@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -14,8 +16,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              24 * time.Hour,
 		}
 
@@ -26,8 +28,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              1 * time.Minute,
 		}
 
@@ -38,7 +40,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -48,7 +50,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey: t.Name(),
+			Base64EncodedHashKey: config.Secret(t.Name()),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -58,8 +60,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              24 * time.Hour,
 			SameSite:              SameSiteStrict,
 		}
@@ -71,8 +73,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              24 * time.Hour,
 			SameSite:              "sideways",
 		}
@@ -84,8 +86,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              24 * time.Hour,
 			SameSite:              SameSiteNone,
 		}
@@ -97,8 +99,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  t.Name(),
-			Base64EncodedBlockKey: t.Name(),
+			Base64EncodedHashKey:  config.Secret(t.Name()),
+			Base64EncodedBlockKey: config.Secret(t.Name()),
 			Lifetime:              24 * time.Hour,
 			SameSite:              SameSiteNone,
 			SecureOnly:            true,

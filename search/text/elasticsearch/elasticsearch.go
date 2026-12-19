@@ -45,7 +45,7 @@ func provideElasticsearchClient(cfg *Config) (*elasticsearch.Client, error) {
 			cfg.Address,
 		},
 		Username:      cfg.Username,
-		Password:      cfg.Password,
+		Password:      cfg.Password.Reveal(),
 		CACert:        cfg.CACert,
 		RetryOnStatus: nil,
 		MaxRetries:    10,

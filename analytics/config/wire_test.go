@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/analytics/segment"
+	"github.com/primandproper/primitives-go/v3/config"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test/must"
@@ -31,7 +32,7 @@ func TestNewCollector(T *testing.T) {
 		cfg := &Config{
 			Provider: ProviderSegment,
 			Segment: &segment.Config{
-				APIToken: t.Name(),
+				APIToken: config.Secret(t.Name()),
 			},
 		}
 		logger := loggingnoop.NewLogger()

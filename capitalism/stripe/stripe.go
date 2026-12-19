@@ -93,12 +93,12 @@ func NewPaymentManager(cfg *Config, opts ...Option) (*PaymentManager, error) {
 
 	if cfg.APIKey != "" {
 		sc := &client.API{}
-		sc.Init(cfg.APIKey, nil)
+		sc.Init(cfg.APIKey.Reveal(), nil)
 		m.client = sc
 	}
 
 	if cfg.WebhookSecret != "" {
-		verifier, verifierErr := inbound.NewStripeVerifier(cfg.WebhookSecret)
+		verifier, verifierErr := inbound.NewStripeVerifier(cfg.WebhookSecret.Reveal())
 		if verifierErr != nil {
 			return nil, platformerrors.Wrap(verifierErr, "building the stripe webhook verifier")
 		}

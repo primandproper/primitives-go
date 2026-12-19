@@ -288,7 +288,7 @@ func (l *lock) Refresh(ctx context.Context, ttl time.Duration) error {
 func buildRedisClient(cfg *Config) (redisClient, error) {
 	return redisclient.New(redisclient.Config{
 		Username:  cfg.Username,
-		Password:  cfg.Password,
+		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
 	})
 }

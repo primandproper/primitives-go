@@ -217,7 +217,7 @@ func (cfg *SourceConfig) NewCollector(
 		if resolved.Segment == nil {
 			return nil, errors.New("segment provider configured but segment config is nil")
 		}
-		r, reporterErr := segment.NewEventReporter(resolved.Segment.APIToken, cb, segment.WithLogger(logger), segment.WithTracerProvider(tracerProvider), segment.WithMetricsProvider(metricsProvider))
+		r, reporterErr := segment.NewEventReporter(resolved.Segment.APIToken.Reveal(), cb, segment.WithLogger(logger), segment.WithTracerProvider(tracerProvider), segment.WithMetricsProvider(metricsProvider))
 		if reporterErr != nil {
 			return nil, reporterErr
 		}
@@ -232,7 +232,7 @@ func (cfg *SourceConfig) NewCollector(
 			endpoint := resolved.Posthog.Endpoint
 			modifiers = append(modifiers, func(c *posthogsdk.Config) { c.Endpoint = endpoint })
 		}
-		r, reporterErr := posthog.NewEventReporter(resolved.Posthog.APIKey, cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithConfigModifiers(modifiers...))
+		r, reporterErr := posthog.NewEventReporter(resolved.Posthog.APIKey.Reveal(), cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithConfigModifiers(modifiers...))
 		if reporterErr != nil {
 			return nil, reporterErr
 		}

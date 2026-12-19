@@ -9,6 +9,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -69,9 +70,9 @@ func TestNewResendEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{APIToken: t.Name()}
+		cfg := &Config{APIToken: config.Secret(t.Name())}
 
-		client, err := NewResendEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -87,9 +88,9 @@ func TestNewResendEmailer(T *testing.T) {
 	T.Run("with missing config API token", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{}
+		cfg := &Config{}
 
-		client, err := NewResendEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -97,9 +98,9 @@ func TestNewResendEmailer(T *testing.T) {
 	T.Run("with missing HTTP client", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{APIToken: t.Name()}
+		cfg := &Config{APIToken: config.Secret(t.Name())}
 
-		client, err := NewResendEmailer(config, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -115,7 +116,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(sendEmailResponse{Id: t.Name()}))
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client(), ts.URL)
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
 		must.NoError(t, c.SendEmail(t.Context(), details))
@@ -137,7 +138,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(sendEmailResponse{Id: t.Name()}))
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client(), ts.URL)
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := &email.OutboundEmailMessage{
 			ToAddress:   "recipient@example.com",
@@ -166,7 +167,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(sendEmailResponse{Id: t.Name()}))
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client(), ts.URL)
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := &email.OutboundEmailMessage{
 			ToAddress:      "recipient@example.com",
@@ -195,7 +196,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, client, ts.URL)
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, client, ts.URL)
 
 		details := testEmailMessage(t)
 		must.Error(t, c.SendEmail(t.Context(), details))
@@ -216,7 +217,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client(), ts.URL)
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
 		must.Error(t, c.SendEmail(t.Context(), details))

@@ -49,7 +49,7 @@ func validIdentifier(s string) bool {
 }
 
 // IndexManager is the pgvector vectorsearch.Index. It is exported, and returned
-// by NewIndex, so a caller who has chosen pgvector can depend on that choice
+// by NewIndexManager, so a caller who has chosen pgvector can depend on that choice
 // rather than on the seam every vector index shares.
 type IndexManager[T any] struct {
 	o11y              observability.Observer
@@ -71,10 +71,10 @@ type IndexManager[T any] struct {
 
 var _ vectorsearch.Index[any] = (*IndexManager[any])(nil)
 
-// NewIndex builds a pgvector-backed vectorsearch.Index. It runs an idempotent
+// NewIndexManager builds a pgvector-backed IndexManager. It runs an idempotent
 // schema migration on construction (CREATE EXTENSION + CREATE TABLE + CREATE INDEX)
 // so the table for indexName is guaranteed to exist after the constructor returns.
-func NewIndex[T any](
+func NewIndexManager[T any](
 	ctx context.Context,
 	cfg *Config,
 	db database.Client,

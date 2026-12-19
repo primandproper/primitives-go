@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/cookies"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
@@ -22,8 +23,8 @@ func TestRegisterCookieManager(T *testing.T) {
 
 		key := base64.StdEncoding.EncodeToString([]byte("HEREISA32CHARSECRETWHICHISMADEUP"))
 		cfg := &cookies.Config{
-			Base64EncodedHashKey:  key,
-			Base64EncodedBlockKey: key,
+			Base64EncodedHashKey:  config.Secret(key),
+			Base64EncodedBlockKey: config.Secret(key),
 			Lifetime:              24 * time.Hour,
 		}
 
