@@ -10,7 +10,6 @@ import (
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -18,31 +17,38 @@ import (
 
 var errKMS = errors.New("kms is unavailable")
 
+// kmsCall is what one fakeClient call was handed.
+type kmsCall struct {
+	encryptionContext map[string]string
+	keyID             string
+	data              []byte
+}
+
 // fakeClient records what it was called with and replays a canned answer.
 type fakeClient struct {
-	encryptIn  *kms.EncryptInput
-	decryptIn  *kms.DecryptInput
+	encryptIn  *kmsCall
+	decryptIn  *kmsCall
 	err        error
 	encryptOut []byte
 	decryptOut []byte
 }
 
-func (c *fakeClient) Encrypt(_ context.Context, in *kms.EncryptInput, _ ...func(*kms.Options)) (*kms.EncryptOutput, error) {
-	c.encryptIn = in
+func (c *fakeClient) Encrypt(_ context.Context, keyID string, plaintext []byte, encryptionContext map[string]string) ([]byte, error) {
+	c.encryptIn = &kmsCall{keyID: keyID, data: plaintext, encryptionContext: encryptionContext}
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	return &kms.EncryptOutput{CiphertextBlob: c.encryptOut}, nil
+	return c.encryptOut, nil
 }
 
-func (c *fakeClient) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
-	c.decryptIn = in
+func (c *fakeClient) Decrypt(_ context.Context, keyID string, ciphertext []byte, encryptionContext map[string]string) ([]byte, error) {
+	c.decryptIn = &kmsCall{keyID: keyID, data: ciphertext, encryptionContext: encryptionContext}
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	return &kms.DecryptOutput{Plaintext: c.decryptOut}, nil
+	return c.decryptOut, nil
 }
 
 func validConfig() *Config {
@@ -112,8 +118,8 @@ func TestAWSKeyWrapper_Wrap(T *testing.T) {
 		must.NoError(t, err)
 
 		test.Eq(t, []byte("wrapped"), wrapped)
-		test.Eq(t, []byte("data-key"), client.encryptIn.Plaintext)
-		test.EqOp(t, "alias/platform", *client.encryptIn.KeyId)
+		test.Eq(t, []byte("data-key"), client.encryptIn.data)
+		test.EqOp(t, "alias/platform", client.encryptIn.keyID)
 	})
 
 	T.Run("renders associated data as a base64 encryption context", func(t *testing.T) {
@@ -134,7 +140,7 @@ func TestAWSKeyWrapper_Wrap(T *testing.T) {
 
 		test.MapEq(t, map[string]string{
 			associatedDataContextKey: base64.StdEncoding.EncodeToString(aad),
-		}, client.encryptIn.EncryptionContext)
+		}, client.encryptIn.encryptionContext)
 	})
 
 	T.Run("sends no encryption context when there is no associated data", func(t *testing.T) {
@@ -148,7 +154,7 @@ func TestAWSKeyWrapper_Wrap(T *testing.T) {
 		_, err = w.Wrap(t.Context(), []byte("data-key"), nil)
 		must.NoError(t, err)
 
-		test.Nil(t, client.encryptIn.EncryptionContext)
+		test.Nil(t, client.encryptIn.encryptionContext)
 	})
 
 	T.Run("surfaces a client failure", func(t *testing.T) {
@@ -177,7 +183,7 @@ func TestAWSKeyWrapper_Unwrap(T *testing.T) {
 		must.NoError(t, err)
 
 		test.Eq(t, []byte("data-key"), unwrapped)
-		test.Eq(t, []byte("wrapped"), client.decryptIn.CiphertextBlob)
+		test.Eq(t, []byte("wrapped"), client.decryptIn.data)
 	})
 
 	T.Run("names the key rather than trusting the blob", func(t *testing.T) {
@@ -194,8 +200,8 @@ func TestAWSKeyWrapper_Unwrap(T *testing.T) {
 		_, err = w.Unwrap(t.Context(), []byte("wrapped"), nil)
 		must.NoError(t, err)
 
-		must.NotNil(t, client.decryptIn.KeyId)
-		test.EqOp(t, "alias/platform", *client.decryptIn.KeyId)
+		must.NotNil(t, client.decryptIn)
+		test.EqOp(t, "alias/platform", client.decryptIn.keyID)
 	})
 
 	T.Run("replays the same encryption context", func(t *testing.T) {
@@ -213,7 +219,7 @@ func TestAWSKeyWrapper_Unwrap(T *testing.T) {
 
 		test.MapEq(t, map[string]string{
 			associatedDataContextKey: base64.StdEncoding.EncodeToString(aad),
-		}, client.decryptIn.EncryptionContext)
+		}, client.decryptIn.encryptionContext)
 	})
 
 	T.Run("surfaces a client failure without calling it authentication", func(t *testing.T) {
@@ -293,5 +299,8 @@ func TestNewKeyWrapper_defaultClient(T *testing.T) {
 		w, err := NewKeyWrapper(t.Context(), validConfig(), nil)
 		must.NoError(t, err)
 		test.NotNil(t, w)
+
+		_, isSDKClient := w.client.(*sdkClient)
+		test.True(t, isSDKClient)
 	})
 }

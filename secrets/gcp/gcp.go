@@ -12,9 +12,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/secrets"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
-	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const name = "gcp_secret_source"
@@ -26,9 +23,19 @@ const (
 	projectIDKey = "project.id"
 )
 
-// SecretVersionAccessor abstracts AccessSecretVersion for testability.
+// SecretVersionAccessor is the Secret Manager AccessSecretVersion call, in this
+// module's terms rather than the SDK's, so a Secret Manager SDK release cannot
+// change this package's API. NewSecretSource builds one over the SDK's client
+// when it is given none; a caller holding a configured *secretmanager.Client of
+// its own satisfies it with a few lines, as the package doc shows.
+//
+// AccessSecretVersion returns the payload of the secret version with the given
+// full resource name (projects/{project}/secrets/{secret}/versions/{version}).
+// A version that does not exist, or that has no payload, is reported as an
+// error that errors.Is secrets.ErrSecretNotFound; every other error is returned
+// as the service reported it. Close releases the client.
 type SecretVersionAccessor interface {
-	AccessSecretVersion(ctx context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error)
+	AccessSecretVersion(ctx context.Context, name string) ([]byte, error)
 	Close() error
 }
 
@@ -101,18 +108,9 @@ func NewSecretSource(ctx context.Context, cfg *Config, client SecretVersionAcces
 		lookupCounter: lookupCounter,
 		errorCounter:  errorCounter,
 		latencyHist:   latencyHist,
-		client:        &secretManagerClientAdapter{Client: smClient},
+		client:        &sdkClient{api: smClient},
 		projectID:     cfg.ProjectID,
 	}, nil
-}
-
-// secretManagerClientAdapter adapts *secretmanager.Client to SecretVersionAccessor.
-type secretManagerClientAdapter struct {
-	*secretmanager.Client
-}
-
-func (a *secretManagerClientAdapter) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
-	return a.Client.AccessSecretVersion(ctx, req)
 }
 
 func (g *SecretSource) GetSecret(ctx context.Context, name string) (string, error) {
@@ -123,35 +121,19 @@ func (g *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 
 	op.Set(keys.SecretNameKey, name)
 
-	resourceName := g.resolveName(name)
-	req := &secretmanagerpb.AccessSecretVersionRequest{
-		Name: resourceName,
-	}
-
-	resp, err := g.client.AccessSecretVersion(ctx, req)
+	// A missing secret arrives already carrying secrets.ErrSecretNotFound:
+	// that is SecretVersionAccessor's contract, and sdkClient is where the
+	// SDK's NOT_FOUND and an empty payload are translated into it.
+	data, err := g.client.AccessSecretVersion(ctx, g.resolveName(name))
 	if err != nil {
 		g.errorCounter.Add(ctx, 1)
 
-		// Mapped, not passed through: secrets.ErrSecretNotFound exists so a
-		// caller can tell "no such secret" from "could not reach the provider"
-		// without knowing which provider it got.
-		if status.Code(err) == codes.NotFound {
-			return "", op.Error(
-				errors.Join(secrets.ErrSecretNotFound, err),
-				"accessing secret %q", name,
-			)
-		}
-
 		return "", op.Error(err, "accessing secret %q", name)
-	}
-	if resp.Payload == nil || resp.Payload.Data == nil {
-		g.errorCounter.Add(ctx, 1)
-		return "", op.Error(secrets.ErrSecretNotFound, "secret %q has no payload", name)
 	}
 
 	g.lookupCounter.Add(ctx, 1)
 
-	return string(resp.Payload.Data), nil
+	return string(data), nil
 }
 
 func (g *SecretSource) Close() error {

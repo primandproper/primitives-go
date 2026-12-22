@@ -2,7 +2,6 @@ package ssm
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"strings"
 
@@ -12,17 +11,25 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/secrets"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
-	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
 
 const name = "ssm_secret_source"
 
-// GetParameterAPI abstracts GetParameter for testability.
+// GetParameterAPI is the SSM GetParameter call, in this module's terms rather
+// than the SDK's, so an AWS SDK release cannot change this package's API.
+// NewSecretSource builds one over the SDK's client when it is given none; a
+// caller holding a configured *ssm.Client of its own satisfies it with a few
+// lines, as the package doc shows.
+//
+// GetParameter returns the value of the parameter with the given fully
+// resolved name, decrypted: a SecureString comes back in plaintext. A
+// parameter that does not exist is reported as an error that errors.Is
+// secrets.ErrSecretNotFound; every other error is returned as the service
+// reported it.
 type GetParameterAPI interface {
-	GetParameter(ctx context.Context, params *ssm.GetParameterInput, optFns ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
+	GetParameter(ctx context.Context, name string) (string, error)
 }
 
 // SecretSource reads secrets from AWS SSM Parameter Store. It is exported, and
@@ -87,7 +94,7 @@ func NewSecretSource(ctx context.Context, cfg *Config, client GetParameterAPI, o
 		lookupCounter: lookupCounter,
 		errorCounter:  errorCounter,
 		latencyHist:   latencyHist,
-		client:        ssm.NewFromConfig(awsCfg),
+		client:        &sdkClient{api: ssm.NewFromConfig(awsCfg)},
 		prefix:        cfg.Prefix,
 	}, nil
 }
@@ -101,36 +108,19 @@ func (s *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 	paramName := s.resolveName(name)
 	op.Set(keys.SecretNameKey, paramName)
 
-	input := &ssm.GetParameterInput{
-		Name:           aws.String(paramName),
-		WithDecryption: aws.Bool(true),
-	}
-
-	output, err := s.client.GetParameter(ctx, input)
+	// A missing parameter arrives already carrying secrets.ErrSecretNotFound:
+	// that is GetParameterAPI's contract, and sdkClient is where the SDK's
+	// ParameterNotFound is translated into it.
+	value, err := s.client.GetParameter(ctx, paramName)
 	if err != nil {
 		s.errorCounter.Add(ctx, 1)
 
-		// Mapped, not passed through: secrets.ErrSecretNotFound exists so a
-		// caller can tell "no such secret" from "could not reach the provider"
-		// without knowing which provider it got, and a raw ParameterNotFound
-		// breaks that contract the moment the deployment switches backends.
-		if _, ok := stderrors.AsType[*ssmtypes.ParameterNotFound](err); ok {
-			return "", op.Error(
-				errors.Join(secrets.ErrSecretNotFound, err),
-				"getting parameter %q", name,
-			)
-		}
-
 		return "", op.Error(err, "getting parameter %q", name)
-	}
-	if output.Parameter == nil {
-		s.errorCounter.Add(ctx, 1)
-		return "", op.Error(secrets.ErrSecretNotFound, "parameter %q not found", name)
 	}
 
 	s.lookupCounter.Add(ctx, 1)
 
-	return aws.ToString(output.Parameter.Value), nil
+	return value, nil
 }
 
 func (s *SecretSource) Close() error {

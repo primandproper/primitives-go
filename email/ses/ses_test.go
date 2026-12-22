@@ -11,21 +11,23 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
 
 type mockSESClient struct {
-	output *sesv2.SendEmailOutput
-	err    error
-	input  *sesv2.SendEmailInput
+	err       error
+	input     *Message
+	messageID string
 }
 
-func (m *mockSESClient) SendEmail(_ context.Context, input *sesv2.SendEmailInput, _ ...func(*sesv2.Options)) (*sesv2.SendEmailOutput, error) {
-	m.input = input
-	return m.output, m.err
+func (m *mockSESClient) SendEmail(_ context.Context, msg *Message) (string, error) {
+	m.input = msg
+	if m.err != nil {
+		return "", m.err
+	}
+
+	return m.messageID, nil
 }
 
 // newRecordingEmailer builds an Emailer with a RecordingObserver swapped in, so a
@@ -96,6 +98,9 @@ func TestNewSESEmailer(T *testing.T) {
 		client, err := NewSESEmailer(t.Context(), cfg, &http.Client{}, cbnoop.NewCircuitBreaker(), nil)
 		must.NoError(t, err)
 		must.NotNil(t, client)
+
+		_, isSDKClient := client.client.(*sdkClient)
+		test.True(t, isSDKClient)
 	})
 }
 
@@ -105,7 +110,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		mock := &mockSESClient{output: &sesv2.SendEmailOutput{}}
+		mock := &mockSESClient{messageID: "message-id"}
 		cfg := &Config{Region: "us-east-1"}
 
 		e, obs := newRecordingEmailer(t, cfg, mock)
@@ -124,13 +129,14 @@ func TestEmailer_SendEmail(T *testing.T) {
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
 			keys.EmailToAddressKey: details.ToAddress,
+			"email.message_id":     "message-id",
 		})
 	})
 
 	T.Run("sends the correct request shape", func(t *testing.T) {
 		t.Parallel()
 
-		mock := &mockSESClient{output: &sesv2.SendEmailOutput{}}
+		mock := &mockSESClient{}
 		cfg := &Config{Region: "us-east-1"}
 
 		e, _ := newRecordingEmailer(t, cfg, mock)
@@ -148,25 +154,19 @@ func TestEmailer_SendEmail(T *testing.T) {
 		must.NoError(t, e.SendEmail(t.Context(), details))
 
 		must.NotNil(t, mock.input)
-		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), aws.ToString(mock.input.FromEmailAddress))
+		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), mock.input.From)
 
-		must.NotNil(t, mock.input.Destination)
-		must.SliceLen(t, 1, mock.input.Destination.ToAddresses)
-		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), mock.input.Destination.ToAddresses[0])
+		must.SliceLen(t, 1, mock.input.To)
+		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), mock.input.To[0])
 
-		must.NotNil(t, mock.input.Content)
-		must.NotNil(t, mock.input.Content.Simple)
-		must.NotNil(t, mock.input.Content.Simple.Subject)
-		test.EqOp(t, details.Subject, aws.ToString(mock.input.Content.Simple.Subject.Data))
-		must.NotNil(t, mock.input.Content.Simple.Body)
-		must.NotNil(t, mock.input.Content.Simple.Body.Html)
-		test.EqOp(t, details.HTMLContent, aws.ToString(mock.input.Content.Simple.Body.Html.Data))
+		test.EqOp(t, details.Subject, mock.input.Subject)
+		test.EqOp(t, details.HTMLContent, mock.input.HTMLBody)
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
 		t.Parallel()
 
-		mock := &mockSESClient{output: &sesv2.SendEmailOutput{}}
+		mock := &mockSESClient{}
 		e, _ := newRecordingEmailer(t, &Config{Region: "us-east-1"}, mock)
 
 		details := &email.OutboundEmailMessage{
@@ -178,18 +178,18 @@ func TestEmailer_SendEmail(T *testing.T) {
 			HTMLContent:    "<p>the html body</p>",
 		}
 		must.NoError(t, e.SendEmail(t.Context(), details))
-		must.SliceLen(t, 1, mock.input.ReplyToAddresses)
-		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, mock.input.ReplyToAddresses[0])
+		must.SliceLen(t, 1, mock.input.ReplyTo)
+		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, mock.input.ReplyTo[0])
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
 		must.NoError(t, e.SendEmail(t.Context(), details))
-		test.SliceEmpty(t, mock.input.ReplyToAddresses)
+		test.SliceEmpty(t, mock.input.ReplyTo)
 	})
 
 	T.Run("without names", func(t *testing.T) {
 		t.Parallel()
 
-		mock := &mockSESClient{output: &sesv2.SendEmailOutput{}}
+		mock := &mockSESClient{}
 		cfg := &Config{Region: "us-east-1"}
 
 		e, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), mock)
@@ -236,7 +236,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 	T.Run("with broken circuit breaker", func(t *testing.T) {
 		t.Parallel()
 
-		mock := &mockSESClient{output: &sesv2.SendEmailOutput{}}
+		mock := &mockSESClient{}
 		cfg := &Config{Region: "us-east-1"}
 
 		e, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), mock)

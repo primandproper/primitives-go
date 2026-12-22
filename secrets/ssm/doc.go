@@ -33,6 +33,29 @@ secrets.NewCachingSource is the decorator that gives it a TTL, single-flight,
 background refresh, and an OnChange callback; see the secrets package for the
 argument.
 
+# Bringing your own client
+
+GetParameterAPI is written in this module's types, not the AWS SDK's, so an SDK
+release cannot change this package's API. A caller that already holds a
+configured *ssm.Client (a custom endpoint, LocalStack, a credential provider of
+its own) forwards to it, keeping the decryption and the not-found mapping:
+
+	type ssmClient struct{ c *ssm.Client }
+
+	func (s ssmClient) GetParameter(ctx context.Context, name string) (string, error) {
+		out, err := s.c.GetParameter(ctx, &ssm.GetParameterInput{Name: &name, WithDecryption: aws.Bool(true)})
+		if _, ok := errors.AsType[*types.ParameterNotFound](err); ok {
+			return "", errors.Join(secrets.ErrSecretNotFound, err)
+		}
+		if err != nil {
+			return "", err
+		}
+		if out.Parameter == nil {
+			return "", secrets.ErrSecretNotFound
+		}
+		return aws.ToString(out.Parameter.Value), nil
+	}
+
 # Errors
 
 A ParameterNotFound, and a response with no parameter, are both reported as

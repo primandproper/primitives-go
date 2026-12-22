@@ -9,9 +9,12 @@
 // CacheTTL unset means every GetSecret is a round trip — free for the env
 // source, and a network call for every other one.
 //
-// The vendor client fields exist so a caller can supply an already-authenticated
+// The client fields exist so a caller can supply an already-authenticated
 // client instead of having one built; they carry no env tags and are excluded
-// from serialization.
+// from serialization. Each is typed as its provider package's seam interface
+// (gcp.SecretVersionAccessor, ssm.GetParameterAPI), which is written in this
+// module's types: a caller holding a vendor SDK client adapts it to that
+// interface, as each provider package's doc shows.
 package secretscfg
 
 import (
