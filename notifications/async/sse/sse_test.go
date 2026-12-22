@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -210,6 +211,67 @@ func TestNotifier_AcceptConnection(T *testing.T) {
 		})
 		test.True(t, op.Ended)
 		must.SliceLen(t, 1, op.Errors)
+	})
+
+	// A client disconnecting while a publish is mid-Send used to let the handler
+	// return, and net/http recycle the response's buffered writer, while Send was
+	// still writing to it: a data race under -race, and a nil dereference in
+	// bufio.(*Writer).Flush without it. AcceptConnection now closes the stream
+	// before returning, which waits out an in-flight Send, so a publisher running
+	// flat out against clients that keep reconnecting has nothing to race.
+	T.Run("does not return while a publish is still writing", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		// Each connection gets its own member ID. The manager keys streams on
+		// (channel, member), so with one shared ID a disconnecting handler's
+		// Remove can land after its successor's Add and deregister it, leaving
+		// that client waiting for an event that will never come.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = n.AcceptConnection(w, r, "test-channel", r.URL.Query().Get("member"))
+		}))
+		defer server.Close()
+
+		stop := make(chan struct{})
+		publisherDone := make(chan struct{})
+		go func() {
+			defer close(publisherDone)
+
+			event := &async.Event{Type: "tick", Data: json.RawMessage(`{"a":1}`)}
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = n.Publish(context.Background(), "test-channel", event)
+				}
+			}
+		}()
+
+		for i := range 200 {
+			// The timeout only bounds a client that never sees an event: it gives
+			// up and the loop moves on, rather than hanging the run.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"?member=member-"+strconv.Itoa(i), http.NoBody)
+			must.NoError(t, reqErr)
+
+			resp, doErr := http.DefaultClient.Do(req)
+			if doErr == nil {
+				// Read until the first event lands, so the stream is registered and
+				// being written to when the client goes away.
+				_, _ = resp.Body.Read(make([]byte, 64))
+				cancel()
+				_ = resp.Body.Close()
+			} else {
+				cancel()
+			}
+		}
+
+		close(stop)
+		<-publisherDone
 	})
 }
 
