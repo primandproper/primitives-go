@@ -34,15 +34,20 @@ import (
 const pubsubEmulatorImage = "gcr.io/google.com/cloudsdktool/cloud-sdk:emulators"
 
 type pubsubTestInfra struct {
+	// client is the suite's own, for provisioning topics and subscriptions and
+	// for publishing around the provider under test. Providers build their own.
 	client    *pubsub.Client
 	projectID string
+	endpoint  string
 }
 
 // runWithContainerBackedPubSub boots a single Pub/Sub emulator container and
 // hands the suite a client + project ID that all of its subtests share. Subtests
 // call (*pubsubTestInfra).newTopic for a unique topic + subscription inside that
-// shared project. containers.Run owns the container, so it outlives the parallel
-// subtests the closure registers.
+// shared project, and build providers with newPublisherProvider and
+// newConsumerProvider, which point each provider's own client at the emulator.
+// containers.Run owns the container, so it outlives the parallel subtests the
+// closure registers.
 func runWithContainerBackedPubSub(tb testing.TB, fn func(infra *pubsubTestInfra)) {
 	tb.Helper()
 
@@ -65,9 +70,35 @@ func runWithContainerBackedPubSub(tb testing.TB, fn func(infra *pubsubTestInfra)
 			must.NotNil(tb, client)
 			tb.Cleanup(func() { _ = client.Close() })
 
-			fn(&pubsubTestInfra{client: client, projectID: projectID})
+			fn(&pubsubTestInfra{client: client, projectID: projectID, endpoint: container.URI()})
 		},
 	)
+}
+
+// newPublisherProvider builds a PublisherProvider whose client talks to the
+// emulator, and closes it when the test ends.
+func (i *pubsubTestInfra) newPublisherProvider(t *testing.T) *PublisherProvider {
+	t.Helper()
+
+	provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: i.projectID}, emulatorClientOptions(i.endpoint))
+	must.NoError(t, err)
+	must.NotNil(t, provider)
+	t.Cleanup(provider.Close)
+
+	return provider
+}
+
+// newConsumerProvider builds a ConsumerProvider whose client talks to the
+// emulator, and closes it when the test ends.
+func (i *pubsubTestInfra) newConsumerProvider(t *testing.T) *ConsumerProvider {
+	t.Helper()
+
+	provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: i.projectID}, emulatorClientOptions(i.endpoint))
+	must.NoError(t, err)
+	must.NotNil(t, provider)
+	t.Cleanup(provider.Close)
+
+	return provider
 }
 
 // newTopic creates a fresh topic + subscription with a unique name inside the
@@ -123,11 +154,7 @@ func TestPubSubConsumer_Consume_nilErrorChannel(T *testing.T) {
 
 		// A lazy client pointed at an unroutable address; the cancelled context
 		// below makes GetSubscription fail before any dial occurs.
-		conn, err := grpc.NewClient("localhost:0", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		must.NoError(t, err)
-		t.Cleanup(func() { _ = conn.Close() })
-
-		client, err := pubsub.NewClient(ctx, "test-project", option.WithGRPCConn(conn))
+		client, err := newClient(ctx, Config{ProjectID: "test-project"}, newOptions([]Option{offlineClientOptions()}))
 		must.NoError(t, err)
 		t.Cleanup(func() { _ = client.Close() })
 
@@ -193,8 +220,35 @@ func TestNewPubSubConsumerProvider(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		provider := NewPubSubConsumerProvider(nil)
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
 		must.NotNil(t, provider)
+		t.Cleanup(provider.Close)
+
+		test.EqOp(t, "test-project", provider.pubsubClient.Project())
+	})
+
+	T.Run("without a project ID", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{}, offlineClientOptions())
+		test.Error(t, err)
+		test.Nil(t, provider)
+	})
+}
+
+func TestConsumerProvider_Close(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes the client the provider built", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+
+		provider.Close()
+
+		assertClientClosed(t, provider.pubsubClient)
 	})
 }
 
@@ -204,7 +258,9 @@ func TestPubSubConsumerProvider_NewConsumer(T *testing.T) {
 	T.Run("returns error for empty topic", func(t *testing.T) {
 		t.Parallel()
 
-		provider := NewPubSubConsumerProvider(nil)
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+		t.Cleanup(provider.Close)
 
 		consumer, err := provider.NewConsumer(t.Context(), "", func(_ context.Context, _ []byte) error { return nil })
 		test.Nil(t, consumer)
@@ -226,8 +282,7 @@ func TestPubSub_Container(T *testing.T) {
 			ctx := t.Context()
 			topicName := infra.newTopic(t)
 
-			provider := NewPubSubPublisherProvider(infra.client, infra.projectID)
-			must.NotNil(t, provider)
+			provider := infra.newPublisherProvider(t)
 
 			publisher, err := provider.NewPublisher(ctx, topicName)
 			must.NoError(t, err)
@@ -248,7 +303,7 @@ func TestPubSub_Container(T *testing.T) {
 			ctx := t.Context()
 			topicName := infra.newTopic(t)
 
-			provider := NewPubSubConsumerProvider(infra.client)
+			provider := infra.newConsumerProvider(t)
 
 			handler := func(_ context.Context, _ []byte) error { return nil }
 
@@ -273,7 +328,7 @@ func TestPubSub_Container(T *testing.T) {
 				return nil
 			}
 
-			provider := NewPubSubConsumerProvider(infra.client)
+			provider := infra.newConsumerProvider(t)
 			consumer, err := provider.NewConsumer(ctx, topicName, handler)
 			must.NoError(t, err)
 
@@ -340,7 +395,7 @@ func TestPubSub_Container(T *testing.T) {
 				return expectedErr
 			}
 
-			provider := NewPubSubConsumerProvider(infra.client)
+			provider := infra.newConsumerProvider(t)
 			consumer, err := provider.NewConsumer(ctx, topicName, handler)
 			must.NoError(t, err)
 
@@ -400,7 +455,7 @@ func TestPubSub_Container(T *testing.T) {
 
 			handler := func(_ context.Context, _ []byte) error { return nil }
 
-			provider := NewPubSubConsumerProvider(infra.client)
+			provider := infra.newConsumerProvider(t)
 			consumer, err := provider.NewConsumer(ctx, topicName, handler)
 			must.NoError(t, err)
 
@@ -436,7 +491,7 @@ func TestPubSub_Container(T *testing.T) {
 				return nil
 			}
 
-			provider := NewPubSubConsumerProvider(infra.client)
+			provider := infra.newConsumerProvider(t)
 			consumer, err := provider.NewConsumer(ctx, topicName, handler)
 			must.NoError(t, err)
 

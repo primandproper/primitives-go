@@ -73,9 +73,17 @@ type PublisherProvider struct {
 	publisherCacheHat sync.RWMutex
 }
 
-// NewPubSubPublisherProvider returns a PublisherProvider for a given address.
-func NewPubSubPublisherProvider(client *pubsub.Client, projectID string, opts ...Option) *PublisherProvider {
+// NewPubSubPublisherProvider returns a PublisherProvider for the project cfg
+// names, which also qualifies short topic names. It builds the Pub/Sub client
+// the provider publishes through, which the provider owns and Close closes; it
+// fails if cfg does not validate or the client cannot be built.
+func NewPubSubPublisherProvider(ctx context.Context, cfg Config, opts ...Option) (*PublisherProvider, error) {
 	o := newOptions(opts)
+
+	client, err := newClient(ctx, cfg, o)
+	if err != nil {
+		return nil, err
+	}
 
 	return &PublisherProvider{
 		logger:          logging.EnsureLogger(o.logger),
@@ -83,14 +91,16 @@ func NewPubSubPublisherProvider(client *pubsub.Client, projectID string, opts ..
 		publisherCache:  map[string]messagequeue.Publisher{},
 		tracerProvider:  o.tracerProvider,
 		metricsProvider: o.metricsProvider,
-		projectID:       projectID,
-	}
+		projectID:       cfg.ProjectID,
+	}, nil
 }
 
 // Ping is a no-op for GCP Pub/Sub (managed service).
 func (p *PublisherProvider) Ping(context.Context) error { return nil }
 
-// Close closes the connection topic.
+// Close closes the Pub/Sub client the provider built. Every publisher it
+// returned publishes through that client, so none of them can publish
+// afterwards.
 func (p *PublisherProvider) Close() {
 	if err := p.pubsubClient.Close(); err != nil {
 		p.logger.Error("closing pubsub connection", err)

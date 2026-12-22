@@ -2,9 +2,12 @@
 Package pubsub is a messagequeue publisher and consumer over Google Cloud
 Pub/Sub.
 
-Both providers take an already-built *pubsub.Client rather than credentials, so
-authentication, the emulator, and any client-level tuning are the caller's to
-arrange and this package inherits whatever they set up.
+Each provider builds its own Pub/Sub client from the project ID in Config, with
+the client library's OpenTelemetry tracing on. Authentication is Application
+Default Credentials, and PUBSUB_EMULATOR_HOST points the client at an emulator,
+both as the client library resolves them. The client is the Google SDK's type
+and never leaves this package, so a move to the SDK's next major is not a major
+here.
 
 # Delivery
 
@@ -62,8 +65,8 @@ project's infrastructure.
 # Lifecycle
 
 Ping is a no-op — Pub/Sub is a managed service and there is no endpoint worth
-probing. Close on either provider closes the shared client, which is the one
-resource either holds.
+probing. Each provider owns the client it built, the one resource it holds, and
+Close closes it; every publisher or consumer the provider returned goes with it.
 
 The consumer provider caches by topic and returns the cached consumer for a
 repeat NewConsumer, rather than the ErrConsumerAlreadyRegistered its kafka,

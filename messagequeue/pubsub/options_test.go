@@ -9,6 +9,7 @@ import (
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"google.golang.org/api/option"
 )
 
 func TestNewOptions(T *testing.T) {
@@ -23,6 +24,7 @@ func TestNewOptions(T *testing.T) {
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
 		test.Nil(t, o.metricsProvider)
+		test.SliceEmpty(t, o.clientOptions)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -113,5 +115,21 @@ func TestWithMetricsProvider(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.metricsProvider)
+	})
+}
+
+func TestWithClientOptions(T *testing.T) {
+	T.Parallel()
+
+	T.Run("accumulates across calls", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{
+			withClientOptions(option.WithEndpoint("localhost:0")),
+			withClientOptions(option.WithoutAuthentication(), option.WithUserAgent("test")),
+		})
+
+		must.NotNil(t, o)
+		test.SliceLen(t, 3, o.clientOptions)
 	})
 }
