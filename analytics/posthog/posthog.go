@@ -22,6 +22,12 @@ const (
 var (
 	// ErrEmptyAPIToken indicates an empty API token was provided.
 	ErrEmptyAPIToken = platformerrors.New("empty Posthog API token")
+	// ErrInvalidFlushInterval is returned for a WithFlushInterval that is zero
+	// or negative.
+	ErrInvalidFlushInterval = platformerrors.New("PostHog flush interval must be positive")
+	// ErrInvalidBatchSize is returned for a WithBatchSize that is zero or
+	// negative.
+	ErrInvalidBatchSize = platformerrors.New("PostHog batch size must be positive")
 )
 
 var _ analytics.EventReporter = (*EventReporter)(nil)
@@ -47,6 +53,9 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	o := newOptions(opts)
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -62,18 +71,15 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 
 	logger := logging.EnsureLogger(o.logger)
 
-	phc := posthog.Config{Endpoint: "https://app.posthog.com"}
-	for _, f := range o.configModifiers {
-		f(&phc)
-	}
-	// Drive the breaker from delivery outcomes (Enqueue only buffers), unless a
-	// config modifier already installed its own callback.
-	if phc.Callback == nil {
-		phc.Callback = &breakerCallback{
-			circuitBreaker: circuitBreaker,
-			errorCounter:   errorCounter,
-			logger:         logger,
-		}
+	// Drive the breaker from delivery outcomes, because Enqueue only buffers.
+	// No option reaches the callback, so nothing can disconnect the breaker.
+	phc := o.sdkConfig(&breakerCallback{
+		circuitBreaker: circuitBreaker,
+		errorCounter:   errorCounter,
+		logger:         logger,
+	})
+	if o.sdkConfigObserver != nil {
+		o.sdkConfigObserver(phc)
 	}
 
 	client, err := posthog.NewWithConfig(apiKey, phc)
@@ -90,6 +96,41 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	return c, nil
+}
+
+// validate refuses a delivery setting the SDK would misread: it takes zero for
+// "use the default" and rejects a negative value, and neither is what a caller
+// who named one meant.
+func (o *options) validate() error {
+	if o.flushInterval != nil && *o.flushInterval <= 0 {
+		return platformerrors.Wrapf(ErrInvalidFlushInterval, "got %s", *o.flushInterval)
+	}
+
+	if o.batchSize != nil && *o.batchSize <= 0 {
+		return platformerrors.Wrapf(ErrInvalidBatchSize, "got %d", *o.batchSize)
+	}
+
+	return nil
+}
+
+// sdkConfig translates the options into the SDK's config. A setting left unset
+// stays at its zero value, which the SDK replaces with its own default: for the
+// endpoint, PostHog US Cloud.
+func (o *options) sdkConfig(callback posthog.Callback) posthog.Config {
+	phc := posthog.Config{
+		Endpoint: o.endpoint,
+		Callback: callback,
+	}
+
+	if o.flushInterval != nil {
+		phc.Interval = *o.flushInterval
+	}
+
+	if o.batchSize != nil {
+		phc.BatchSize = *o.batchSize
+	}
+
+	return phc
 }
 
 // breakerCallback bridges the PostHog client's asynchronous delivery outcomes to

@@ -25,6 +25,9 @@ const (
 var (
 	ErrNilConfig          = platformerrors.New("missing posthog config")
 	ErrMissingCredentials = platformerrors.New("missing PostHog credentials")
+	// ErrInvalidPollInterval is returned for a WithPollInterval that is zero or
+	// negative.
+	ErrInvalidPollInterval = platformerrors.New("PostHog poll interval must be positive")
 )
 
 var _ featureflags.FeatureFlagManager = (*FeatureFlagManager)(nil)
@@ -60,6 +63,9 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	}
 
 	o := newOptions(opts)
+	if o.pollInterval != nil && *o.pollInterval <= 0 {
+		return nil, platformerrors.Wrapf(ErrInvalidPollInterval, "got %s", *o.pollInterval)
+	}
 
 	// Built before anything that can fail: the teardown paths below log, and an
 	// absent logger must log nowhere rather than panic on the one path that
@@ -97,13 +103,19 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	// the domain (and thus the provider/client) out from under an existing one.
 	domain := fmt.Sprintf("%s_%s", clientDomain, identifiers.New())
 
+	// A setting left unset stays at its zero value, which the SDK replaces with
+	// its own default.
 	phc := posthog.Config{
 		PersonalApiKey: cfg.PersonalAPIKey.Reveal(),
 		Endpoint:       cfg.Endpoint,
 	}
 
-	for _, modifier := range o.configModifiers {
-		modifier(&phc)
+	if o.pollInterval != nil {
+		phc.DefaultFeatureFlagsPollingInterval = *o.pollInterval
+	}
+
+	if o.sdkConfigObserver != nil {
+		o.sdkConfigObserver(phc)
 	}
 
 	client, err := posthog.NewWithConfig(

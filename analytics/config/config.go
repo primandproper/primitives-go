@@ -22,7 +22,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
-	posthogsdk "github.com/posthog/posthog-go"
 )
 
 const (
@@ -227,12 +226,7 @@ func (cfg *SourceConfig) NewCollector(
 		if resolved.Posthog == nil {
 			return nil, errors.New("posthog provider configured but posthog config is nil")
 		}
-		var modifiers []func(*posthogsdk.Config)
-		if resolved.Posthog.Endpoint != "" {
-			endpoint := resolved.Posthog.Endpoint
-			modifiers = append(modifiers, func(c *posthogsdk.Config) { c.Endpoint = endpoint })
-		}
-		r, reporterErr := posthog.NewEventReporter(resolved.Posthog.APIKey.Reveal(), cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithConfigModifiers(modifiers...))
+		r, reporterErr := posthog.NewEventReporter(resolved.Posthog.APIKey.Reveal(), cb, posthog.WithLogger(logger), posthog.WithTracerProvider(tracerProvider), posthog.WithMetricsProvider(metricsProvider), posthog.WithEndpoint(resolved.Posthog.Endpoint))
 		if reporterErr != nil {
 			return nil, reporterErr
 		}

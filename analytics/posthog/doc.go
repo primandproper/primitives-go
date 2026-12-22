@@ -2,7 +2,8 @@
 Package posthog reports analytics events to PostHog.
 
 Choosing it commits a deployment to a PostHog project API key and, unless
-Config.Endpoint names EU Cloud or a self-hosted instance, to PostHog US Cloud.
+WithEndpoint (or Config.Endpoint, through analytics/config) names EU Cloud or a
+self-hosted instance, to PostHog US Cloud.
 
 # A nil error means buffered, not delivered
 
@@ -25,12 +26,23 @@ The breaker is a required constructor argument rather than an option: while it
 is open, every call returns circuitbreaking.ErrCircuitBroken without enqueueing.
 Nothing here retries.
 
+# Delivery settings
+
+WithFlushInterval sets how often the buffer is flushed and WithBatchSize how
+many events one request carries; a full batch is flushed without waiting for the
+interval. Either one left out keeps the PostHog SDK's default. Each must be
+positive: the SDK reads zero as "use the default" and refuses a negative value,
+so NewEventReporter reports ErrInvalidFlushInterval or ErrInvalidBatchSize
+rather than handing on a setting it would misread.
+
+No option takes the SDK's own configuration type, and none reaches its delivery
+callback, so the circuit breaker is always driven by delivery outcomes. A caller
+who needs another part of the SDK's configuration gets a named option here, so
+that a new major version of posthog-go is an internal change to this package
+rather than a breaking one to its callers.
+
 # Compared with the segment sibling
 
-WithConfigModifiers reaches the underlying posthog.Config before the client is
-built, which is how a caller changes anything this package's own Config does not
-name — including the delivery callback, in which case the breaker is no longer
-wired to delivery outcomes. The segment implementation has no such escape hatch
-and no endpoint setting at all.
+The segment implementation has no endpoint setting and no delivery settings.
 */
 package posthog

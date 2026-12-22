@@ -2,12 +2,12 @@ package posthog
 
 import (
 	"testing"
+	"time"
 
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
-	"github.com/posthog/posthog-go"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -117,39 +117,90 @@ func TestWithMetricsProvider(T *testing.T) {
 	})
 }
 
-func TestWithConfigModifiers(T *testing.T) {
+func TestWithEndpoint(T *testing.T) {
 	T.Parallel()
 
-	T.Run("accumulates across calls and applies in order", func(t *testing.T) {
+	T.Run("sets the endpoint", func(t *testing.T) {
 		t.Parallel()
 
-		var applied []string
-
-		o := newOptions([]Option{
-			WithConfigModifiers(func(*posthog.Config) { applied = append(applied, "first") }),
-			WithConfigModifiers(
-				func(*posthog.Config) { applied = append(applied, "second") },
-				func(*posthog.Config) { applied = append(applied, "third") },
-			),
-		})
+		o := newOptions([]Option{WithEndpoint("https://eu.posthog.com")})
 
 		must.NotNil(t, o)
-		must.SliceLen(t, 3, o.configModifiers)
-
-		cfg := &posthog.Config{}
-		for _, modify := range o.configModifiers {
-			modify(cfg)
-		}
-
-		test.Eq(t, []string{"first", "second", "third"}, applied)
+		test.EqOp(t, "https://eu.posthog.com", o.endpoint)
 	})
 
-	T.Run("no modifiers leaves the slice empty", func(t *testing.T) {
+	T.Run("last option wins", func(t *testing.T) {
 		t.Parallel()
 
-		o := newOptions([]Option{WithConfigModifiers()})
+		o := newOptions([]Option{WithEndpoint("https://eu.posthog.com"), WithEndpoint("https://posthog.example.com")})
 
 		must.NotNil(t, o)
-		test.SliceLen(t, 0, o.configModifiers)
+		test.EqOp(t, "https://posthog.example.com", o.endpoint)
+	})
+}
+
+func TestWithFlushInterval(T *testing.T) {
+	T.Parallel()
+
+	T.Run("unset leaves the field nil", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions(nil)
+
+		must.NotNil(t, o)
+		test.Nil(t, o.flushInterval)
+	})
+
+	T.Run("sets the interval", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithFlushInterval(time.Minute)})
+
+		must.NotNil(t, o)
+		must.NotNil(t, o.flushInterval)
+		test.EqOp(t, time.Minute, *o.flushInterval)
+	})
+
+	T.Run("last option wins", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithFlushInterval(time.Minute), WithFlushInterval(time.Second)})
+
+		must.NotNil(t, o)
+		must.NotNil(t, o.flushInterval)
+		test.EqOp(t, time.Second, *o.flushInterval)
+	})
+}
+
+func TestWithBatchSize(T *testing.T) {
+	T.Parallel()
+
+	T.Run("unset leaves the field nil", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions(nil)
+
+		must.NotNil(t, o)
+		test.Nil(t, o.batchSize)
+	})
+
+	T.Run("sets the size", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithBatchSize(10)})
+
+		must.NotNil(t, o)
+		must.NotNil(t, o.batchSize)
+		test.EqOp(t, 10, *o.batchSize)
+	})
+
+	T.Run("last option wins", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithBatchSize(10), WithBatchSize(20)})
+
+		must.NotNil(t, o)
+		must.NotNil(t, o.batchSize)
+		test.EqOp(t, 20, *o.batchSize)
 	})
 }
