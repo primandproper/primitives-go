@@ -8,6 +8,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/clock"
 	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
@@ -103,7 +104,7 @@ func TestExponentialBackoffPolicy_ReportsAttemptsAndExhaustion(T *testing.T) {
 
 		instruments := newCountingInstruments()
 
-		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond},
+		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: config.Duration(time.Nanosecond), MaxDelay: config.Duration(time.Nanosecond)},
 			WithMetricsProvider(instruments.provider()))
 
 		failure := platformerrors.New("connection refused")
@@ -120,7 +121,7 @@ func TestExponentialBackoffPolicy_ReportsAttemptsAndExhaustion(T *testing.T) {
 
 		instruments := newCountingInstruments()
 
-		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond},
+		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: config.Duration(time.Nanosecond), MaxDelay: config.Duration(time.Nanosecond)},
 			WithMetricsProvider(instruments.provider()))
 
 		attempts := 0
@@ -145,7 +146,7 @@ func TestExponentialBackoffPolicy_CarriesAttemptCount(T *testing.T) {
 	T.Run("an exhausted loop says how many attempts it took", func(t *testing.T) {
 		t.Parallel()
 
-		policy := newPolicy(t, Config{MaxAttempts: 4, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond})
+		policy := newPolicy(t, Config{MaxAttempts: 4, InitialDelay: config.Duration(time.Nanosecond), MaxDelay: config.Duration(time.Nanosecond)})
 
 		failure := platformerrors.New("connection refused")
 
@@ -165,7 +166,7 @@ func TestExponentialBackoffPolicy_CarriesAttemptCount(T *testing.T) {
 	T.Run("an unretryable failure is not exhaustion", func(t *testing.T) {
 		t.Parallel()
 
-		policy := newPolicy(t, Config{MaxAttempts: 4, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond})
+		policy := newPolicy(t, Config{MaxAttempts: 4, InitialDelay: config.Duration(time.Nanosecond), MaxDelay: config.Duration(time.Nanosecond)})
 
 		failure := platformerrors.New("bad request")
 
@@ -206,8 +207,8 @@ func TestExponentialBackoffPolicy_SleepsOnTheInjectedClock(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  3,
-			InitialDelay: time.Hour,
-			MaxDelay:     4 * time.Hour,
+			InitialDelay: config.Duration(time.Hour),
+			MaxDelay:     config.Duration(4 * time.Hour),
 			Multiplier:   2,
 		}, WithClock(injected))
 
@@ -231,7 +232,7 @@ func TestExponentialBackoffPolicy_SleepsOnTheInjectedClock(T *testing.T) {
 			SleepFunc: func(context.Context, time.Duration) error { return context.Canceled },
 		}
 
-		policy := newPolicy(t, Config{MaxAttempts: 5, InitialDelay: time.Hour, MaxDelay: time.Hour},
+		policy := newPolicy(t, Config{MaxAttempts: 5, InitialDelay: config.Duration(time.Hour), MaxDelay: config.Duration(time.Hour)},
 			WithClock(injected))
 
 		failure := platformerrors.New("transient")

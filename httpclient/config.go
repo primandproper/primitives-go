@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -19,11 +21,11 @@ const (
 // redirects, as a client built from no Config at all does; WithFollowRedirects
 // says why a client would want them off.
 type Config struct {
-	Timeout             time.Duration `env:"TIMEOUT"                 json:"timeout,omitempty"             yaml:"timeout,omitempty"`
-	MaxIdleConns        int           `env:"MAX_IDLE_CONNS"          json:"maxIdleConns,omitempty"        yaml:"maxIdleConns,omitempty"`
-	MaxIdleConnsPerHost int           `env:"MAX_IDLE_CONNS_PER_HOST" json:"maxIdleConnsPerHost,omitempty" yaml:"maxIdleConnsPerHost,omitempty"`
-	EnableTracing       bool          `env:"ENABLE_TRACING"          json:"enableTracing,omitempty"       yaml:"enableTracing,omitempty"`
-	DisableRedirects    bool          `env:"DISABLE_REDIRECTS"       json:"disableRedirects,omitempty"    yaml:"disableRedirects,omitempty"`
+	Timeout             config.Duration `env:"TIMEOUT"                 json:"timeout,omitempty"             yaml:"timeout,omitempty"`
+	MaxIdleConns        int             `env:"MAX_IDLE_CONNS"          json:"maxIdleConns,omitempty"        yaml:"maxIdleConns,omitempty"`
+	MaxIdleConnsPerHost int             `env:"MAX_IDLE_CONNS_PER_HOST" json:"maxIdleConnsPerHost,omitempty" yaml:"maxIdleConnsPerHost,omitempty"`
+	EnableTracing       bool            `env:"ENABLE_TRACING"          json:"enableTracing,omitempty"       yaml:"enableTracing,omitempty"`
+	DisableRedirects    bool            `env:"DISABLE_REDIRECTS"       json:"disableRedirects,omitempty"    yaml:"disableRedirects,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -33,7 +35,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // modifies cfg.
 func (cfg Config) WithDefaults() Config {
 	if cfg.Timeout == 0 {
-		cfg.Timeout = defaultTimeout
+		cfg.Timeout = config.Duration(defaultTimeout)
 	}
 
 	if cfg.MaxIdleConns == 0 {
@@ -64,7 +66,7 @@ func (cfg *Config) Options() []Option {
 	resolved := cfg.WithDefaults()
 
 	return []Option{
-		WithTimeout(resolved.Timeout),
+		WithTimeout(resolved.Timeout.Duration()),
 		WithMaxIdleConns(resolved.MaxIdleConns),
 		WithMaxIdleConnsPerHost(resolved.MaxIdleConnsPerHost),
 		WithTracing(resolved.EnableTracing),

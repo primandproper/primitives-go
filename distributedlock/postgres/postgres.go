@@ -110,7 +110,7 @@ func NewPostgresLocker(
 		latencyHist:     latencyHist,
 		namespace:       resolved.Namespace,
 		outstanding:     make(map[string]*lock),
-		connWaitTimeout: resolved.ConnWaitTimeout,
+		connWaitTimeout: resolved.ConnWaitTimeout.Duration(),
 	}, nil
 }
 

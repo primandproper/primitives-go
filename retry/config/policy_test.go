@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/shoenig/test"
@@ -87,8 +88,8 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  5,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     10 * time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(10 * time.Millisecond),
 		})
 		attempts := 0
 
@@ -114,8 +115,8 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  5,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     10 * time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(10 * time.Millisecond),
 		})
 		attempts := 0
 
@@ -143,8 +144,8 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  5,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     10 * time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(10 * time.Millisecond),
 		})
 		attempts := 0
 		underlying := errors.New("fatal")
@@ -188,7 +189,7 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  10,
-			InitialDelay: time.Hour,
+			InitialDelay: config.Duration(time.Hour),
 			UseJitter:    false,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
@@ -212,7 +213,7 @@ func TestDelayFor(T *testing.T) {
 	T.Run("grows by the multiplier from a 1-indexed attempt", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: 100 * time.Millisecond, Multiplier: 2, MaxDelay: time.Hour}
+		cfg := Config{InitialDelay: config.Duration(100 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Hour)}
 
 		test.EqOp(t, 100*time.Millisecond, DelayFor(cfg, 1))
 		test.EqOp(t, 200*time.Millisecond, DelayFor(cfg, 2))
@@ -223,7 +224,7 @@ func TestDelayFor(T *testing.T) {
 	T.Run("caps at MaxDelay rather than growing without bound", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: time.Second, Multiplier: 10, MaxDelay: 30 * time.Second}
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 10, MaxDelay: config.Duration(30 * time.Second)}
 
 		test.EqOp(t, 10*time.Second, DelayFor(cfg, 2))
 		test.EqOp(t, 30*time.Second, DelayFor(cfg, 3))
@@ -238,7 +239,7 @@ func TestDelayFor(T *testing.T) {
 	T.Run("treats an attempt below one as the first attempt", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: 250 * time.Millisecond, Multiplier: 2, MaxDelay: time.Minute}
+		cfg := Config{InitialDelay: config.Duration(250 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Minute)}
 
 		test.EqOp(t, DelayFor(cfg, 1), DelayFor(cfg, 0))
 	})
@@ -253,7 +254,7 @@ func TestDelayFor(T *testing.T) {
 	T.Run("does not mutate the config it is given", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: 100 * time.Millisecond, Multiplier: 2, MaxDelay: time.Hour}
+		cfg := Config{InitialDelay: config.Duration(100 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Hour)}
 		before := cfg
 
 		DelayFor(cfg, 5)
@@ -271,7 +272,7 @@ func TestExponentialBackoffPolicy_ContextCancellation(T *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: time.Millisecond})
+		policy := newPolicy(t, Config{MaxAttempts: 3, InitialDelay: config.Duration(time.Millisecond)})
 
 		attempts := 0
 		err := policy.Execute(ctx, func(context.Context) error {
@@ -294,8 +295,8 @@ func TestExponentialBackoffPolicy_ContextCancellation(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  5,
-			InitialDelay: time.Hour, // long enough that cancellation wins the sleep
-			MaxDelay:     time.Hour,
+			InitialDelay: config.Duration(time.Hour), // long enough that cancellation wins the sleep
+			MaxDelay:     config.Duration(time.Hour),
 			Multiplier:   2,
 		})
 
@@ -319,8 +320,8 @@ func TestExponentialBackoffPolicy_ContextCancellation(T *testing.T) {
 
 		policy := newPolicy(t, Config{
 			MaxAttempts:  3,
-			InitialDelay: time.Nanosecond,
-			MaxDelay:     time.Nanosecond,
+			InitialDelay: config.Duration(time.Nanosecond),
+			MaxDelay:     config.Duration(time.Nanosecond),
 			Multiplier:   1,
 		})
 
@@ -357,7 +358,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("is DelayFor when jitter is off", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: time.Second, Multiplier: 2, MaxDelay: 10 * time.Second}
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second)}
 
 		test.EqOp(t, time.Second, ScheduledDelayFor(cfg, 1))
 		test.EqOp(t, 2*time.Second, ScheduledDelayFor(cfg, 2))
@@ -370,7 +371,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("jitter stays within the un-jittered bound", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: time.Second, Multiplier: 2, MaxDelay: 10 * time.Second, UseJitter: true}
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second), UseJitter: true}
 
 		for range 500 {
 			got := ScheduledDelayFor(cfg, 3)
@@ -380,7 +381,7 @@ func TestScheduledDelayFor(T *testing.T) {
 		}
 
 		for range 500 {
-			must.LessEq(t, cfg.MaxDelay, ScheduledDelayFor(cfg, 100))
+			must.LessEq(t, cfg.MaxDelay.Duration(), ScheduledDelayFor(cfg, 100))
 		}
 	})
 
@@ -390,7 +391,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("floors a near-zero draw at a millisecond", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: time.Microsecond, Multiplier: 1, MaxDelay: time.Second, UseJitter: true}
+		cfg := Config{InitialDelay: config.Duration(time.Microsecond), Multiplier: 1, MaxDelay: config.Duration(time.Second), UseJitter: true}
 
 		for range 500 {
 			test.EqOp(t, time.Millisecond, ScheduledDelayFor(cfg, 1))
@@ -402,7 +403,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("floors an un-jittered delay below a millisecond", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: time.Nanosecond, Multiplier: 1, MaxDelay: time.Second}
+		cfg := Config{InitialDelay: config.Duration(time.Nanosecond), Multiplier: 1, MaxDelay: config.Duration(time.Second)}
 
 		test.EqOp(t, time.Millisecond, ScheduledDelayFor(cfg, 1))
 	})
@@ -414,7 +415,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("treats a non-positive attempt as the first", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: 250 * time.Millisecond, Multiplier: 2, MaxDelay: time.Minute}
+		cfg := Config{InitialDelay: config.Duration(250 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Minute)}
 
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, 0))
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, -5))
@@ -435,7 +436,7 @@ func TestNewExponentialBackoffPolicy(T *testing.T) {
 	T.Run("negative delay is refused rather than clamped", func(t *testing.T) {
 		t.Parallel()
 
-		policy, err := NewExponentialBackoffPolicy(Config{InitialDelay: -time.Second})
+		policy, err := NewExponentialBackoffPolicy(Config{InitialDelay: config.Duration(-time.Second)})
 		must.Error(t, err)
 		test.Nil(t, policy)
 	})

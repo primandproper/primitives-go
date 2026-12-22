@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -139,8 +140,8 @@ func WaitForPing(
 // overflowing however many attempts were asked for.
 func conflictDelay(cfg database.TxConfig, attempt uint) time.Duration {
 	return retrycfg.DelayFor(retrycfg.Config{
-		InitialDelay: cfg.ConflictBackoffInitial,
-		MaxDelay:     cfg.ConflictBackoffMax,
+		InitialDelay: config.Duration(cfg.ConflictBackoffInitial),
+		MaxDelay:     config.Duration(cfg.ConflictBackoffMax),
 		Multiplier:   2,
 	}, attempt)
 }

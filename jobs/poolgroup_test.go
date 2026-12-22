@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/jobs"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	messagequeuemock "github.com/primandproper/primitives-go/v3/messagequeue/mock"
@@ -276,7 +277,7 @@ func TestNewPoolGroup(T *testing.T) {
 		handled := make(chan string, 1)
 
 		bad := groupSpec("invoices", handled)
-		bad.Config.HandlerTimeout = -time.Second
+		bad.Config.HandlerTimeout = config.Duration(-time.Second)
 
 		// The first spec is fine, which is the point: a config the group can
 		// see is wrong fails construction, so the pool ahead of it is never

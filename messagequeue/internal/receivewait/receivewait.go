@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/retry"
 	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
@@ -32,8 +33,8 @@ import (
 // usually an operator's problem, and polling a deleted queue four times a second
 // for an hour helps nobody.
 var schedule = retrycfg.Config{
-	InitialDelay: 100 * time.Millisecond,
-	MaxDelay:     30 * time.Second,
+	InitialDelay: config.Duration(100 * time.Millisecond),
+	MaxDelay:     config.Duration(30 * time.Second),
 	Multiplier:   2,
 	MaxAttempts:  1, // unused: this grows a wait rather than bounding a loop
 	UseJitter:    true,

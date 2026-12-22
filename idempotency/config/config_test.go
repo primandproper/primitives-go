@@ -6,6 +6,7 @@ import (
 	"time"
 
 	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
 	pglock "github.com/primandproper/primitives-go/v3/distributedlock/postgres"
@@ -32,8 +33,8 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, idempotency.DefaultTTL, cfg.TTL)
-		test.EqOp(t, idempotency.DefaultInFlightTTL, cfg.InFlightTTL)
+		test.EqOp(t, idempotency.DefaultTTL, cfg.TTL.Duration())
+		test.EqOp(t, idempotency.DefaultInFlightTTL, cfg.InFlightTTL.Duration())
 		test.EqOp(t, idempotency.DefaultMaxKeyLength, cfg.MaxKeyLength)
 		test.EqOp(t, idempotency.DefaultKeyPrefix, cfg.KeyPrefix)
 		test.EqOp(t, cachecfg.DefaultEvictionPolicy, cfg.Cache.EvictionPolicy)
@@ -43,14 +44,14 @@ func TestConfig_WithDefaults(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
-			TTL:          time.Hour,
-			InFlightTTL:  time.Minute,
+			TTL:          config.Duration(time.Hour),
+			InFlightTTL:  config.Duration(time.Minute),
 			MaxKeyLength: 64,
 			KeyPrefix:    "custom:",
 		}.WithDefaults()
 
-		test.EqOp(t, time.Hour, cfg.TTL)
-		test.EqOp(t, time.Minute, cfg.InFlightTTL)
+		test.EqOp(t, time.Hour, cfg.TTL.Duration())
+		test.EqOp(t, time.Minute, cfg.InFlightTTL.Duration())
 		test.EqOp(t, 64, cfg.MaxKeyLength)
 		test.EqOp(t, "custom:", cfg.KeyPrefix)
 	})
@@ -80,7 +81,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := memoryConfig()
-		cfg.TTL = -time.Second
+		cfg.TTL = config.Duration(-time.Second)
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -155,7 +156,7 @@ func TestNewManager(T *testing.T) {
 		t.Parallel()
 
 		cfg := memoryConfig()
-		cfg.TTL = time.Hour
+		cfg.TTL = config.Duration(time.Hour)
 
 		m, err := NewManager[payload](
 			t.Context(),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	"github.com/primandproper/primitives-go/v3/internal/secret"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -20,7 +21,7 @@ type Config struct {
 	ServerAddress      string            `env:"SERVER_ADDRESS"       json:"serverAddress,omitempty"      yaml:"serverAddress,omitempty"`
 	BasicAuthUser      string            `env:"BASIC_AUTH_USER"      json:"basicAuthUser,omitempty"      yaml:"basicAuthUser,omitempty"`
 	BasicAuthPassword  secret.Secret     `env:"BASIC_AUTH_PASSWORD"  json:"basicAuthPassword,omitzero"   yaml:"basicAuthPassword,omitempty"`
-	UploadRate         time.Duration     `env:"UPLOAD_RATE"          json:"uploadRate,omitempty"         yaml:"uploadRate,omitempty"`
+	UploadRate         duration.Duration `env:"UPLOAD_RATE"          json:"uploadRate,omitempty"         yaml:"uploadRate,omitempty"`
 	Insecure           bool              `env:"INSECURE"             json:"insecure,omitempty"           yaml:"insecure,omitempty"`
 	EnableMutexProfile bool              `env:"ENABLE_MUTEX_PROFILE" json:"enableMutexProfile,omitempty" yaml:"enableMutexProfile,omitempty"`
 	EnableBlockProfile bool              `env:"ENABLE_BLOCK_PROFILE" json:"enableBlockProfile,omitempty" yaml:"enableBlockProfile,omitempty"`
@@ -32,7 +33,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // It never modifies c; the Tags map is shared with c, and not written.
 func (c Config) WithDefaults() Config {
 	if c.UploadRate == 0 {
-		c.UploadRate = DefaultUploadRate
+		c.UploadRate = duration.Duration(DefaultUploadRate)
 	}
 
 	return c

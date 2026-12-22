@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	distributedlockmock "github.com/primandproper/primitives-go/v3/distributedlock/mock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -46,8 +47,8 @@ func newObservedPool(t *testing.T, handler Handler) (*Pool, *observability.Recor
 		Concurrency: 1,
 		Retry: retrycfg.Config{
 			MaxAttempts:  2,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(time.Millisecond),
 			Multiplier:   1,
 		},
 	}, provider, handler)

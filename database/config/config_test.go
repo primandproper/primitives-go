@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/pointer"
 
@@ -119,10 +120,10 @@ func TestConfig_WithDefaults(T *testing.T) {
 		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, ProviderPostgres, cfg.Provider)
-		test.EqOp(t, defaultPingWaitPeriod, cfg.PingWaitPeriod)
+		test.EqOp(t, defaultPingWaitPeriod, cfg.PingWaitPeriod.Duration())
 		test.EqOp(t, uint64(defaultMaxPingAttempts), cfg.MaxPingAttempts)
 		must.NotNil(t, cfg.ConnMaxLifetime)
-		test.EqOp(t, defaultConnMaxLifetime, *cfg.ConnMaxLifetime)
+		test.EqOp(t, defaultConnMaxLifetime, cfg.ConnMaxLifetime.Duration())
 		must.NotNil(t, cfg.MaxIdleConns)
 		test.EqOp(t, uint16(defaultMaxIdleConns), *cfg.MaxIdleConns)
 		must.NotNil(t, cfg.MaxOpenConns)
@@ -134,15 +135,15 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{
 			Provider:        "custom",
-			PingWaitPeriod:  5 * time.Second,
-			ConnMaxLifetime: pointer.To(1 * time.Hour),
+			PingWaitPeriod:  config.Duration(5 * time.Second),
+			ConnMaxLifetime: pointer.To(config.Duration(1 * time.Hour)),
 			MaxIdleConns:    pointer.To[uint16](10),
 			MaxOpenConns:    pointer.To[uint16](20),
 		}.WithDefaults()
 
 		test.EqOp(t, "custom", cfg.Provider)
-		test.EqOp(t, 5*time.Second, cfg.PingWaitPeriod)
-		test.EqOp(t, 1*time.Hour, *cfg.ConnMaxLifetime)
+		test.EqOp(t, 5*time.Second, cfg.PingWaitPeriod.Duration())
+		test.EqOp(t, 1*time.Hour, cfg.ConnMaxLifetime.Duration())
 		test.EqOp(t, uint16(10), *cfg.MaxIdleConns)
 		test.EqOp(t, uint16(20), *cfg.MaxOpenConns)
 	})
@@ -154,13 +155,13 @@ func TestConfig_WithDefaults(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			ConnMaxLifetime: pointer.To(time.Duration(0)),
+			ConnMaxLifetime: pointer.To(config.Duration(0)),
 			MaxIdleConns:    pointer.To[uint16](0),
 			MaxOpenConns:    pointer.To[uint16](0),
 		}
 
 		resolved := cfg.WithDefaults()
-		test.EqOp(t, time.Duration(0), *resolved.ConnMaxLifetime)
+		test.EqOp(t, time.Duration(0), resolved.ConnMaxLifetime.Duration())
 		test.EqOp(t, uint16(0), *resolved.MaxIdleConns)
 		test.EqOp(t, uint16(0), *resolved.MaxOpenConns)
 
@@ -245,7 +246,7 @@ func TestConfig_GetPingWaitPeriod(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{PingWaitPeriod: 3 * time.Second}
+		cfg := &Config{PingWaitPeriod: config.Duration(3 * time.Second)}
 		test.EqOp(t, 3*time.Second, cfg.GetPingWaitPeriod())
 	})
 }
@@ -302,7 +303,7 @@ func TestConfig_GetConnMaxLifetime(T *testing.T) {
 		cfg := &Config{
 			Provider:        ProviderSQLite,
 			ReadConnection:  ConnectionDetails{Database: "/tmp/test.db"},
-			ConnMaxLifetime: pointer.To(-1 * time.Second),
+			ConnMaxLifetime: pointer.To(config.Duration(-1 * time.Second)),
 		}
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -310,7 +311,7 @@ func TestConfig_GetConnMaxLifetime(T *testing.T) {
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{ConnMaxLifetime: pointer.To(1 * time.Hour)}
+		cfg := &Config{ConnMaxLifetime: pointer.To(config.Duration(1 * time.Hour))}
 		test.EqOp(t, 1*time.Hour, cfg.GetConnMaxLifetime())
 	})
 }

@@ -53,16 +53,16 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, inbound.DefaultTolerance, cfg.Tolerance)
+		test.EqOp(t, inbound.DefaultTolerance, cfg.Tolerance.Duration())
 		test.EqOp(t, inbound.DefaultMaxBodyBytes, cfg.MaxBodyBytes)
 	})
 
 	T.Run("leaves what was set alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{Tolerance: time.Minute, MaxBodyBytes: 1024}.WithDefaults()
+		cfg := Config{Tolerance: config.Duration(time.Minute), MaxBodyBytes: 1024}.WithDefaults()
 
-		test.EqOp(t, time.Minute, cfg.Tolerance)
+		test.EqOp(t, time.Minute, cfg.Tolerance.Duration())
 		test.EqOp(t, int64(1024), cfg.MaxBodyBytes)
 	})
 
@@ -78,9 +78,9 @@ func TestConfig_WithDefaults(T *testing.T) {
 	T.Run("leaves a negative for validation to refuse", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderStripe, Topic: "t", Secret: "s", Tolerance: -time.Second}
+		cfg := &Config{Provider: ProviderStripe, Topic: "t", Secret: "s", Tolerance: config.Duration(-time.Second)}
 
-		test.EqOp(t, -time.Second, cfg.WithDefaults().Tolerance)
+		test.EqOp(t, -time.Second, cfg.WithDefaults().Tolerance.Duration())
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 }

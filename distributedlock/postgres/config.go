@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -25,7 +27,7 @@ type Config struct {
 	// in database/sql's Conn(). When the wait is exceeded, Acquire returns
 	// distributedlock.ErrLockNotAcquired instead of blocking. Zero uses
 	// DefaultConnWaitTimeout; a negative value disables the bound (wait forever).
-	ConnWaitTimeout time.Duration `env:"CONN_WAIT_TIMEOUT" json:"connWaitTimeout,omitempty" yaml:"connWaitTimeout,omitempty"`
+	ConnWaitTimeout config.Duration `env:"CONN_WAIT_TIMEOUT" json:"connWaitTimeout,omitempty" yaml:"connWaitTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -35,7 +37,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // and is kept.
 func (cfg Config) WithDefaults() Config {
 	if cfg.ConnWaitTimeout == 0 {
-		cfg.ConnWaitTimeout = DefaultConnWaitTimeout
+		cfg.ConnWaitTimeout = config.Duration(DefaultConnWaitTimeout)
 	}
 
 	return cfg

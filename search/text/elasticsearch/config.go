@@ -2,7 +2,6 @@ package elasticsearch
 
 import (
 	"context"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
 
@@ -10,11 +9,11 @@ import (
 )
 
 type Config struct {
-	Address               string        `env:"ADDRESS"                 json:"address,omitempty"               yaml:"address,omitempty"`
-	Username              string        `env:"USERNAME"                json:"username,omitempty"              yaml:"username,omitempty"`
-	Password              config.Secret `env:"PASSWORD"                json:"password,omitzero"               yaml:"password,omitempty"`
-	CACert                []byte        `env:"CA_CERT"                 json:"caCert,omitempty"                yaml:"caCert,omitempty"`
-	IndexOperationTimeout time.Duration `env:"INDEX_OPERATION_TIMEOUT" json:"indexOperationTimeout,omitempty" yaml:"indexOperationTimeout,omitempty"`
+	Address               string          `env:"ADDRESS"                 json:"address,omitempty"               yaml:"address,omitempty"`
+	Username              string          `env:"USERNAME"                json:"username,omitempty"              yaml:"username,omitempty"`
+	Password              config.Secret   `env:"PASSWORD"                json:"password,omitzero"               yaml:"password,omitempty"`
+	CACert                []byte          `env:"CA_CERT"                 json:"caCert,omitempty"                yaml:"caCert,omitempty"`
+	IndexOperationTimeout config.Duration `env:"INDEX_OPERATION_TIMEOUT" json:"indexOperationTimeout,omitempty" yaml:"indexOperationTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)

@@ -20,12 +20,12 @@ const (
 )
 
 type Config struct {
-	Domain                string        `env:"DOMAIN"      json:"domain,omitempty"               yaml:"domain,omitempty"`
-	Base64EncodedHashKey  config.Secret `env:"HASH_KEY"    json:"base64EncodedHashKey,omitzero"  yaml:"base64EncodedHashKey,omitempty"`
-	Base64EncodedBlockKey config.Secret `env:"BLOCK_KEY"   json:"base64EncodedBlockKey,omitzero" yaml:"base64EncodedBlockKey,omitempty"`
-	SameSite              string        `env:"SAME_SITE"   json:"sameSite,omitempty"             yaml:"sameSite,omitempty"`
-	Lifetime              time.Duration `env:"LIFETIME"    json:"lifetime,omitempty"             yaml:"lifetime,omitempty"`
-	SecureOnly            bool          `env:"SECURE_ONLY" json:"secureOnly,omitempty"           yaml:"secureOnly,omitempty"`
+	Domain                string          `env:"DOMAIN"      json:"domain,omitempty"               yaml:"domain,omitempty"`
+	Base64EncodedHashKey  config.Secret   `env:"HASH_KEY"    json:"base64EncodedHashKey,omitzero"  yaml:"base64EncodedHashKey,omitempty"`
+	Base64EncodedBlockKey config.Secret   `env:"BLOCK_KEY"   json:"base64EncodedBlockKey,omitzero" yaml:"base64EncodedBlockKey,omitempty"`
+	SameSite              string          `env:"SAME_SITE"   json:"sameSite,omitempty"             yaml:"sameSite,omitempty"`
+	Lifetime              config.Duration `env:"LIFETIME"    json:"lifetime,omitempty"             yaml:"lifetime,omitempty"`
+	SecureOnly            bool            `env:"SECURE_ONLY" json:"secureOnly,omitempty"           yaml:"secureOnly,omitempty"`
 }
 
 const minCookieLifetime = 5 * time.Minute

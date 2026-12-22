@@ -20,7 +20,7 @@ type Config struct {
 	BaseURL   string                      `env:"BASE_URL"  json:"baseURL,omitempty"   yaml:"baseURL,omitempty"`
 	APIKey    config.Secret               `env:"API_KEY"   json:"apiKey,omitzero"     yaml:"apiKey,omitempty"`
 	Metric    vectorsearch.DistanceMetric `env:"METRIC"    json:"metric,omitempty"    yaml:"metric,omitempty"`
-	Timeout   time.Duration               `env:"TIMEOUT"   json:"timeout,omitempty"   yaml:"timeout,omitempty"`
+	Timeout   config.Duration             `env:"TIMEOUT"   json:"timeout,omitempty"   yaml:"timeout,omitempty"`
 	Dimension int                         `env:"DIMENSION" json:"dimension,omitempty" yaml:"dimension,omitempty"`
 }
 
@@ -41,7 +41,7 @@ func (cfg Config) WithDefaults() Config {
 	}
 
 	if cfg.Timeout == 0 {
-		cfg.Timeout = DefaultTimeout
+		cfg.Timeout = config.Duration(DefaultTimeout)
 	}
 
 	return cfg

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
@@ -14,8 +15,8 @@ import (
 func validConfig() *Config {
 	return &Config{
 		MaxAttempts:  3,
-		InitialDelay: time.Millisecond,
-		MaxDelay:     10 * time.Millisecond,
+		InitialDelay: config.Duration(time.Millisecond),
+		MaxDelay:     config.Duration(10 * time.Millisecond),
 		Multiplier:   2,
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	"github.com/primandproper/primitives-go/v3/pointer"
 
 	"github.com/shoenig/test"
@@ -16,15 +17,15 @@ func TestEnsureSweepInterval(T *testing.T) {
 	const fallback = 5 * time.Minute
 
 	cases := []struct {
-		input *time.Duration
+		input *duration.Duration
 		name  string
 		want  time.Duration
 	}{
 		{name: "an unset field takes the fallback", input: nil, want: fallback},
-		{name: "a configured cadence is kept", input: pointer.To(time.Hour), want: time.Hour},
+		{name: "a configured cadence is kept", input: pointer.To(duration.Duration(time.Hour)), want: time.Hour},
 		// The whole point. A defaulting step that could not tell a zero from an
 		// unset field is what put the off-switch out of reach.
-		{name: "a spelled zero survives defaulting", input: pointer.To(time.Duration(0)), want: 0},
+		{name: "a spelled zero survives defaulting", input: pointer.To(duration.Duration(0)), want: 0},
 	}
 
 	for _, tc := range cases {
@@ -33,7 +34,7 @@ func TestEnsureSweepInterval(T *testing.T) {
 
 			got := EnsureSweepInterval(tc.input, fallback)
 			must.NotNil(t, got)
-			test.EqOp(t, tc.want, *got)
+			test.EqOp(t, tc.want, got.Duration())
 		})
 	}
 }
@@ -43,7 +44,7 @@ func TestEnsureSweepInterval(T *testing.T) {
 func TestEnsureSweepIntervalKeepsTheCallersPointer(t *testing.T) {
 	t.Parallel()
 
-	interval := pointer.To(time.Hour)
+	interval := pointer.To(duration.Duration(time.Hour))
 
 	test.EqOp(t, interval, EnsureSweepInterval(interval, 5*time.Minute))
 }
@@ -79,6 +80,18 @@ func TestSweepIntervalRule(T *testing.T) {
 		t.Parallel()
 
 		test.Error(t, SweepIntervalRule.Validate(pointer.To(-30*time.Minute)))
+	})
+
+	// A config field is a config.Duration. A rule that let one through
+	// unread would pass every negative interval a config could hold.
+	T.Run("reads a config duration, and a pointer to one", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, SweepIntervalRule.Validate(pointer.To(duration.Duration(time.Hour))))
+		test.NoError(t, SweepIntervalRule.Validate((*duration.Duration)(nil)))
+		test.NoError(t, SweepIntervalRule.Validate(duration.Duration(0)))
+		test.Error(t, SweepIntervalRule.Validate(pointer.To(duration.Duration(-30*time.Minute))))
+		test.Error(t, SweepIntervalRule.Validate(duration.Duration(-30*time.Minute)))
 	})
 
 	// ozzo hands a rule the field's own value, and not every field this rule

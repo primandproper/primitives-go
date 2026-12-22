@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -15,7 +17,7 @@ func TestConfig_Validate(T *testing.T) {
 
 		ctx := t.Context()
 		cfg := &Config{
-			StartupDeadline: time.Second,
+			StartupDeadline: config.Duration(time.Second),
 			Port:            8080,
 		}
 
@@ -29,7 +31,7 @@ func TestConfig_Validate(T *testing.T) {
 
 		ctx := t.Context()
 		cfg := &Config{
-			StartupDeadline: time.Second,
+			StartupDeadline: config.Duration(time.Second),
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -53,7 +55,7 @@ func TestConfig_Validate(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Port:        8080,
-			ReadTimeout: -time.Second,
+			ReadTimeout: config.Duration(-time.Second),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))
@@ -64,7 +66,7 @@ func TestConfig_Validate(T *testing.T) {
 
 		ctx := t.Context()
 		cfg := &Config{
-			StartupDeadline:         time.Second,
+			StartupDeadline:         config.Duration(time.Second),
 			Port:                    8080,
 			AppleAppSiteAssociation: &AppleAppSiteAssociationConfig{TeamID: "ABCD1234XY"},
 		}

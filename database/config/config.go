@@ -60,14 +60,14 @@ type (
 	Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		ConnMaxLifetime *time.Duration `env:"CONN_MAX_LIFETIME" json:"connMaxLifetime,omitempty" yaml:"connMaxLifetime,omitempty"`
-		MaxIdleConns    *uint16        `env:"MAX_IDLE_CONNS"    json:"maxIdleConns,omitempty"    yaml:"maxIdleConns,omitempty"`
-		MaxOpenConns    *uint16        `env:"MAX_OPEN_CONNS"    json:"maxOpenConns,omitempty"    yaml:"maxOpenConns,omitempty"`
+		ConnMaxLifetime *config.Duration `env:"CONN_MAX_LIFETIME" json:"connMaxLifetime,omitempty" yaml:"connMaxLifetime,omitempty"`
+		MaxIdleConns    *uint16          `env:"MAX_IDLE_CONNS"    json:"maxIdleConns,omitempty"    yaml:"maxIdleConns,omitempty"`
+		MaxOpenConns    *uint16          `env:"MAX_OPEN_CONNS"    json:"maxOpenConns,omitempty"    yaml:"maxOpenConns,omitempty"`
 
 		Provider              string            `env:"PROVIDER"                json:"provider,omitempty"              yaml:"provider,omitempty"`
 		ReadConnection        ConnectionDetails `envPrefix:"READ_CONNECTION_"  json:"readConnection,omitzero"         yaml:"readConnection,omitempty"`
 		WriteConnection       ConnectionDetails `envPrefix:"WRITE_CONNECTION_" json:"writeConnection,omitzero"        yaml:"writeConnection,omitempty"`
-		PingWaitPeriod        time.Duration     `env:"PING_WAIT_PERIOD"        json:"pingWaitPeriod,omitempty"        yaml:"pingWaitPeriod,omitempty"`
+		PingWaitPeriod        config.Duration   `env:"PING_WAIT_PERIOD"        json:"pingWaitPeriod,omitempty"        yaml:"pingWaitPeriod,omitempty"`
 		MaxPingAttempts       uint64            `env:"MAX_PING_ATTEMPTS"       json:"maxPingAttempts,omitempty"       yaml:"maxPingAttempts,omitempty"`
 		Debug                 bool              `env:"DEBUG"                   json:"debug,omitempty"                 yaml:"debug,omitempty"`
 		LogQueries            bool              `env:"LOG_QUERIES"             json:"logQueries,omitempty"            yaml:"logQueries,omitempty"`
@@ -109,11 +109,11 @@ func (cfg Config) WithDefaults() Config {
 	}
 
 	if cfg.PingWaitPeriod == 0 {
-		cfg.PingWaitPeriod = defaultPingWaitPeriod
+		cfg.PingWaitPeriod = config.Duration(defaultPingWaitPeriod)
 	}
 
 	if cfg.ConnMaxLifetime == nil {
-		cfg.ConnMaxLifetime = pointer.To(defaultConnMaxLifetime)
+		cfg.ConnMaxLifetime = pointer.To(config.Duration(defaultConnMaxLifetime))
 	}
 
 	if cfg.MaxIdleConns == nil {
@@ -164,7 +164,7 @@ func (cfg *Config) GetMaxPingAttempts() uint64 {
 
 // GetPingWaitPeriod implements database.ClientConfig.
 func (cfg *Config) GetPingWaitPeriod() time.Duration {
-	return cfg.WithDefaults().PingWaitPeriod
+	return cfg.WithDefaults().PingWaitPeriod.Duration()
 }
 
 // GetMaxIdleConns implements database.ClientConfig. Unset, it is 5; an
@@ -182,7 +182,7 @@ func (cfg *Config) GetMaxOpenConns() int {
 // GetConnMaxLifetime implements database.ClientConfig. Unset, it is 30m; an
 // explicit zero never retires a connection for its age.
 func (cfg *Config) GetConnMaxLifetime() time.Duration {
-	return *cfg.WithDefaults().ConnMaxLifetime
+	return cfg.WithDefaults().ConnMaxLifetime.Duration()
 }
 
 // GetLogQueries reports whether SQL query text should be recorded on database

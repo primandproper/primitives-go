@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/encoding"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
@@ -355,7 +356,7 @@ func TestServer_listen(T *testing.T) {
 			router:         testRouter(t),
 			httpServer:     provideStdLibHTTPServer(&Config{Port: 0}),
 			tracerProvider: tracingnoop.NewTracerProvider(),
-			config:         &Config{StartupDeadline: time.Second},
+			config:         &Config{StartupDeadline: config.Duration(time.Second)},
 		}
 
 		listener, err := srv.listen(t.Context())
@@ -413,9 +414,9 @@ func Test_provideStdLibHTTPServer(T *testing.T) {
 		t.Parallel()
 
 		srv := provideStdLibHTTPServer(&Config{
-			ReadTimeout:  7 * time.Second,
-			WriteTimeout: 200 * time.Second,
-			IdleTimeout:  90 * time.Second,
+			ReadTimeout:  config.Duration(7 * time.Second),
+			WriteTimeout: config.Duration(200 * time.Second),
+			IdleTimeout:  config.Duration(90 * time.Second),
 		})
 
 		test.EqOp(t, 7*time.Second, srv.ReadTimeout)

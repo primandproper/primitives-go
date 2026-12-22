@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
 	"github.com/primandproper/primitives-go/v3/observability/profiling/pyroscope"
@@ -154,8 +155,8 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 
 		// The default reached the provider through the constructor's copy; the
 		// caller's config, and the block it points at, are as written.
-		test.EqOp(t, 15*time.Second, c.WithDefaults().Pyroscope.UploadRate)
-		test.EqOp(t, time.Duration(0), c.Pyroscope.UploadRate)
+		test.EqOp(t, 15*time.Second, c.WithDefaults().Pyroscope.UploadRate.Duration())
+		test.EqOp(t, time.Duration(0), c.Pyroscope.UploadRate.Duration())
 	})
 
 	T.Run("pprof with no block uses the default port and leaves the config alone", func(t *testing.T) {
@@ -177,13 +178,13 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 			ServiceName: "test-service",
 			Pyroscope: &pyroscope.Config{
 				ServerAddress: "http://localhost:4040",
-				UploadRate:    5 * time.Second,
+				UploadRate:    duration.Duration(5 * time.Second),
 			},
 		}
 		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
 		must.NoError(t, err)
 		test.NotNil(t, p)
-		test.EqOp(t, 5*time.Second, c.Pyroscope.UploadRate)
+		test.EqOp(t, 5*time.Second, c.Pyroscope.UploadRate.Duration())
 		must.NoError(t, p.Shutdown(t.Context()))
 	})
 }
@@ -201,7 +202,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 		}.WithDefaults()
 
 		test.EqOp(t, uint16(pprof.DefaultPort), cfg.Pprof.Port)
-		test.EqOp(t, time.Duration(0), cfg.Pyroscope.UploadRate)
+		test.EqOp(t, time.Duration(0), cfg.Pyroscope.UploadRate.Duration())
 	})
 
 	T.Run("never writes through the caller's pointers", func(t *testing.T) {
@@ -212,8 +213,8 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		resolved := cfg.WithDefaults()
 
-		test.EqOp(t, pyroscope.DefaultUploadRate, resolved.Pyroscope.UploadRate)
-		test.EqOp(t, time.Duration(0), block.UploadRate)
+		test.EqOp(t, pyroscope.DefaultUploadRate, resolved.Pyroscope.UploadRate.Duration())
+		test.EqOp(t, time.Duration(0), block.UploadRate.Duration())
 		test.True(t, cfg.Pyroscope == block)
 	})
 

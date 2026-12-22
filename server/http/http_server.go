@@ -217,7 +217,7 @@ func (s *APIServer) Addr(ctx context.Context) (net.Addr, error) {
 func (s *APIServer) listen(ctx context.Context) (net.Listener, error) {
 	if s.config.StartupDeadline > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.config.StartupDeadline)
+		ctx, cancel = context.WithTimeout(ctx, s.config.StartupDeadline.Duration())
 		defer cancel()
 	}
 
@@ -239,17 +239,17 @@ const (
 
 // provideStdLibHTTPServer provides an HTTP httpServer.
 func provideStdLibHTTPServer(cfg *Config) *http.Server {
-	readTO := cfg.ReadTimeout
+	readTO := cfg.ReadTimeout.Duration()
 	if readTO <= 0 {
 		readTO = readTimeout
 	}
 
-	writeTO := cfg.WriteTimeout
+	writeTO := cfg.WriteTimeout.Duration()
 	if writeTO <= 0 {
 		writeTO = writeTimeout
 	}
 
-	idleTO := cfg.IdleTimeout
+	idleTO := cfg.IdleTimeout.Duration()
 	if idleTO <= 0 {
 		idleTO = idleTimeout
 	}

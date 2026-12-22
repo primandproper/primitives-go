@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/jobs"
 
@@ -41,15 +42,15 @@ type JobConfig struct {
 	Schedule string `env:"SCHEDULE" json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	// Interval is how often the job fires, for work that belongs at a
 	// frequency rather than at an hour.
-	Interval time.Duration `env:"INTERVAL" json:"interval,omitempty" yaml:"interval,omitempty"`
+	Interval config.Duration `env:"INTERVAL" json:"interval,omitempty" yaml:"interval,omitempty"`
 	// Timeout bounds one execution. Zero falls back to the Scheduler's
 	// DefaultTimeout.
-	Timeout time.Duration `env:"TIMEOUT" json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Timeout config.Duration `env:"TIMEOUT" json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// LeaseTTL is how long the run's lock is held. Zero falls back to the
 	// Scheduler's DefaultLeaseTTL. It is not renewed while the job runs, so it
 	// must comfortably exceed the job's worst-case duration — past it, a second
 	// replica may start the same job.
-	LeaseTTL time.Duration `env:"LEASE_TTL" json:"leaseTTL,omitempty" yaml:"leaseTTL,omitempty"`
+	LeaseTTL config.Duration `env:"LEASE_TTL" json:"leaseTTL,omitempty" yaml:"leaseTTL,omitempty"`
 	// Disabled switches the job off. A disabled job is not validated, and Job
 	// does not consult it: the caller skips a disabled job rather than
 	// registering one that never fires, so it costs nothing and reports nothing.
@@ -108,9 +109,9 @@ func (cfg *JobConfig) Job(name string, run func(context.Context) error) (jobs.Jo
 	job := jobs.Job{
 		Name:       name,
 		Run:        run,
-		Interval:   cfg.Interval,
-		Timeout:    cfg.Timeout,
-		LeaseTTL:   cfg.LeaseTTL,
+		Interval:   cfg.Interval.Duration(),
+		Timeout:    cfg.Timeout.Duration(),
+		LeaseTTL:   cfg.LeaseTTL.Duration(),
 		RunOnStart: cfg.RunOnStart,
 	}
 

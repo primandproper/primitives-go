@@ -9,6 +9,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 	oauth2memory "github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/pointer"
 
@@ -31,19 +32,19 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, oauth2server.DefaultAuthorizationCodeTTL, cfg.AuthorizationCodeTTL)
-		test.EqOp(t, oauth2server.DefaultAccessTokenTTL, cfg.AccessTokenTTL)
-		test.EqOp(t, oauth2server.DefaultRefreshTokenTTL, cfg.RefreshTokenTTL)
-		test.EqOp(t, oauth2server.DefaultClientRegistrationTTL, pointer.Dereference(cfg.ClientRegistrationTTL))
-		test.EqOp(t, oauth2server.DefaultSweepInterval, pointer.Dereference(cfg.SweepInterval))
+		test.EqOp(t, oauth2server.DefaultAuthorizationCodeTTL, cfg.AuthorizationCodeTTL.Duration())
+		test.EqOp(t, oauth2server.DefaultAccessTokenTTL, cfg.AccessTokenTTL.Duration())
+		test.EqOp(t, oauth2server.DefaultRefreshTokenTTL, cfg.RefreshTokenTTL.Duration())
+		test.EqOp(t, oauth2server.DefaultClientRegistrationTTL, pointer.Dereference(cfg.ClientRegistrationTTL).Duration())
+		test.EqOp(t, oauth2server.DefaultSweepInterval, pointer.Dereference(cfg.SweepInterval).Duration())
 	})
 
 	T.Run("leaves configured values alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{AccessTokenTTL: time.Minute}.WithDefaults()
+		cfg := Config{AccessTokenTTL: config.Duration(time.Minute)}.WithDefaults()
 
-		test.EqOp(t, time.Minute, cfg.AccessTokenTTL)
+		test.EqOp(t, time.Minute, cfg.AccessTokenTTL.Duration())
 	})
 
 	// Nil is the default and a spelled zero is the off-switch, which is only
@@ -52,12 +53,12 @@ func TestConfig_WithDefaults(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
-			SweepInterval:         pointer.To(time.Duration(0)),
-			ClientRegistrationTTL: pointer.To(time.Duration(0)),
+			SweepInterval:         pointer.To(config.Duration(0)),
+			ClientRegistrationTTL: pointer.To(config.Duration(0)),
 		}.WithDefaults()
 
-		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.SweepInterval))
-		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.ClientRegistrationTTL))
+		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.SweepInterval).Duration())
+		test.EqOp(t, time.Duration(0), pointer.Dereference(cfg.ClientRegistrationTTL).Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {
@@ -82,7 +83,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("accepts the off-switch by rule rather than by omission", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Issuer: "https://auth.example", SweepInterval: pointer.To(time.Duration(0))}
+		cfg := &Config{Issuer: "https://auth.example", SweepInterval: pointer.To(config.Duration(0))}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -93,7 +94,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative interval", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Issuer: "https://auth.example", SweepInterval: pointer.To(-30 * time.Minute)}
+		cfg := &Config{Issuer: "https://auth.example", SweepInterval: pointer.To(config.Duration(-30 * time.Minute))}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -101,13 +102,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative lifetime", func(t *testing.T) {
 		t.Parallel()
 
-		test.Error(t, (&Config{AccessTokenTTL: -time.Minute}).ValidateWithContext(t.Context()))
+		test.Error(t, (&Config{AccessTokenTTL: config.Duration(-time.Minute)}).ValidateWithContext(t.Context()))
 	})
 
 	T.Run("rejects a negative registration lifetime", func(t *testing.T) {
 		t.Parallel()
 
-		test.Error(t, (&Config{ClientRegistrationTTL: pointer.To(-time.Hour)}).ValidateWithContext(t.Context()))
+		test.Error(t, (&Config{ClientRegistrationTTL: pointer.To(config.Duration(-time.Hour))}).ValidateWithContext(t.Context()))
 	})
 }
 
@@ -162,7 +163,7 @@ func TestNewStore(T *testing.T) {
 	T.Run("refuses a config that cannot validate", func(t *testing.T) {
 		t.Parallel()
 
-		store, err := NewStore(t.Context(), &Config{AccessTokenTTL: -time.Minute})
+		store, err := NewStore(t.Context(), &Config{AccessTokenTTL: config.Duration(-time.Minute)})
 		test.Error(t, err)
 		test.Nil(t, store)
 	})
@@ -187,7 +188,7 @@ func TestConfig_SweepInterval(T *testing.T) {
 		t.Parallel()
 
 		synctest.Test(t, func(t *testing.T) {
-			store, err := NewStore(t.Context(), &Config{SweepInterval: pointer.To(time.Duration(0))})
+			store, err := NewStore(t.Context(), &Config{SweepInterval: pointer.To(config.Duration(0))})
 			must.NoError(t, err)
 
 			must.NoError(t, store.CreateAuthorizationCode(t.Context(), &oauth2server.AuthorizationCode{

@@ -18,7 +18,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
@@ -30,7 +30,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              1 * time.Minute,
+			Lifetime:              config.Duration(1 * time.Minute),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -62,7 +62,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 			SameSite:              SameSiteStrict,
 		}
 
@@ -75,7 +75,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 			SameSite:              "sideways",
 		}
 
@@ -88,7 +88,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 			SameSite:              SameSiteNone,
 		}
 
@@ -101,7 +101,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{
 			Base64EncodedHashKey:  config.Secret(t.Name()),
 			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 			SameSite:              SameSiteNone,
 			SecureOnly:            true,
 		}

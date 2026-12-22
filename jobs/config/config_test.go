@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
 	pglock "github.com/primandproper/primitives-go/v3/distributedlock/postgres"
 	"github.com/primandproper/primitives-go/v3/jobs"
@@ -152,16 +153,16 @@ func TestSchedulerConfig_WithDefaults(T *testing.T) {
 		cfg := schedulerConfig().WithDefaults()
 
 		test.EqOp(t, jobs.DefaultLockKeyPrefix, cfg.Scheduler.LockKeyPrefix)
-		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.Scheduler.DefaultLeaseTTL)
+		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.Scheduler.DefaultLeaseTTL.Duration())
 	})
 
 	T.Run("leaves set fields alone", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := schedulerConfig()
-		cfg.Scheduler.DefaultLeaseTTL = time.Minute
+		cfg.Scheduler.DefaultLeaseTTL = config.Duration(time.Minute)
 
-		test.EqOp(t, time.Minute, cfg.WithDefaults().Scheduler.DefaultLeaseTTL)
+		test.EqOp(t, time.Minute, cfg.WithDefaults().Scheduler.DefaultLeaseTTL.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {

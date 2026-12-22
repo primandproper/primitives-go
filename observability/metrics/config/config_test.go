@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	"github.com/primandproper/primitives-go/v3/observability/metrics/otelgrpc"
 
 	"github.com/shoenig/test"
@@ -32,7 +33,7 @@ func TestConfig_NewMetricsProvider(T *testing.T) {
 			ServiceName: t.Name(),
 			Otel: &otelgrpc.Config{
 				CollectorEndpoint:  "localhost:4317",
-				CollectionInterval: 30 * time.Second,
+				CollectionInterval: duration.Duration(30 * time.Second),
 				Insecure:           true,
 			},
 		}

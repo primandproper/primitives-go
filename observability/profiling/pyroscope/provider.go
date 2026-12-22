@@ -73,7 +73,7 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceNam
 	pyroCfg := pyroscope.Config{
 		ApplicationName:   serviceName,
 		ServerAddress:     cfg.ServerAddress,
-		UploadRate:        cfg.UploadRate,
+		UploadRate:        cfg.UploadRate.Duration(),
 		ProfileTypes:      profileTypes,
 		Tags:              tags,
 		Logger:            nil, // disable pyroscope's own logging; we use our logger

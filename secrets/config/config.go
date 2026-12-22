@@ -19,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/secrets"
@@ -59,13 +60,13 @@ type Config struct {
 	// whose entries live this long. Leaving it unset returns the provider
 	// undecorated, so every GetSecret is a round-trip — fine for the env
 	// provider, expensive for the ones that talk to a network.
-	CacheTTL time.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
+	CacheTTL config.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
 
 	// RefreshInterval, when positive, keeps the cached entries warm in the
 	// background instead of leaving each expiry to be paid for by whichever
 	// caller arrives first. It requires CacheTTL and must be shorter than it;
 	// see secrets.WithRefresh for why.
-	RefreshInterval time.Duration `env:"REFRESH_INTERVAL" json:"refreshInterval,omitempty" yaml:"refreshInterval,omitempty"`
+	RefreshInterval config.Duration `env:"REFRESH_INTERVAL" json:"refreshInterval,omitempty" yaml:"refreshInterval,omitempty"`
 }
 
 // providers are every provider this package implements, plus the empty string,
@@ -259,7 +260,7 @@ func (cfg *Config) decorate(ctx context.Context, source secrets.SecretSource, o 
 	}
 
 	if cfg.RefreshInterval > 0 {
-		cachingOpts = append(cachingOpts, secrets.WithRefresh(ctx, cfg.RefreshInterval))
+		cachingOpts = append(cachingOpts, secrets.WithRefresh(ctx, cfg.RefreshInterval.Duration()))
 	}
 
 	// Appended last so a caller's explicit option beats what the config
@@ -271,7 +272,7 @@ func (cfg *Config) decorate(ctx context.Context, source secrets.SecretSource, o 
 	// than as a parameter, because construction itself does no I/O — the only
 	// thing there is a context for is the lifetime of the refresh goroutine, and
 	// a source built without one has nothing to cancel.
-	cached, err := secrets.NewCachingSource(source, cfg.CacheTTL, cachingOpts...) //nolint:contextcheck // ctx is carried by WithRefresh; see above.
+	cached, err := secrets.NewCachingSource(source, cfg.CacheTTL.Duration(), cachingOpts...) //nolint:contextcheck // ctx is carried by WithRefresh; see above.
 	if err != nil {
 		// The provider source was built and is about to be dropped. Nothing
 		// else holds it, so this is the only chance to release whatever client

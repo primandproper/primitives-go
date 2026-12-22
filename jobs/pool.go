@@ -509,7 +509,7 @@ func (p *Pool) invoke(ctx context.Context, payload []byte, attempt uint) (err er
 
 	if p.cfg.HandlerTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, p.cfg.HandlerTimeout)
+		ctx, cancel = context.WithTimeout(ctx, p.cfg.HandlerTimeout.Duration())
 		defer cancel()
 	}
 

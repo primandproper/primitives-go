@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/jobs"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
@@ -31,8 +32,8 @@ var errHandler = errors.New("handler exploded")
 func fastRetry(maxAttempts uint) retrycfg.Config {
 	return retrycfg.Config{
 		MaxAttempts:  maxAttempts,
-		InitialDelay: time.Millisecond,
-		MaxDelay:     2 * time.Millisecond,
+		InitialDelay: config.Duration(time.Millisecond),
+		MaxDelay:     config.Duration(2 * time.Millisecond),
 		Multiplier:   1,
 	}
 }
@@ -131,7 +132,7 @@ func TestNewPool(T *testing.T) {
 		t.Parallel()
 
 		cfg := poolConfig(1, 1)
-		cfg.HandlerTimeout = -time.Second
+		cfg.HandlerTimeout = config.Duration(-time.Second)
 
 		_, err := jobs.NewPool(t.Context(), cfg, newFakeQueue().provider, func(context.Context, []byte) error {
 			return nil
@@ -432,7 +433,7 @@ func TestPool_Run(T *testing.T) {
 		deadLetters := make(chan jobs.DeadLetter, 1)
 
 		cfg := poolConfig(1, 1)
-		cfg.HandlerTimeout = 50 * time.Millisecond
+		cfg.HandlerTimeout = config.Duration(50 * time.Millisecond)
 
 		_, q := startPool(t, cfg, func(ctx context.Context, _ []byte) error {
 			<-ctx.Done()

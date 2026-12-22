@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/duration"
+
 	"github.com/shoenig/test"
 )
 
@@ -114,6 +116,18 @@ func (d durations) WithDefaults() durations {
 	return d
 }
 
+type configDurations struct {
+	Grace *duration.Duration
+	TTL   duration.Duration
+}
+
+func (d configDurations) WithDefaults() configDurations {
+	d.TTL = duration.Duration(2 * time.Hour)
+	d.Grace = new(duration.Duration(0))
+
+	return d
+}
+
 func TestRuntimeDefaults(T *testing.T) {
 	T.Parallel()
 
@@ -127,6 +141,20 @@ func TestRuntimeDefaults(T *testing.T) {
 			"durations.Labels":   "a:1,b:2",
 			"durations.Hosts":    "x,y",
 			"durations.Timeout":  "1h30m",
+		}, got)
+	})
+
+	// Every duration in this module's configs is a config.Duration, and its
+	// String keeps the zero units; the environment reads both spellings, and
+	// the short one is the one a person writes.
+	T.Run("spells a config duration as a time.Duration", func(t *testing.T) {
+		t.Parallel()
+
+		got := runtimeDefaults([]any{configDurations{}})
+
+		test.Eq(t, map[string]string{
+			"configDurations.TTL":   "2h",
+			"configDurations.Grace": "0s",
 		}, got)
 	})
 

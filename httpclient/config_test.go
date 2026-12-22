@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -18,7 +20,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, defaultTimeout, cfg.Timeout)
+		test.EqOp(t, defaultTimeout, cfg.Timeout.Duration())
 		test.EqOp(t, defaultMaxIdleConns, cfg.MaxIdleConns)
 		test.EqOp(t, defaultMaxIdleConnsPerHost, cfg.MaxIdleConnsPerHost)
 	})
@@ -27,12 +29,12 @@ func TestConfig_WithDefaults(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
-			Timeout:             5 * time.Second,
+			Timeout:             config.Duration(5 * time.Second),
 			MaxIdleConns:        50,
 			MaxIdleConnsPerHost: 25,
 		}.WithDefaults()
 
-		test.EqOp(t, 5*time.Second, cfg.Timeout)
+		test.EqOp(t, 5*time.Second, cfg.Timeout.Duration())
 		test.EqOp(t, 50, cfg.MaxIdleConns)
 		test.EqOp(t, 25, cfg.MaxIdleConnsPerHost)
 	})
@@ -79,7 +81,7 @@ func TestConfig_Options(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Timeout:             7 * time.Second,
+			Timeout:             config.Duration(7 * time.Second),
 			MaxIdleConns:        13,
 			MaxIdleConnsPerHost: 7,
 		}
@@ -133,7 +135,7 @@ func TestConfig_Options(T *testing.T) {
 	T.Run("appended options override the config", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Timeout: 7 * time.Second}
+		cfg := &Config{Timeout: config.Duration(7 * time.Second)}
 
 		client := newClient(t, append(cfg.Options(), WithTimeout(11*time.Second))...)
 		must.NotNil(t, client)
@@ -149,7 +151,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
-			Timeout:             time.Second,
+			Timeout:             config.Duration(time.Second),
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 5,
 		}
@@ -163,7 +165,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
-			Timeout:             -time.Second,
+			Timeout:             config.Duration(-time.Second),
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 5,
 		}
@@ -177,7 +179,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
-			Timeout:             time.Second,
+			Timeout:             config.Duration(time.Second),
 			MaxIdleConns:        -1,
 			MaxIdleConnsPerHost: 5,
 		}
@@ -191,7 +193,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
-			Timeout:             time.Second,
+			Timeout:             config.Duration(time.Second),
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: -1,
 		}

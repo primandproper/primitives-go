@@ -60,7 +60,7 @@ func NewEmbedder(ctx context.Context, cfg *Config, opts ...Option) (*Embedder, e
 		return nil, errors.Wrap(err, "validating cohere embeddings config")
 	}
 
-	timeout := cfg.Timeout
+	timeout := cfg.Timeout.Duration()
 	if timeout <= 0 {
 		timeout = embeddings.DefaultRequestTimeout
 	}

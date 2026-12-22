@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/healthcheck"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -27,7 +28,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, (*routing.Router)(nil))
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
@@ -44,7 +45,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, (*routing.Router)(nil))
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
@@ -70,7 +71,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, router)
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
@@ -94,7 +95,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, router)
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
@@ -116,7 +117,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, testRouter(t))
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())

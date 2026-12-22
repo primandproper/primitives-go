@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 
@@ -44,7 +45,7 @@ func TestRegisterStore(T *testing.T) {
 	T.Run("a config that cannot validate fails the container", func(t *testing.T) {
 		t.Parallel()
 
-		i := newInjector(t, &Config{AccessTokenTTL: -time.Minute})
+		i := newInjector(t, &Config{AccessTokenTTL: config.Duration(-time.Minute)})
 		RegisterStore(i)
 
 		store, err := do.Invoke[oauth2server.Store](i)

@@ -34,7 +34,9 @@ import (
 //   - loading from the environment, loading from a file, and building by hand
 //     produce the same config when the same fields are set;
 //   - every credential is a config.Secret, and no output shows one
-//     (conformance_secrets_test.go).
+//     (conformance_secrets_test.go);
+//   - every duration is a config.Duration, never a bare time.Duration
+//     (conformance_durations_test.go).
 //
 // They live here rather than in each config package because the point is that
 // no package is exempt, and a table in one place is the only way to see that.
@@ -529,7 +531,10 @@ func fill(v reflect.Value, envPrefix string, environment map[string]string, dept
 			continue
 		}
 
-		if envName == "" || options["file"] || isLeaf(field.Type) {
+		// A config.Duration unmarshals itself from text, which makes it a leaf,
+		// but it is one setSample has a sample of: the environment and the file
+		// both write it as a duration string, and that they agree is the point.
+		if envName == "" || options["file"] || (isLeaf(field.Type) && !isDuration(field.Type)) {
 			continue
 		}
 
@@ -560,7 +565,7 @@ func setSample(v reflect.Value, field *reflect.StructField) (string, bool) {
 		return rendered, ok
 	}
 
-	if v.Type() == reflect.TypeFor[time.Duration]() {
+	if v.Type() == durationType {
 		v.SetInt(int64(7 * time.Second))
 
 		return "7s", true

@@ -94,13 +94,13 @@ func NewCookieManager(cfg *Config, opts ...Option) (*SecureCookieManager, error)
 		// Bound the MAC-protected timestamp to the configured lifetime so a
 		// captured cookie cannot be replayed past it; otherwise securecookie
 		// defaults to 30 days regardless of config.
-		sc = sc.MaxAge(int(cfg.Lifetime.Seconds()))
+		sc = sc.MaxAge(int(cfg.Lifetime.Duration().Seconds()))
 	}
 
 	return &SecureCookieManager{
 		secureCookie: sc,
 		domain:       cfg.Domain,
-		lifetime:     cfg.Lifetime,
+		lifetime:     cfg.Lifetime.Duration(),
 		sameSite:     sameSiteMode(cfg.SameSite),
 		secureOnly:   cfg.SecureOnly,
 		o11y:         observability.NewObserver("cookie_manager", o.logger, o.tracerProvider),

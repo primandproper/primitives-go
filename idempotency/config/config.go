@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database"
 	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
 	"github.com/primandproper/primitives-go/v3/errors"
@@ -40,11 +41,11 @@ type Config struct {
 	Cache cachecfg.Config `env:",init" envPrefix:"CACHE_" json:"cache,omitzero" yaml:"cache,omitempty"`
 
 	// TTL is how long a completed record stays replayable.
-	TTL time.Duration `env:"TTL" json:"ttl,omitempty" yaml:"ttl,omitempty"`
+	TTL config.Duration `env:"TTL" json:"ttl,omitempty" yaml:"ttl,omitempty"`
 	// InFlightTTL bounds how long a claim survives without completing. It is a
 	// deadline for the guarded work, not a tuning knob: set it above the worst
 	// case, since anything slower can produce a duplicate effect.
-	InFlightTTL time.Duration `env:"IN_FLIGHT_TTL" json:"inFlightTTL,omitempty" yaml:"inFlightTTL,omitempty"`
+	InFlightTTL config.Duration `env:"IN_FLIGHT_TTL" json:"inFlightTTL,omitempty" yaml:"inFlightTTL,omitempty"`
 	// MaxKeyLength is the longest client key accepted.
 	MaxKeyLength int `env:"MAX_KEY_LENGTH" json:"maxKeyLength,omitempty" yaml:"maxKeyLength,omitempty"`
 	// FailOpen runs the work when the record store cannot be read, instead of
@@ -60,11 +61,11 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // the record store's and the locker's included. It never modifies cfg.
 func (cfg Config) WithDefaults() Config {
 	if cfg.TTL == 0 {
-		cfg.TTL = idempotency.DefaultTTL
+		cfg.TTL = config.Duration(idempotency.DefaultTTL)
 	}
 
 	if cfg.InFlightTTL == 0 {
-		cfg.InFlightTTL = idempotency.DefaultInFlightTTL
+		cfg.InFlightTTL = config.Duration(idempotency.DefaultInFlightTTL)
 	}
 
 	if cfg.MaxKeyLength == 0 {
@@ -160,8 +161,8 @@ func NewManager[T any](
 
 	// Caller options are appended last so they win over anything configured.
 	return idempotency.NewManager(store, locker, append([]idempotency.Option{
-		idempotency.WithTTL(resolved.TTL),
-		idempotency.WithInFlightTTL(resolved.InFlightTTL),
+		idempotency.WithTTL(resolved.TTL.Duration()),
+		idempotency.WithInFlightTTL(resolved.InFlightTTL.Duration()),
 		idempotency.WithMaxKeyLength(resolved.MaxKeyLength),
 		idempotency.WithKeyPrefix(resolved.KeyPrefix),
 		idempotency.WithStoreFailurePolicy(policy),

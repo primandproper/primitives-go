@@ -183,7 +183,7 @@ func (l *Listener) Run() {
 		}
 	}()
 
-	backoff := l.cfg.MinReconnectBackoff
+	backoff := l.cfg.MinReconnectBackoff.Duration()
 
 	for {
 		if l.stopping() {
@@ -200,7 +200,7 @@ func (l *Listener) Run() {
 		// this, a server that drops a connection every few minutes would have
 		// the listener waiting the maximum delay by the end of the day.
 		if connected {
-			backoff = l.cfg.MinReconnectBackoff
+			backoff = l.cfg.MinReconnectBackoff.Duration()
 		}
 
 		l.o11y.Logger().WithValue(backoffKey, backoff).Error("postgres listener session ended, reconnecting", err)
@@ -209,7 +209,7 @@ func (l *Listener) Run() {
 			return
 		}
 
-		backoff = min(backoff*2, l.cfg.MaxReconnectBackoff)
+		backoff = min(backoff*2, l.cfg.MaxReconnectBackoff.Duration())
 	}
 }
 

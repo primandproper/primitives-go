@@ -25,7 +25,7 @@ func TestRegisterCookieManager(T *testing.T) {
 		cfg := &cookies.Config{
 			Base64EncodedHashKey:  config.Secret(key),
 			Base64EncodedBlockKey: config.Secret(key),
-			Lifetime:              24 * time.Hour,
+			Lifetime:              config.Duration(24 * time.Hour),
 		}
 
 		i := do.New()

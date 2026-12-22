@@ -11,6 +11,7 @@ import (
 	"time"
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
@@ -199,7 +200,7 @@ func TestConfig_NewIndex(T *testing.T) {
 				BaseURL:   srv.URL,
 				Dimension: 3,
 				Metric:    vectorsearch.DistanceCosine,
-				Timeout:   time.Second,
+				Timeout:   config.Duration(time.Second),
 			},
 		}
 
@@ -264,7 +265,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 		test.EqOp(t, pgvector.DefaultMetric, cfg.Pgvector.Metric)
 		test.EqOp(t, pgvector.DefaultMetadataColumn, cfg.Pgvector.MetadataColumn)
 		must.NotNil(t, cfg.Qdrant)
-		test.EqOp(t, qdrant.DefaultTimeout, cfg.Qdrant.Timeout)
+		test.EqOp(t, qdrant.DefaultTimeout, cfg.Qdrant.Timeout.Duration())
 		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
 	})
 
