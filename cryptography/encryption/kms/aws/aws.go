@@ -35,10 +35,21 @@ const keyIDKey = "kms.key.id"
 // some binding, not what the binding was.
 const associatedDataContextKey = "platform-go-aad"
 
-// CryptoKeyClient is the slice of the KMS client this package uses.
+// CryptoKeyClient is the slice of AWS KMS this package uses, in this module's
+// terms rather than the SDK's, so an AWS SDK release cannot change this
+// package's API. NewKeyWrapper builds one over the SDK's client when it is
+// given none; a caller holding a configured *kms.Client of its own (a custom
+// endpoint, LocalStack, a non-default credential provider) satisfies it with a
+// few lines that forward to Encrypt and Decrypt, as the package doc shows.
+//
+// keyID is a key ID, key ARN, alias name or alias ARN. encryptionContext is
+// the encryption context to bind the ciphertext to, or nil for none: the
+// KeyWrapper has already rendered its associated data into it, so an
+// implementation passes it through unchanged. Errors are returned as the
+// service reported them.
 type CryptoKeyClient interface {
-	Encrypt(ctx context.Context, params *kms.EncryptInput, optFns ...func(*kms.Options)) (*kms.EncryptOutput, error)
-	Decrypt(ctx context.Context, params *kms.DecryptInput, optFns ...func(*kms.Options)) (*kms.DecryptOutput, error)
+	Encrypt(ctx context.Context, keyID string, plaintext []byte, encryptionContext map[string]string) ([]byte, error)
+	Decrypt(ctx context.Context, keyID string, ciphertext []byte, encryptionContext map[string]string) ([]byte, error)
 }
 
 // KeyWrapper is the AWS KMS encryption.KeyWrapper implementation. It is
@@ -99,7 +110,7 @@ func NewKeyWrapper(ctx context.Context, cfg *Config, client CryptoKeyClient, opt
 			return nil, errors.Wrap(loadErr, "aws kms key wrapper: loading aws config")
 		}
 
-		client = kms.NewFromConfig(awsCfg)
+		client = &sdkClient{api: kms.NewFromConfig(awsCfg)}
 	}
 
 	return &KeyWrapper{
@@ -118,11 +129,7 @@ func (w *KeyWrapper) Wrap(ctx context.Context, key, associatedData []byte) ([]by
 
 	defer w.recordLatency(ctx, time.Now())
 
-	out, err := w.client.Encrypt(ctx, &kms.EncryptInput{
-		KeyId:             &w.keyID,
-		Plaintext:         key,
-		EncryptionContext: encryptionContext(associatedData),
-	})
+	wrapped, err := w.client.Encrypt(ctx, w.keyID, key, encryptionContext(associatedData))
 	if err != nil {
 		w.errorCounter.Add(ctx, 1)
 
@@ -131,7 +138,7 @@ func (w *KeyWrapper) Wrap(ctx context.Context, key, associatedData []byte) ([]by
 
 	w.wrapCounter.Add(ctx, 1)
 
-	return out.CiphertextBlob, nil
+	return wrapped, nil
 }
 
 func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte) ([]byte, error) {
@@ -145,11 +152,7 @@ func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte)
 	// key, rather than succeeding against whatever key it happens to name —
 	// which is the difference between a wrapped key that is ours and one that
 	// was substituted.
-	out, err := w.client.Decrypt(ctx, &kms.DecryptInput{
-		CiphertextBlob:    wrapped,
-		KeyId:             &w.keyID,
-		EncryptionContext: encryptionContext(associatedData),
-	})
+	key, err := w.client.Decrypt(ctx, w.keyID, wrapped, encryptionContext(associatedData))
 	if err != nil {
 		w.errorCounter.Add(ctx, 1)
 
@@ -162,7 +165,7 @@ func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte)
 
 	w.wrapCounter.Add(ctx, 1)
 
-	return out.Plaintext, nil
+	return key, nil
 }
 
 // encryptionContext renders associated data as the map AWS expects, or nil

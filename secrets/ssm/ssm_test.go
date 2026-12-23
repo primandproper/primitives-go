@@ -13,9 +13,6 @@ import (
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	"github.com/primandproper/primitives-go/v3/secrets"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
-	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -62,6 +59,19 @@ func TestNewSecretSource(T *testing.T) {
 		source, err := NewSecretSource(context.Background(), cfg, mc)
 		must.NoError(t, err)
 		must.NotNil(t, source)
+	})
+
+	T.Run("without a client builds one over the SDK", func(t *testing.T) {
+		t.Parallel()
+
+		// Hermetic: LoadDefaultConfig and NewFromConfig resolve configuration
+		// and build a client struct without contacting anything.
+		source, err := NewSecretSource(context.Background(), &Config{Region: "us-east-1"}, nil)
+		must.NoError(t, err)
+		must.NotNil(t, source)
+
+		_, isSDKClient := source.client.(*sdkClient)
+		test.True(t, isSDKClient)
 	})
 
 	T.Run("with error creating lookup counter", func(t *testing.T) {
@@ -169,10 +179,10 @@ func TestSSMSecretSource_GetSecret(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("nil parameter returns not-found error", func(t *testing.T) {
+	T.Run("a missing parameter is reported as not found", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{Region: "us-east-1"}
-		mc := &mockSSMClient{nilParameter: true}
+		mc := &mockSSMClient{notFound: true}
 		source, obs := newRecordingSource(t, cfg, mc)
 
 		got, err := source.GetSecret(t.Context(), "MISSING_PARAM")
@@ -243,25 +253,19 @@ func TestSSMSecretSource_Close(T *testing.T) {
 }
 
 type mockSSMClient struct {
-	value        string
-	err          error
-	lastName     string
-	nilParameter bool
+	err      error
+	value    string
+	lastName string
+	notFound bool
 }
 
-func (m *mockSSMClient) GetParameter(ctx context.Context, params *ssm.GetParameterInput, optFns ...func(*ssm.Options)) (*ssm.GetParameterOutput, error) {
-	if params.Name != nil {
-		m.lastName = aws.ToString(params.Name)
-	}
+func (m *mockSSMClient) GetParameter(_ context.Context, name string) (string, error) {
+	m.lastName = name
 	if m.err != nil {
-		return nil, m.err
+		return "", m.err
 	}
-	if m.nilParameter {
-		return &ssm.GetParameterOutput{}, nil
+	if m.notFound {
+		return "", secrets.ErrSecretNotFound
 	}
-	return &ssm.GetParameterOutput{
-		Parameter: &types.Parameter{
-			Value: aws.String(m.value),
-		},
-	}, nil
+	return m.value, nil
 }

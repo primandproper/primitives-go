@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
@@ -80,7 +81,7 @@ func posthogErrorHandler() http.Handler {
 	})
 }
 
-func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker, configModifiers ...func(config *posthog.Config)) *FeatureFlagManager {
+func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker) *FeatureFlagManager {
 	t.Helper()
 
 	cfg := &Config{
@@ -88,7 +89,7 @@ func buildTestManager(t *testing.T, cb circuitbreaking.CircuitBreaker, configMod
 		PersonalAPIKey: config.Secret(t.Name()),
 	}
 
-	ffm, err := NewFeatureFlagManager(cfg, cb, WithConfigModifiers(configModifiers...))
+	ffm, err := NewFeatureFlagManager(cfg, cb)
 	must.NoError(t, err)
 	must.NotNil(t, ffm)
 
@@ -199,24 +200,90 @@ func TestNewFeatureFlagManager(T *testing.T) {
 		test.Nil(t, actual)
 	})
 
-	T.Run("with invalid config", func(t *testing.T) {
+	T.Run("with an endpoint the SDK refuses", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
 			ProjectAPIKey:  config.Secret(t.Name()),
 			PersonalAPIKey: config.Secret(t.Name()),
+			Endpoint:       "http://[::1",
 		}
 
-		actual, err := NewFeatureFlagManager(
-			cfg,
-			cbnoop.NewCircuitBreaker(),
-			WithConfigModifiers(func(config *posthog.Config) {
-				config.Interval = -1
-			}),
-		)
+		actual, err := NewFeatureFlagManager(cfg, cbnoop.NewCircuitBreaker())
 		test.Error(t, err)
 		test.Nil(t, actual)
 	})
+}
+
+func TestNewFeatureFlagManager_pollInterval(T *testing.T) {
+	T.Parallel()
+
+	// build constructs a manager with the given options and returns the SDK
+	// config it was built from.
+	build := func(t *testing.T, opts ...Option) (*FeatureFlagManager, posthog.Config, error) {
+		t.Helper()
+
+		var (
+			seen     posthog.Config
+			observed bool
+		)
+		opts = append(opts, withSDKConfigObserver(func(c posthog.Config) {
+			seen = c
+			observed = true
+		}))
+
+		ts := httptest.NewServer(posthogFlagsHandler(testFlags))
+		t.Cleanup(ts.Close)
+
+		cfg := &Config{
+			ProjectAPIKey:  config.Secret(t.Name()),
+			PersonalAPIKey: config.Secret(t.Name()),
+			Endpoint:       ts.URL,
+		}
+
+		ffm, err := NewFeatureFlagManager(cfg, cbnoop.NewCircuitBreaker(), opts...)
+		if ffm != nil {
+			t.Cleanup(func() { test.NoError(t, ffm.Close()) })
+		}
+		if err == nil {
+			must.True(t, observed)
+		}
+
+		return ffm, seen, err
+	}
+
+	T.Run("unset keeps the SDK default", func(t *testing.T) {
+		t.Parallel()
+
+		ffm, seen, err := build(t)
+		must.NoError(t, err)
+		must.NotNil(t, ffm)
+
+		test.EqOp(t, time.Duration(0), seen.DefaultFeatureFlagsPollingInterval)
+		test.EqOp(t, t.Name(), seen.PersonalApiKey)
+		test.StrHasPrefix(t, "http://127.0.0.1", seen.Endpoint)
+	})
+
+	T.Run("reaches the SDK config", func(t *testing.T) {
+		t.Parallel()
+
+		ffm, seen, err := build(t, WithPollInterval(42*time.Second))
+		must.NoError(t, err)
+		must.NotNil(t, ffm)
+
+		test.EqOp(t, 42*time.Second, seen.DefaultFeatureFlagsPollingInterval)
+		test.Nil(t, seen.NextFeatureFlagsPollingTick)
+	})
+
+	for _, interval := range []time.Duration{0, -time.Second} {
+		T.Run(fmt.Sprintf("an interval of %s is refused", interval), func(t *testing.T) {
+			t.Parallel()
+
+			ffm, _, err := build(t, WithPollInterval(interval))
+			test.ErrorIs(t, err, ErrInvalidPollInterval)
+			test.Nil(t, ffm)
+		})
+	}
 }
 
 func TestNewFeatureFlagManager_metricInitErrors(T *testing.T) {

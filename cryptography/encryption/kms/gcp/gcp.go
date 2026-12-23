@@ -11,20 +11,27 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	kms "cloud.google.com/go/kms/apiv1"
-	"cloud.google.com/go/kms/apiv1/kmspb"
-	gax "github.com/googleapis/gax-go/v2"
 )
 
 const name = "gcp_kms_key_wrapper"
 
 const keyNameKey = "kms.key.name"
 
-// CryptoKeyClient is the slice of the Cloud KMS client this package uses.
-// Narrow because it is the seam tests substitute at, and because the real
-// client's surface is enormous next to the two calls that matter.
+// CryptoKeyClient is the slice of Cloud KMS this package uses. Narrow because
+// it is the seam tests substitute at, and because the real client's surface is
+// enormous next to the two calls that matter; written in this module's terms
+// rather than the SDK's, so a Cloud KMS SDK release cannot change this
+// package's API. NewKeyWrapper builds one over the SDK's client when it is
+// given none; a caller holding a configured *kms.KeyManagementClient of its
+// own satisfies it with a few lines that forward to Encrypt, Decrypt and
+// Close, as the package doc shows.
+//
+// keyName is the CryptoKey's full resource name. additionalAuthenticatedData
+// goes to the API as the request's AAD, unencoded, and may be nil. Errors are
+// returned as the service reported them.
 type CryptoKeyClient interface {
-	Encrypt(ctx context.Context, req *kmspb.EncryptRequest, opts ...gax.CallOption) (*kmspb.EncryptResponse, error)
-	Decrypt(ctx context.Context, req *kmspb.DecryptRequest, opts ...gax.CallOption) (*kmspb.DecryptResponse, error)
+	Encrypt(ctx context.Context, keyName string, plaintext, additionalAuthenticatedData []byte) ([]byte, error)
+	Decrypt(ctx context.Context, keyName string, ciphertext, additionalAuthenticatedData []byte) ([]byte, error)
 	Close() error
 }
 
@@ -88,7 +95,7 @@ func NewKeyWrapper(ctx context.Context, cfg *Config, client CryptoKeyClient, opt
 			return nil, errors.Wrap(kmsErr, "gcp kms key wrapper: creating client")
 		}
 
-		client = kmsClient
+		client = &sdkClient{api: kmsClient}
 	}
 
 	return &KeyWrapper{
@@ -107,11 +114,7 @@ func (w *KeyWrapper) Wrap(ctx context.Context, key, associatedData []byte) ([]by
 
 	defer w.recordLatency(ctx, time.Now())
 
-	resp, err := w.client.Encrypt(ctx, &kmspb.EncryptRequest{
-		Name:                        w.keyName,
-		Plaintext:                   key,
-		AdditionalAuthenticatedData: associatedData,
-	})
+	wrapped, err := w.client.Encrypt(ctx, w.keyName, key, associatedData)
 	if err != nil {
 		w.errorCounter.Add(ctx, 1)
 
@@ -120,7 +123,7 @@ func (w *KeyWrapper) Wrap(ctx context.Context, key, associatedData []byte) ([]by
 
 	w.wrapCounter.Add(ctx, 1)
 
-	return resp.GetCiphertext(), nil
+	return wrapped, nil
 }
 
 func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte) ([]byte, error) {
@@ -129,11 +132,7 @@ func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte)
 
 	defer w.recordLatency(ctx, time.Now())
 
-	resp, err := w.client.Decrypt(ctx, &kmspb.DecryptRequest{
-		Name:                        w.keyName,
-		Ciphertext:                  wrapped,
-		AdditionalAuthenticatedData: associatedData,
-	})
+	key, err := w.client.Decrypt(ctx, w.keyName, wrapped, associatedData)
 	if err != nil {
 		w.errorCounter.Add(ctx, 1)
 
@@ -147,7 +146,7 @@ func (w *KeyWrapper) Unwrap(ctx context.Context, wrapped, associatedData []byte)
 
 	w.wrapCounter.Add(ctx, 1)
 
-	return resp.GetPlaintext(), nil
+	return key, nil
 }
 
 // Close releases the underlying client.

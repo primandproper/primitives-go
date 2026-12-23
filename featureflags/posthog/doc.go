@@ -30,8 +30,17 @@ swallowed.
 
 The five evaluation methods and their circuit-breaker protocol come from
 featureflags/internal/openfeatureflags, embedded, and are the same code the
-launchdarkly sibling runs. WithConfigModifiers reaches posthog.Config before the
-client is built, for anything this package's Config does not name.
+launchdarkly sibling runs.
+
+WithPollInterval sets how often the client fetches flag definitions for local
+evaluation; left out, the PostHog SDK's default applies. It must be positive:
+the SDK reads zero as "use the default" and would poll without pause on a
+negative value, so NewFeatureFlagManager reports ErrInvalidPollInterval rather
+than handing on a setting it would misread.
+
+No option takes the SDK's own configuration type. A caller who needs another
+part of it gets a named option here, so that a new major version of posthog-go
+is an internal change to this package rather than a breaking one to its callers.
 
 # Close is mandatory
 

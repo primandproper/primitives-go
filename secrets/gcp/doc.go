@@ -22,6 +22,31 @@ precisely the pattern that turns a rotation into an outage. secrets.NewCachingSo
 is the decorator that gives this source a TTL, single-flight, background refresh,
 and an OnChange callback; see the secrets package for the argument.
 
+# Bringing your own client
+
+SecretVersionAccessor is written in this module's types, not the Secret Manager
+SDK's, so an SDK release cannot change this package's API. A caller that already
+holds a configured *secretmanager.Client forwards to it, keeping the not-found
+mapping:
+
+	type smClient struct{ c *secretmanager.Client }
+
+	func (s smClient) AccessSecretVersion(ctx context.Context, name string) ([]byte, error) {
+		resp, err := s.c.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name})
+		if status.Code(err) == codes.NotFound {
+			return nil, errors.Join(secrets.ErrSecretNotFound, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if resp.GetPayload().GetData() == nil {
+			return nil, secrets.ErrSecretNotFound
+		}
+		return resp.GetPayload().GetData(), nil
+	}
+
+	func (s smClient) Close() error { return s.c.Close() }
+
 # Errors
 
 A NOT_FOUND from Secret Manager, and a version that comes back with no payload,

@@ -12,10 +12,8 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
-	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
 )
 
 const (
@@ -33,9 +31,33 @@ var (
 	ErrNilHTTPClient = platformerrors.New("nil SES HTTP client")
 )
 
-// SendEmailAPI abstracts the SES v2 SendEmail call for testability.
+// SendEmailAPI is the SES v2 SendEmail call, in this module's terms rather than
+// the SDK's, so an AWS SDK release cannot change this package's API.
+// NewSESEmailer builds one over the SDK's client when it is given none; a
+// caller holding a configured *sesv2.Client of its own satisfies it with a few
+// lines that render a Message as a SendEmailInput, as the package doc shows.
+//
+// SendEmail sends msg as one simple-content message and returns the message ID
+// SES assigned it. Errors are returned as the service reported them.
 type SendEmailAPI interface {
-	SendEmail(ctx context.Context, params *sesv2.SendEmailInput, optFns ...func(*sesv2.Options)) (*sesv2.SendEmailOutput, error)
+	SendEmail(ctx context.Context, msg *Message) (string, error)
+}
+
+// Message is one outbound message as the Emailer hands it to SendEmailAPI.
+// Every address is already rendered through email.FormatAddress, display name
+// and all, so an implementation sends the strings as they are.
+type Message struct {
+	// From is the sender, rendered.
+	From string
+	// Subject is the subject line.
+	Subject string
+	// HTMLBody is the message body, as HTML.
+	HTMLBody string
+	// To holds the recipients, rendered.
+	To []string
+	// ReplyTo holds the Reply-To addresses, rendered, and is empty when the
+	// message names none.
+	ReplyTo []string
 }
 
 // Emailer uses AWS SES v2 to send email.
@@ -107,7 +129,7 @@ func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, ci
 		sendCounter:    sendCounter,
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
-		client:         sesv2.NewFromConfig(awsCfg),
+		client:         &sdkClient{api: sesv2.NewFromConfig(awsCfg)},
 		circuitBreaker: circuitBreaker,
 	}, nil
 }
@@ -128,37 +150,25 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	from := email.FormatAddress(details.FromName, details.FromAddress)
 	to := email.FormatAddress(details.ToName, details.ToAddress)
 
-	input := &sesv2.SendEmailInput{
-		FromEmailAddress: aws.String(from),
-		Destination: &types.Destination{
-			ToAddresses: []string{to},
-		},
-		Content: &types.EmailContent{
-			Simple: &types.Message{
-				Subject: &types.Content{
-					Data: aws.String(details.Subject),
-				},
-				Body: &types.Body{
-					Html: &types.Content{
-						Data: aws.String(details.HTMLContent),
-					},
-				},
-			},
-		},
+	msg := &Message{
+		From:     from,
+		To:       []string{to},
+		Subject:  details.Subject,
+		HTMLBody: details.HTMLContent,
 	}
 
 	if replyTo := details.ReplyTo(); replyTo != "" {
-		input.ReplyToAddresses = []string{replyTo}
+		msg.ReplyTo = []string{replyTo}
 	}
 
-	out, err := e.client.SendEmail(ctx, input)
+	messageID, err := e.client.SendEmail(ctx, msg)
 	if err != nil {
 		e.circuitBreaker.Failed()
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}
 
-	op.Set("email.message_id", aws.ToString(out.MessageId))
+	op.Set("email.message_id", messageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)

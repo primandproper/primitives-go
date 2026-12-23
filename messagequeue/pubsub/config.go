@@ -6,7 +6,8 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
-// Config configures a PubSub-backed pubSubConsumer.
+// Config configures the Pub/Sub providers: the project their client is built
+// for, and the project short topic and subscription names are qualified with.
 type Config struct {
 	ProjectID string `env:"PROJECT_ID" json:"projectID,omitempty" yaml:"projectID,omitempty"`
 }

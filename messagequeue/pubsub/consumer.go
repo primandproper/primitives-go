@@ -130,9 +130,17 @@ type ConsumerProvider struct {
 	consumerCacheMu sync.RWMutex
 }
 
-// NewPubSubConsumerProvider returns a ConsumerProvider for a given address.
-func NewPubSubConsumerProvider(client *pubsub.Client, opts ...Option) *ConsumerProvider {
+// NewPubSubConsumerProvider returns a ConsumerProvider for the project cfg
+// names. It builds the Pub/Sub client the provider reads through, which the
+// provider owns and Close closes; it fails if cfg does not validate or the
+// client cannot be built.
+func NewPubSubConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (*ConsumerProvider, error) {
 	o := newOptions(opts)
+
+	client, err := newClient(ctx, cfg, o)
+	if err != nil {
+		return nil, err
+	}
 
 	return &ConsumerProvider{
 		logger:          logging.EnsureLogger(o.logger),
@@ -140,10 +148,11 @@ func NewPubSubConsumerProvider(client *pubsub.Client, opts ...Option) *ConsumerP
 		metricsProvider: o.metricsProvider,
 		pubsubClient:    client,
 		consumerCache:   map[string]messagequeue.Consumer{},
-	}
+	}, nil
 }
 
-// Close closes the connection topic.
+// Close closes the Pub/Sub client the provider built. Every consumer it
+// returned reads through that client, so none of them can consume afterwards.
 func (p *ConsumerProvider) Close() {
 	if err := p.pubsubClient.Close(); err != nil {
 		p.logger.Error("closing pubsub connection", err)

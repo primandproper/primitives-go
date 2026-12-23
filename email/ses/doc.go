@@ -15,6 +15,28 @@ and the *http.Client is not consulted; that is the seam tests and callers with
 their own SES client use. With no client, the *http.Client is required, since it
 is what the SDK will be configured with.
 
+SendEmailAPI is written in this module's types, not the AWS SDK's, so an SDK
+release cannot change this package's API. A caller holding a configured
+*sesv2.Client forwards a Message to it:
+
+	type sesClient struct{ c *sesv2.Client }
+
+	func (s sesClient) SendEmail(ctx context.Context, msg *ses.Message) (string, error) {
+		out, err := s.c.SendEmail(ctx, &sesv2.SendEmailInput{
+			FromEmailAddress: &msg.From,
+			Destination:      &types.Destination{ToAddresses: msg.To},
+			ReplyToAddresses: msg.ReplyTo,
+			Content: &types.EmailContent{Simple: &types.Message{
+				Subject: &types.Content{Data: &msg.Subject},
+				Body:    &types.Body{Html: &types.Content{Data: &msg.HTMLBody}},
+			}},
+		})
+		if err != nil {
+			return "", err
+		}
+		return aws.ToString(out.MessageId), nil
+	}
+
 # What one send is
 
 SendEmail delivers one HTML message to one recipient using the simple content

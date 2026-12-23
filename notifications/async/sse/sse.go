@@ -94,8 +94,13 @@ func (n *Notifier) AcceptConnection(w http.ResponseWriter, r *http.Request, chan
 
 	n.manager.Add(ctx, channel, memberID, stream)
 
+	// Deregister first, so no new publish picks the stream up, then close it,
+	// which waits for a publish already mid-Send. Only after both may this
+	// handler return: net/http recycles w's buffer the moment it does, and a Send
+	// still writing to it would be writing into another connection's response.
 	defer func(removeCtx context.Context) {
 		n.manager.Remove(removeCtx, channel, memberID)
+		_ = stream.Close() //nolint:errcheck // an SSE stream's Close cannot fail
 	}(ctx)
 
 	// Block until the client disconnects.

@@ -4,6 +4,8 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+
+	"google.golang.org/api/option"
 )
 
 // Option configures the providers this package constructs. The zero
@@ -14,6 +16,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	clientOptions   []option.ClientOption
 }
 
 func newOptions(opts []Option) *options {
@@ -40,4 +43,13 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 // WithMetricsProvider attaches a metrics provider.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
+}
+
+// withClientOptions appends Google API client options to the ones the
+// providers build their Pub/Sub client with. It is the test seam that points a
+// provider at an emulator without the process-wide PUBSUB_EMULATOR_HOST, and it
+// stays unexported: option.ClientOption is the Google SDK's type, and no vendor
+// SDK type belongs in this package's exported API.
+func withClientOptions(clientOptions ...option.ClientOption) Option {
+	return func(o *options) { o.clientOptions = append(o.clientOptions, clientOptions...) }
 }
