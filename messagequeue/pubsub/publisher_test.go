@@ -100,8 +100,36 @@ func TestNewPubSubPublisherProvider(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		provider := NewPubSubPublisherProvider(nil, "test-project")
+		provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
 		must.NotNil(t, provider)
+		t.Cleanup(provider.Close)
+
+		test.EqOp(t, "test-project", provider.projectID)
+		test.EqOp(t, "test-project", provider.pubsubClient.Project())
+	})
+
+	T.Run("without a project ID", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubPublisherProvider(t.Context(), Config{}, offlineClientOptions())
+		test.Error(t, err)
+		test.Nil(t, provider)
+	})
+}
+
+func TestPublisherProvider_Close(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes the client the provider built", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+
+		provider.Close()
+
+		assertClientClosed(t, provider.pubsubClient)
 	})
 }
 
@@ -142,7 +170,9 @@ func TestPublisherProvider_NewPublisher(T *testing.T) {
 	T.Run("with empty topic", func(t *testing.T) {
 		t.Parallel()
 
-		provider := NewPubSubPublisherProvider(nil, "test-project")
+		provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+		t.Cleanup(provider.Close)
 
 		pub, err := provider.NewPublisher(t.Context(), "")
 		test.Nil(t, pub)
@@ -164,8 +194,7 @@ func TestPubSubPublisher_Container(T *testing.T) {
 			ctx := t.Context()
 			topicName := infra.newTopic(t)
 
-			provider := NewPubSubPublisherProvider(infra.client, infra.projectID)
-			must.NotNil(t, provider)
+			provider := infra.newPublisherProvider(t)
 
 			publisher, err := provider.NewPublisher(ctx, topicName)
 			must.NoError(t, err)
@@ -204,8 +233,7 @@ func TestPubSubPublisher_Container(T *testing.T) {
 			ctx := t.Context()
 			topicName := infra.newTopic(t)
 
-			provider := NewPubSubPublisherProvider(infra.client, infra.projectID)
-			must.NotNil(t, provider)
+			provider := infra.newPublisherProvider(t)
 
 			publisher, err := provider.NewPublisher(ctx, topicName)
 			must.NoError(t, err)
@@ -234,8 +262,7 @@ func TestPubSubPublisher_Container(T *testing.T) {
 			// Deliberately not created yet, so the first publish fails.
 			topicName := fmt.Sprintf("projects/%s/topics/topic-%s", infra.projectID, identifiers.New())
 
-			provider := NewPubSubPublisherProvider(infra.client, infra.projectID)
-			must.NotNil(t, provider)
+			provider := infra.newPublisherProvider(t)
 
 			publisher, err := provider.NewPublisher(ctx, topicName)
 			must.NoError(t, err)
@@ -259,8 +286,7 @@ func TestPubSubPublisher_Container(T *testing.T) {
 			ctx := t.Context()
 			topicName := infra.newTopic(t)
 
-			provider := NewPubSubPublisherProvider(infra.client, infra.projectID)
-			must.NotNil(t, provider)
+			provider := infra.newPublisherProvider(t)
 
 			publisher, err := provider.NewPublisher(ctx, topicName)
 			must.NoError(t, err)

@@ -20,7 +20,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/messagequeue/redis"
 	"github.com/primandproper/primitives-go/v3/messagequeue/sqs"
 
-	ps "cloud.google.com/go/pubsub/v2"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -185,14 +184,12 @@ func NewConsumerProvider(ctx context.Context, c *Config, opts ...Option) (messag
 	case string(ProviderKafka):
 		return kafka.NewKafkaConsumerProvider(c.Consumer.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
 	case string(ProviderPubSub):
-		client, clientErr := ps.NewClientWithConfig(ctx, c.Consumer.PubSub.ProjectID, &ps.ClientConfig{
-			EnableOpenTelemetryTracing: true,
-		})
-		if clientErr != nil {
-			return nil, errors.Wrap(clientErr, "establishing PubSub client")
+		p, provErr := pubsub.NewPubSubConsumerProvider(ctx, c.Consumer.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
+		if provErr != nil {
+			return nil, provErr
 		}
 
-		return pubsub.NewPubSubConsumerProvider(client, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider)), nil
+		return p, nil
 	case string(ProviderNoop):
 		return noop.NewConsumerProvider(), nil
 	default:
@@ -242,14 +239,12 @@ func NewPublisherProvider(ctx context.Context, c *Config, opts ...Option) (messa
 	case string(ProviderKafka):
 		return kafka.NewKafkaPublisherProvider(c.Publisher.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
 	case string(ProviderPubSub):
-		client, clientErr := ps.NewClientWithConfig(ctx, c.Publisher.PubSub.ProjectID, &ps.ClientConfig{
-			EnableOpenTelemetryTracing: true,
-		})
-		if clientErr != nil {
-			return nil, errors.Wrap(clientErr, "establishing PubSub client")
+		p, provErr := pubsub.NewPubSubPublisherProvider(ctx, c.Publisher.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
+		if provErr != nil {
+			return nil, provErr
 		}
 
-		return pubsub.NewPubSubPublisherProvider(client, c.Publisher.PubSub.ProjectID, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider)), nil
+		return p, nil
 	case string(ProviderNoop):
 		return noop.NewPublisherProvider(), nil
 	default:
