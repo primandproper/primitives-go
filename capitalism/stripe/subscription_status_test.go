@@ -7,7 +7,7 @@ import (
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"github.com/stripe/stripe-go/v81"
+	"github.com/stripe/stripe-go/v87"
 )
 
 func TestMapSubscriptionStatus(T *testing.T) {

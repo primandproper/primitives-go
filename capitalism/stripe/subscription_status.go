@@ -3,7 +3,7 @@ package stripe
 import (
 	"github.com/primandproper/primitives-go/v3/capitalism"
 
-	"github.com/stripe/stripe-go/v81"
+	"github.com/stripe/stripe-go/v87"
 )
 
 // subscriptionStatuses maps every subscription status Stripe documents onto

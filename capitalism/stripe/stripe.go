@@ -1,20 +1,20 @@
 package stripe
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
-	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/client"
+	"github.com/stripe/stripe-go/v87"
 )
 
 const (
@@ -56,17 +56,47 @@ type (
 	// Stripe can depend on that choice rather than on the interface every payment
 	// processor shares.
 	PaymentManager struct {
-		o11y           observability.Observer
-		encoderDecoder encoding.ServerEncoderDecoder
-		client         *client.API
-		instruments    *instruments
-		verifier       inbound.Verifier
+		o11y        observability.Observer
+		client      *stripe.Client
+		instruments *instruments
+		verifier    inbound.Verifier
+	}
+
+	// webhookEnvelope is the part of a Stripe event this package reads.
+	//
+	// It is deliberately not stripe.Event. Stripe adds properties to the event object as a
+	// backward-compatible change — `context` arrived in 2025-04-30.basil — and the SDK's
+	// struct only knows the ones that existed when it was generated, so any decoder strict
+	// enough to care turns each addition into every delivery failing. Naming only the three
+	// fields this package acts on means an envelope Stripe extends tomorrow decodes as the
+	// one it sends today; everything else stays in the payload, undecoded, for a caller
+	// that wants it.
+	webhookEnvelope struct {
+		Data *struct {
+			Object json.RawMessage `json:"object"`
+		} `json:"data"`
+		ID   string `json:"id"`
+		Type string `json:"type"`
+	}
+
+	// subscriptionPeriod is where API versions before 2025-03-31.basil put a
+	// subscription's billing period: at the top level of the subscription.
+	//
+	// stripe-go dropped the fields when Stripe moved them onto the subscription's items,
+	// but a webhook is rendered in the API version its endpoint is pinned to rather than
+	// the one the SDK was generated for, so an endpoint created before basil still sends
+	// them here and nowhere else. They are read from the raw object, beside the SDK's
+	// decode rather than through it.
+	subscriptionPeriod struct {
+		CurrentPeriodStart int64 `json:"current_period_start"`
+		CurrentPeriodEnd   int64 `json:"current_period_end"`
 	}
 )
 
 // NewPaymentManager builds a Stripe-backed PaymentManager. When cfg.APIKey is set, an API
-// client is initialized for outbound operations; when cfg.WebhookSecret is set, a verifier is
-// built for the inbound webhook path. Either half works without the other.
+// client is initialized for outbound operations, calling through the client WithHTTPClient
+// names; when cfg.WebhookSecret is set, a verifier is built for the inbound webhook path.
+// Either half works without the other.
 //
 // It takes no event handler. HandleEventWebhook returns the verified delivery as a
 // capitalism.Event, so acting on a webhook is something the caller does with a return value
@@ -86,15 +116,12 @@ func NewPaymentManager(cfg *Config, opts ...Option) (*PaymentManager, error) {
 	}
 
 	m := &PaymentManager{
-		encoderDecoder: encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON, encoding.WithLogger(o.logger), encoding.WithTracerProvider(o.tracerProvider)),
-		o11y:           observability.NewObserver(implementationName, o.logger, o.tracerProvider),
-		instruments:    instruments,
+		o11y:        observability.NewObserver(implementationName, o.logger, o.tracerProvider),
+		instruments: instruments,
 	}
 
 	if cfg.APIKey != "" {
-		sc := &client.API{}
-		sc.Init(cfg.APIKey.Reveal(), nil)
-		m.client = sc
+		m.client = newAPIClient(cfg.APIKey.Reveal(), o.httpClient, o.logger)
 	}
 
 	if cfg.WebhookSecret != "" {
@@ -148,43 +175,59 @@ func (s *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 	}
 
 	// Decoded only after verification, so nothing here ever parses bytes Stripe did not send.
-	var event stripe.Event
-	if err = s.encoderDecoder.DecodeBytes(ctx, payload, &event); err != nil {
+	//
+	// Through encoding/json rather than this module's encoding package, whose decoder rejects
+	// unknown fields. That is the right default for a request this module's own clients
+	// shape, and the wrong one for a payload a vendor extends at will: Stripe documents new
+	// properties as backward-compatible and tells integrations to ignore unfamiliar fields,
+	// and a strict decode here made one new envelope field reject every delivery until Stripe
+	// stopped retrying and disabled the endpoint. The data objects below decode the same way.
+	var event webhookEnvelope
+	if err = json.Unmarshal(payload, &event); err != nil {
 		return nil, op.Error(err, "decoding webhook event")
 	}
 
 	op.Set("stripe.event_id", event.ID).Set("stripe.event_type", event.Type)
 
-	// Every Stripe event carries a data object, but the field is a pointer and this is a
-	// public endpoint: a delivery signed under the right secret can still be shaped however
-	// its sender liked, and dereferencing on trust would turn that into a panic.
+	// Every Stripe event carries a data object, but this is a public endpoint: a delivery
+	// signed under the right secret can still be shaped however its sender liked, and
+	// dereferencing on trust would turn that into a panic. An explicit null is no more an
+	// object than an absent one.
 	var raw []byte
-	if event.Data != nil {
-		raw = event.Data.Raw
+	if event.Data != nil && len(event.Data.Object) > 0 && !bytes.Equal(event.Data.Object, []byte("null")) {
+		raw = event.Data.Object
 	}
 
-	out := &capitalism.Event{ID: event.ID, Type: string(event.Type), Payload: raw}
+	out := &capitalism.Event{ID: event.ID, Type: event.Type, Payload: raw}
 
 	switch {
-	case event.Type == stripe.EventTypePaymentIntentSucceeded:
+	case event.Type == string(stripe.EventTypePaymentIntentSucceeded):
 		var paymentIntent stripe.PaymentIntent
-		if err = s.encoderDecoder.DecodeBytes(ctx, raw, &paymentIntent); err != nil {
+		if err = json.Unmarshal(raw, &paymentIntent); err != nil {
 			return nil, op.Error(err, "decoding payment intent")
 		}
 
 		op.Set("stripe.payment_intent_id", paymentIntent.ID).
 			Set("stripe.amount", paymentIntent.Amount).
 			Set("stripe.currency", paymentIntent.Currency)
-	case strings.HasPrefix(string(event.Type), subscriptionEventPrefix):
+	case strings.HasPrefix(event.Type, subscriptionEventPrefix):
 		// Every customer.subscription.* event's data object is a Subscription, including
 		// the deleted one — Stripe reports a cancellation as a final state on the object
 		// rather than as an absence.
 		var subscription stripe.Subscription
-		if err = s.encoderDecoder.DecodeBytes(ctx, raw, &subscription); err != nil {
+		if err = json.Unmarshal(raw, &subscription); err != nil {
 			return nil, op.Error(err, "decoding subscription")
 		}
 
-		out.Subscription = subscriptionState(&subscription)
+		// A second pass over the same bytes for the period an older API version put at the
+		// top level. It cannot be one decode: stripe.Subscription has its own unmarshaller,
+		// and a struct embedding it would hand the whole object to that and fill nothing else.
+		var topLevel subscriptionPeriod
+		if err = json.Unmarshal(raw, &topLevel); err != nil {
+			return nil, op.Error(err, "decoding subscription period")
+		}
+
+		out.Subscription = subscriptionState(&subscription, topLevel)
 
 		op.Set("stripe.subscription_id", out.Subscription.ID).
 			Set("stripe.customer_id", out.Subscription.CustomerID).
@@ -222,12 +265,17 @@ func (s *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 // object depending on how the endpoint is configured — stripe-go's own unmarshaller absorbs
 // that difference, which is the reason this decodes through the SDK's type rather than
 // through a hand-rolled struct.
-func subscriptionState(subscription *stripe.Subscription) *capitalism.SubscriptionState {
+//
+// topLevel is the billing period as an endpoint pinned before 2025-03-31.basil reports it,
+// and is read only when the items report none; see subscriptionBillingPeriod.
+func subscriptionState(subscription *stripe.Subscription, topLevel subscriptionPeriod) *capitalism.SubscriptionState {
+	start, end := subscriptionBillingPeriod(subscription.Items, topLevel)
+
 	state := &capitalism.SubscriptionState{
 		ID:                 subscription.ID,
 		ProviderStatus:     string(subscription.Status),
-		CurrentPeriodStart: epochSeconds(subscription.CurrentPeriodStart),
-		CurrentPeriodEnd:   epochSeconds(subscription.CurrentPeriodEnd),
+		CurrentPeriodStart: epochSeconds(start),
+		CurrentPeriodEnd:   epochSeconds(end),
 	}
 
 	state.Status, _ = MapSubscriptionStatus(string(subscription.Status))
@@ -270,18 +318,55 @@ func subscriptionPlacement(items *stripe.SubscriptionItemList) (priceID, product
 	return agreed(prices), agreed(products)
 }
 
-// agreed is the one non-empty value every entry shares, or empty when there is none or more
+// subscriptionBillingPeriod is the period a subscription is paid through, wherever the
+// endpoint's API version put it.
+//
+// From 2025-03-31.basil Stripe reports the period on each subscription item rather than on
+// the subscription, and a webhook is rendered in the endpoint's pinned version, so both
+// shapes arrive at once from a deployment with endpoints on either side of the change. The
+// items are read first, under the rule subscriptionPlacement uses: each end is reported
+// only when every item that names one names the same one, because items billed on different
+// cycles have no single answer to "when does access lapse", and the first item's is not that
+// answer. Only when no item reports a period at all is the top level read; items that
+// disagree have reported one, and falling back past them would answer with a value from a
+// shape the payload is not in.
+func subscriptionBillingPeriod(items *stripe.SubscriptionItemList, topLevel subscriptionPeriod) (start, end int64) {
+	var starts, ends []int64
+	if items != nil {
+		for _, item := range items.Data {
+			if item == nil {
+				continue
+			}
+
+			if item.CurrentPeriodStart != 0 {
+				starts = append(starts, item.CurrentPeriodStart)
+			}
+
+			if item.CurrentPeriodEnd != 0 {
+				ends = append(ends, item.CurrentPeriodEnd)
+			}
+		}
+	}
+
+	if len(starts) == 0 && len(ends) == 0 {
+		return topLevel.CurrentPeriodStart, topLevel.CurrentPeriodEnd
+	}
+
+	return agreed(starts), agreed(ends)
+}
+
+// agreed is the one non-zero value every entry shares, or zero when there is none or more
 // than one.
-func agreed(values []string) string {
-	var out string
+func agreed[T comparable](values []T) T {
+	var out, zero T
 	for _, value := range values {
 		switch {
-		case value == "":
+		case value == zero:
 			continue
-		case out == "":
+		case out == zero:
 			out = value
 		case out != value:
-			return ""
+			return zero
 		}
 	}
 
@@ -320,16 +405,16 @@ func (s *PaymentManager) CreateCustomer(ctx context.Context, input *capitalism.C
 		return "", op.Error(ErrAPIKeyNotConfigured, "creating customer")
 	}
 
-	params := &stripe.CustomerParams{Metadata: input.Metadata}
+	params := &stripe.CustomerCreateParams{Metadata: input.Metadata}
 	if input.Email != "" {
 		params.Email = new(input.Email)
 	}
 	if input.Name != "" {
 		params.Name = new(input.Name)
 	}
-	applyRequestParams(&params.Params, ctx, input.IdempotencyKey)
+	applyRequestParams(&params.Params, input.IdempotencyKey)
 
-	customer, err := s.client.Customers.New(params)
+	customer, err := s.client.V1Customers.Create(ctx, params)
 	if err != nil {
 		return "", op.Error(err, "creating customer")
 	}
@@ -354,7 +439,7 @@ func (s *PaymentManager) CreatePaymentIntent(ctx context.Context, input *capital
 		return nil, op.Error(ErrAPIKeyNotConfigured, "creating payment intent")
 	}
 
-	params := &stripe.PaymentIntentParams{
+	params := &stripe.PaymentIntentCreateParams{
 		Amount:   new(input.Amount),
 		Currency: new(input.Currency),
 		Metadata: input.Metadata,
@@ -365,9 +450,9 @@ func (s *PaymentManager) CreatePaymentIntent(ctx context.Context, input *capital
 	if input.Description != "" {
 		params.Description = new(input.Description)
 	}
-	applyRequestParams(&params.Params, ctx, input.IdempotencyKey)
+	applyRequestParams(&params.Params, input.IdempotencyKey)
 
-	intent, err := s.client.PaymentIntents.New(params)
+	intent, err := s.client.V1PaymentIntents.Create(ctx, params)
 	if err != nil {
 		return nil, op.Error(err, "creating payment intent")
 	}
@@ -392,16 +477,16 @@ func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitali
 		return "", op.Error(ErrAPIKeyNotConfigured, "creating subscription")
 	}
 
-	params := &stripe.SubscriptionParams{
+	params := &stripe.SubscriptionCreateParams{
 		Customer: new(input.CustomerID),
-		Items: []*stripe.SubscriptionItemsParams{
+		Items: []*stripe.SubscriptionCreateItemParams{
 			{Price: new(input.PriceID)},
 		},
 		Metadata: input.Metadata,
 	}
-	applyRequestParams(&params.Params, ctx, input.IdempotencyKey)
+	applyRequestParams(&params.Params, input.IdempotencyKey)
 
-	subscription, err := s.client.Subscriptions.New(params)
+	subscription, err := s.client.V1Subscriptions.Create(ctx, params)
 	if err != nil {
 		return "", op.Error(err, "creating subscription")
 	}
@@ -411,10 +496,10 @@ func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitali
 	return subscription.ID, nil
 }
 
-// applyRequestParams attaches the context and, when provided, an idempotency key to a Stripe
-// request so a create is safely retryable.
-func applyRequestParams(p *stripe.Params, ctx context.Context, idempotencyKey string) {
-	p.Context = ctx
+// applyRequestParams attaches an idempotency key, when provided, to a Stripe request so a
+// create is safely retryable. The context is not set here: stripe-go's client takes it as
+// each call's first argument and writes it onto the params itself.
+func applyRequestParams(p *stripe.Params, idempotencyKey string) {
 	if idempotencyKey != "" {
 		p.SetIdempotencyKey(idempotencyKey)
 	}

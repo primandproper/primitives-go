@@ -10,8 +10,7 @@ import (
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/client"
+	"github.com/stripe/stripe-go/v87"
 )
 
 const (
@@ -70,7 +69,7 @@ var _ capitalism.UsageReporter = (*UsageReporter)(nil)
 // can depend on that choice rather than on the capitalism.UsageReporter seam.
 type UsageReporter struct {
 	o11y        observability.Observer
-	client      *client.API
+	client      *stripe.Client
 	instruments *instruments
 }
 
@@ -95,11 +94,8 @@ func NewUsageReporter(cfg *Config, opts ...Option) (*UsageReporter, error) {
 		return nil, err
 	}
 
-	sc := &client.API{}
-	sc.Init(cfg.APIKey.Reveal(), nil)
-
 	return &UsageReporter{
-		client:      sc,
+		client:      newAPIClient(cfg.APIKey.Reveal(), o.httpClient, o.logger),
 		o11y:        observability.NewObserver(usageImplementationName, o.logger, o.tracerProvider),
 		instruments: instruments,
 	}, nil
@@ -147,7 +143,7 @@ func (s *UsageReporter) ReportUsage(ctx context.Context, input *capitalism.Usage
 		Set("stripe.meter_event_name", input.MeterName).
 		Set("stripe.usage_quantity", input.Quantity)
 
-	params := &stripe.BillingMeterEventParams{
+	params := &stripe.BillingMeterEventCreateParams{
 		EventName: new(input.MeterName),
 		Payload:   payload,
 		// Stripe deduplicates meter events by identifier over a rolling window of
@@ -170,9 +166,9 @@ func (s *UsageReporter) ReportUsage(ctx context.Context, input *capitalism.Usage
 		params.Timestamp = new(input.OccurredAt.Unix())
 	}
 
-	applyRequestParams(&params.Params, ctx, input.IdempotencyKey)
+	applyRequestParams(&params.Params, input.IdempotencyKey)
 
-	event, err := s.client.BillingMeterEvents.New(params)
+	event, err := s.client.V1BillingMeterEvents.Create(ctx, params)
 	if err != nil {
 		return op.Error(err, "reporting usage")
 	}
