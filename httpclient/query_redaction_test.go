@@ -3,11 +3,14 @@ package httpclient
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	slogbackend "github.com/primandproper/primitives-go/v3/observability/logging/slog"
@@ -146,16 +149,159 @@ func TestExchange_errorCarriesNoQueryValues(T *testing.T) {
 		test.EqOp(t, "https://vendor.example/v1/things", urlErr.URL)
 		test.ErrorIs(t, err, cause)
 	})
+}
+
+// errVendorDown is the sentinel a caller's own wrapper carries, standing in for
+// the kind of classification a custom Doer or RoundTripper adds above the
+// *url.Error the standard client produces.
+var errVendorDown = errors.New("vendor down")
+
+// vendorError is a wrapper of a type this package has never heard of, so the
+// redaction cannot rebuild it and has to preserve it as it is.
+type vendorError struct {
+	err error
+}
+
+func (e *vendorError) Error() string        { return "vendor call failed: " + e.err.Error() }
+func (e *vendorError) Unwrap() error        { return e.err }
+func (e *vendorError) Is(target error) bool { return target == errVendorDown }
+
+func TestRedactURLError(T *testing.T) {
+	T.Parallel()
+
+	const redactedVendorURL = "https://vendor.example/v1/things"
+
+	// failure is what http.Client.Do hands back for vendorURL with userinfo in
+	// it: a *url.Error whose URL has the password starred out and the query
+	// intact.
+	failure := func() (*url.Error, error) {
+		cause := errors.New("connection reset by peer")
+
+		return &url.Error{Op: "Get", URL: "https://user:***@" + strings.TrimPrefix(vendorURL, "https://"), Err: cause}, cause
+	}
+
+	assertRedacted := func(t *testing.T, err error) {
+		t.Helper()
+
+		for _, rendered := range []string{err.Error(), fmt.Sprintf("%v", err), fmt.Sprintf("%+v", err)} {
+			test.StrNotContains(t, rendered, "SECRET")
+			test.StrNotContains(t, rendered, "user:")
+		}
+
+		var urlErr *url.Error
+		must.True(t, errors.As(err, &urlErr))
+		test.StrNotContains(t, urlErr.URL, "SECRET")
+		test.StrNotContains(t, urlErr.URL, "user:")
+	}
+
+	T.Run("a plain *url.Error", func(t *testing.T) {
+		t.Parallel()
+
+		urlErr, cause := failure()
+		redacted := redactURLError(&http.Request{}, urlErr)
+
+		assertRedacted(t, redacted)
+		test.EqOp(t, `Get "`+redactedVendorURL+`": connection reset by peer`, redacted.Error())
+		test.ErrorIs(t, redacted, cause)
+
+		var got *url.Error
+		must.True(t, errors.As(redacted, &got))
+		test.EqOp(t, redactedVendorURL, got.URL)
+		test.EqOp(t, "Get", got.Op)
+	})
+
+	T.Run("a wrapper carrying a sentinel keeps it", func(t *testing.T) {
+		t.Parallel()
+
+		urlErr, cause := failure()
+		redacted := redactURLError(&http.Request{}, &vendorError{err: urlErr})
+
+		assertRedacted(t, redacted)
+		test.EqOp(t, `vendor call failed: Get "`+redactedVendorURL+`": connection reset by peer`, redacted.Error())
+		test.ErrorIs(t, redacted, errVendorDown)
+		test.ErrorIs(t, redacted, cause)
+
+		var wrapper *vendorError
+		test.True(t, errors.As(redacted, &wrapper))
+	})
+
+	T.Run("a wrapper that already formatted the URL into its message", func(t *testing.T) {
+		t.Parallel()
+
+		urlErr, cause := failure()
+		wrapped := fmt.Errorf("calling %s: %w: %w", urlErr.URL, errVendorDown, urlErr)
+
+		redacted := redactURLError(&http.Request{}, wrapped)
+
+		assertRedacted(t, redacted)
+		test.EqOp(t, `calling `+redactedVendorURL+`: vendor down: Get "`+redactedVendorURL+`": connection reset by peer`, redacted.Error())
+		test.ErrorIs(t, redacted, errVendorDown)
+		test.ErrorIs(t, redacted, cause)
+	})
+
+	T.Run("through this module's Wrap, in every verb", func(t *testing.T) {
+		t.Parallel()
+
+		urlErr, cause := failure()
+		redacted := platformerrors.Wrap(redactURLError(&http.Request{}, &vendorError{err: urlErr}), "sending the request")
+
+		assertRedacted(t, redacted)
+		test.ErrorIs(t, redacted, errVendorDown)
+		test.ErrorIs(t, redacted, cause)
+	})
+
+	T.Run("every *url.Error in a joined error", func(t *testing.T) {
+		t.Parallel()
+
+		first, _ := failure()
+		second := &url.Error{Op: "Post", URL: "https://other.example/hook?token=SECRETTOKEN", Err: errors.New("refused")}
+
+		redacted := redactURLError(&http.Request{}, errors.Join(first, second))
+
+		assertRedacted(t, redacted)
+		test.StrContains(t, redacted.Error(), `Post "https://other.example/hook": refused`)
+	})
+
+	T.Run("net.Error resolves to the redacted copy", func(t *testing.T) {
+		t.Parallel()
+
+		urlErr, _ := failure()
+
+		var netErr net.Error
+		must.True(t, errors.As(redactURLError(&http.Request{}, &vendorError{err: urlErr}), &netErr))
+		test.StrNotContains(t, netErr.Error(), "SECRET")
+	})
 
 	T.Run("a shared *url.Error is not edited", func(t *testing.T) {
 		t.Parallel()
 
-		shared := &url.Error{Op: "Get", URL: vendorURL, Err: errors.New("boom")}
+		shared, _ := failure()
+		original := shared.URL
 
-		redacted := redactURLError(&http.Request{URL: &url.URL{}}, shared)
+		redacted := redactURLError(&http.Request{}, &vendorError{err: shared})
 
-		test.EqOp(t, vendorURL, shared.URL)
-		test.False(t, strings.Contains(redacted.Error(), "SECRET"))
+		test.EqOp(t, original, shared.URL)
+		test.StrNotContains(t, redacted.Error(), "SECRET")
+	})
+
+	T.Run("an unparseable URL falls back to the request's", func(t *testing.T) {
+		t.Parallel()
+
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, vendorURL, http.NoBody)
+		must.NoError(t, err)
+
+		redacted := redactURLError(request, &url.Error{Op: "Get", URL: "%zz?api_key=SECRETKEY", Err: errors.New("boom")})
+
+		test.StrNotContains(t, redacted.Error(), "SECRET")
+		test.StrContains(t, redacted.Error(), redactedVendorURL)
+	})
+
+	T.Run("a URL with nothing to redact is returned as it is", func(t *testing.T) {
+		t.Parallel()
+
+		wrapped := &vendorError{err: &url.Error{Op: "Get", URL: redactedVendorURL, Err: errors.New("boom")}}
+
+		test.EqOp(t, error(wrapped), redactURLError(&http.Request{}, wrapped))
 	})
 
 	T.Run("an error that is not a *url.Error is returned as it is", func(t *testing.T) {
