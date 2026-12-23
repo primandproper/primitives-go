@@ -114,6 +114,50 @@ func TestMiddleware_Replay(T *testing.T) {
 		test.EqOp(t, "true", second.Header().Get(ReplayHeader))
 	})
 
+	// Over a real server, because httptest.ResponseRecorder latches the first
+	// status it is given, 1xx included, which is the very bug this guards: the
+	// client has to see the 201 the first time, and the replay has to be it.
+	T.Run("records the final status after an informational one", func(t *testing.T) {
+		t.Parallel()
+
+		handler := newCountingHandler(func(res http.ResponseWriter, _ *http.Request) {
+			res.Header().Set("Link", "</style.css>; rel=preload")
+			res.WriteHeader(http.StatusEarlyHints)
+
+			res.Header().Set("Content-Type", "application/json")
+			res.WriteHeader(http.StatusCreated)
+			_, _ = res.Write([]byte(`{"id":"ch_1"}`))
+		})
+
+		server := httptest.NewServer(wrap(t, handler, newTestManager(t)))
+		t.Cleanup(server.Close)
+
+		send := func() (*http.Response, string) {
+			req := post(t.Context(), testKey, server.URL+"/charges", `{"amount":10}`)
+			req.RequestURI = ""
+
+			res, err := server.Client().Do(req)
+			must.NoError(t, err)
+
+			defer func() { _ = res.Body.Close() }()
+
+			body, err := io.ReadAll(res.Body)
+			must.NoError(t, err)
+
+			return res, string(body)
+		}
+
+		first, firstBody := send()
+		test.EqOp(t, http.StatusCreated, first.StatusCode)
+		test.EqOp(t, `{"id":"ch_1"}`, firstBody)
+
+		second, secondBody := send()
+		test.EqOp(t, int64(1), handler.Calls())
+		test.EqOp(t, http.StatusCreated, second.StatusCode)
+		test.EqOp(t, `{"id":"ch_1"}`, secondBody)
+		test.EqOp(t, "true", second.Header.Get(ReplayHeader))
+	})
+
 	T.Run("replays a 4xx", func(t *testing.T) {
 		t.Parallel()
 

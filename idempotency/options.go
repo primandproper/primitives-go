@@ -40,6 +40,7 @@ type (
 		ttl                time.Duration
 		inFlightTTL        time.Duration
 		maxKeyLength       int
+		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
 	}
 )
@@ -110,7 +111,29 @@ func WithRecordable[T any](recordable func(*T) bool) Option {
 	}
 }
 
-// WithStoreFailurePolicy chooses what happens when the store cannot be read.
+// WithRecordVersion sets the version stamped on every record this Manager
+// writes. A record carrying any other version reads as a miss, so the work
+// runs again rather than replaying something this binary would misread.
+//
+// Bump it whenever T changes shape in a way that matters: a field renamed,
+// retyped, or given a new meaning. The default codec, CBOR, ignores fields it
+// does not know and zero-fills the ones it cannot find, so without a bump a
+// renamed field replays every record still within its TTL with that field
+// silently zeroed. Adding a field whose zero value is a correct answer for old
+// records needs no bump.
+//
+// A non-positive version is ignored: zero is what a record decodes to when it
+// has no version at all, so it cannot be told apart from one.
+func WithRecordVersion(version int) Option {
+	return func(o *managerOptions) {
+		if version > 0 {
+			o.recordVersion = version
+		}
+	}
+}
+
+// WithStoreFailurePolicy chooses what happens when the store or the locker
+// cannot be reached. See StoreFailurePolicy.
 func WithStoreFailurePolicy(policy StoreFailurePolicy) Option {
 	return func(o *managerOptions) {
 		o.storeFailurePolicy = policy

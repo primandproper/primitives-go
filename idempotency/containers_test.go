@@ -80,7 +80,7 @@ func newRedisManager(
 }
 
 // TestIdempotency_Redis runs the behavior matrix against real redis, which is
-// the only place the gob round trip of Record[T] is actually exercised.
+// the only place the codec round trip of Record[T] is actually exercised.
 func TestIdempotency_Redis(T *testing.T) {
 	T.Parallel()
 
@@ -117,7 +117,7 @@ func TestIdempotency_Redis(T *testing.T) {
 		must.NoError(t, err)
 		must.True(t, second.Replayed)
 
-		// Every field has to survive gob, not just the scalars.
+		// Every field has to survive the codec, not just the scalars.
 		got := second.Value
 		test.EqOp(t, http.StatusCreated, got.StatusCode)
 		test.EqOp(t, `{"id":"ch_1"}`, string(got.Body))
@@ -125,6 +125,52 @@ func TestIdempotency_Redis(T *testing.T) {
 		test.SliceLen(t, 2, got.Header.Values("X-Multi"))
 		test.True(t, got.CreatedAt.Equal(value.CreatedAt))
 		test.False(t, got.Truncated)
+	})
+
+	// The real lockers and stores refuse a cancelled context, which the memory
+	// ones do not. A client disconnecting mid-work cancels the request context,
+	// and the result still has to land.
+	T.Run("records the result of a request cancelled during its work", func(t *testing.T) {
+		t.Parallel()
+
+		m := newRedisManager(t, address, "disconnect:")
+		ctx, cancel := context.WithCancel(t.Context())
+
+		_, err := m.Do(ctx, testKey, testFingerprint, func(context.Context) (*wireShaped, error) {
+			cancel()
+
+			return &wireShaped{StatusCode: http.StatusCreated}, nil
+		})
+		must.NoError(t, err)
+
+		second, err := m.Do(t.Context(), testKey, testFingerprint, func(context.Context) (*wireShaped, error) {
+			t.Error("handler ran on a replay")
+
+			return nil, nil
+		})
+		must.NoError(t, err)
+		test.True(t, second.Replayed)
+		test.EqOp(t, http.StatusCreated, second.Value.StatusCode)
+	})
+
+	T.Run("releases the claim of a request cancelled during failed work", func(t *testing.T) {
+		t.Parallel()
+
+		m := newRedisManager(t, address, "disconnect-failed:")
+		ctx, cancel := context.WithCancel(t.Context())
+
+		_, err := m.Do(ctx, testKey, testFingerprint, func(ctx context.Context) (*wireShaped, error) {
+			cancel()
+
+			return nil, ctx.Err()
+		})
+		test.ErrorIs(t, err, context.Canceled)
+
+		result, err := m.Do(t.Context(), testKey, testFingerprint, func(context.Context) (*wireShaped, error) {
+			return &wireShaped{StatusCode: http.StatusCreated}, nil
+		})
+		must.NoError(t, err)
+		test.False(t, result.Replayed)
 	})
 
 	T.Run("reports a mismatched fingerprint", func(t *testing.T) {
@@ -326,7 +372,7 @@ func TestIdempotency_RedisExpiry_InFlight(T *testing.T) {
 			CreatedAt:   time.Now().UTC(),
 			Fingerprint: testFingerprint,
 			ClaimID:     "dead-process",
-			Version:     recordVersion,
+			Version:     DefaultRecordVersion,
 			State:       StateInFlight,
 		}, cache.WithExpiry(time.Second)))
 

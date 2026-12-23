@@ -35,6 +35,7 @@ func TestNewManager(T *testing.T) {
 		test.EqOp(t, DefaultMaxKeyLength, m.maxKeyLength)
 		test.EqOp(t, DefaultKeyPrefix, m.keyPrefix)
 		test.EqOp(t, FailClosed, m.storeFailurePolicy)
+		test.EqOp(t, DefaultRecordVersion, m.recordVersion)
 	})
 
 	T.Run("rejects a nil store", func(t *testing.T) {
@@ -98,6 +99,7 @@ func TestNewManager(T *testing.T) {
 			WithMaxKeyLength(8),
 			WithKeyPrefix("p:"),
 			WithStoreFailurePolicy(FailOpen),
+			WithRecordVersion(3),
 		)
 
 		test.EqOp(t, time.Hour, m.ttl)
@@ -105,6 +107,7 @@ func TestNewManager(T *testing.T) {
 		test.EqOp(t, 8, m.maxKeyLength)
 		test.EqOp(t, "p:", m.keyPrefix)
 		test.EqOp(t, FailOpen, m.storeFailurePolicy)
+		test.EqOp(t, 3, m.recordVersion)
 	})
 
 	T.Run("ignores nil options and zero values", func(t *testing.T) {
@@ -115,11 +118,12 @@ func TestNewManager(T *testing.T) {
 		// alike. Zero is the only value that tells them apart, and it is also
 		// the one a caller reaches by accident — an unset field of their own
 		// config struct arrives here as one.
-		m := newTestManager(t, nil, WithTTL(0), WithInFlightTTL(0), WithMaxKeyLength(0), WithClock(nil))
+		m := newTestManager(t, nil, WithTTL(0), WithInFlightTTL(0), WithMaxKeyLength(0), WithClock(nil), WithRecordVersion(0))
 
 		test.EqOp(t, DefaultTTL, m.ttl)
 		test.EqOp(t, DefaultInFlightTTL, m.inFlightTTL)
 		test.EqOp(t, DefaultMaxKeyLength, m.maxKeyLength)
+		test.EqOp(t, DefaultRecordVersion, m.recordVersion)
 		test.NotNil(t, m.clock)
 	})
 }
@@ -189,7 +193,7 @@ func TestManager_Do(T *testing.T) {
 		must.NoError(t, err)
 		test.EqOp(t, StateCompleted, record.State)
 		test.EqOp(t, testFingerprint, record.Fingerprint)
-		test.EqOp(t, recordVersion, record.Version)
+		test.EqOp(t, DefaultRecordVersion, record.Version)
 	})
 
 	T.Run("replays a completed record without running the work", func(t *testing.T) {
@@ -596,6 +600,86 @@ func TestManager_Do_StoreFailure(T *testing.T) {
 		test.EqOp(t, int64(1), fn.Calls())
 	})
 
+	// The store is down, not merely unreadable: the claim cannot be written
+	// either, so there is nothing to guard the work with. FailOpen runs it
+	// anyway, once, and does not try to record a result into a store it already
+	// knows is gone.
+	T.Run("fails open when the store is entirely down", func(t *testing.T) {
+		t.Parallel()
+
+		store := downStore(cache.ErrUnavailable)
+
+		m, err := NewManager(store, newLocker(t), WithStoreFailurePolicy(FailOpen))
+		must.NoError(t, err)
+
+		errors := &countingCounter{}
+		m.storeErrorCounter = errors
+
+		fn := newCountingFn("ran anyway")
+		res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+
+		must.NoError(t, err)
+		test.False(t, res.Replayed)
+		test.EqOp(t, "ran anyway", res.Value.Name)
+		test.EqOp(t, int64(1), fn.Calls())
+		// The claim write is the only write: the commit is skipped.
+		test.SliceLen(t, 1, store.SetCalls())
+		test.SliceEmpty(t, store.DeleteCalls())
+		// Both reads and the claim write.
+		test.EqOp(t, int64(3), errors.Total())
+	})
+
+	T.Run("fails open when the locker is down", func(t *testing.T) {
+		t.Parallel()
+
+		store := newCountingStore(t)
+
+		m, err := NewManager(store, &lockerStub{err: boom}, WithStoreFailurePolicy(FailOpen))
+		must.NoError(t, err)
+
+		fn := newCountingFn("ran anyway")
+		res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+
+		must.NoError(t, err)
+		test.EqOp(t, "ran anyway", res.Value.Name)
+		test.EqOp(t, int64(1), fn.Calls())
+		// Unguarded work is not recorded: nothing was written for the key.
+		test.EqOp(t, 0, store.sets)
+	})
+
+	// Failing open is for an outage. A request that has already gone away is
+	// not one, and running its work unguarded would be the one outcome nobody
+	// configured.
+	T.Run("does not fail open for a request that is already cancelled", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(newCtxStore(t), newCtxLocker(t), WithStoreFailurePolicy(FailOpen))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		fn := newCountingFn("nope")
+		_, err = m.Do(ctx, testKey, testFingerprint, fn.run)
+
+		test.ErrorIs(t, err, context.Canceled)
+		test.EqOp(t, int64(0), fn.Calls())
+	})
+
+	T.Run("fails closed when the store is entirely down", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(downStore(cache.ErrUnavailable), newLocker(t))
+		must.NoError(t, err)
+
+		fn := newCountingFn("nope")
+		_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+
+		test.ErrorIs(t, err, ErrStoreUnavailable)
+		test.ErrorIs(t, err, cache.ErrUnavailable)
+		test.EqOp(t, int64(0), fn.Calls())
+	})
+
 	T.Run("counts store errors", func(t *testing.T) {
 		t.Parallel()
 
@@ -625,7 +709,7 @@ func TestManager_Do_RecordVersion(T *testing.T) {
 		m.staleRecordCounter = stale
 
 		old := completed(testFingerprint, "old")
-		old.Version = recordVersion + 1
+		old.Version = DefaultRecordVersion + 1
 		seed(t, m, testKey, old, time.Hour)
 
 		fn := newCountingFn("fresh")
@@ -637,6 +721,46 @@ func TestManager_Do_RecordVersion(T *testing.T) {
 		test.EqOp(t, int64(1), fn.Calls())
 		// Once for the pre-lock read, once for the re-read under the lock.
 		test.EqOp(t, int64(2), stale.Total())
+	})
+
+	// The version is the consumer's to bump: the codec ignores unknown fields
+	// and zero-fills missing ones, so a renamed field in T would otherwise
+	// replay a day of records with that field silently zeroed.
+	T.Run("a record written under one version is a miss for another", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		store := newStore(t)
+		locker := newLocker(t)
+
+		v1, err := NewManager(store, locker)
+		must.NoError(t, err)
+
+		v2, err := NewManager(store, locker, WithRecordVersion(2))
+		must.NoError(t, err)
+
+		fn := newCountingFn("v1")
+		_, err = v1.Do(ctx, testKey, testFingerprint, fn.run)
+		must.NoError(t, err)
+
+		fn.value = &payload{Name: "v2"}
+		res, err := v2.Do(ctx, testKey, testFingerprint, fn.run)
+		must.NoError(t, err)
+
+		test.False(t, res.Replayed)
+		test.EqOp(t, "v2", res.Value.Name)
+		test.EqOp(t, int64(2), fn.Calls())
+
+		record, err := store.Get(ctx, v2.storeKey(testKey))
+		must.NoError(t, err)
+		test.EqOp(t, 2, record.Version)
+
+		// And the other way: the v1 manager now reads v2's record as a miss.
+		fn.value = &payload{Name: "v1 again"}
+		res, err = v1.Do(ctx, testKey, testFingerprint, fn.run)
+		must.NoError(t, err)
+		test.False(t, res.Replayed)
+		test.EqOp(t, int64(3), fn.Calls())
 	})
 
 	T.Run("refuses a record in an unknown state", func(t *testing.T) {
@@ -976,6 +1100,9 @@ func TestManager_Do_StoreDegradation(T *testing.T) {
 
 		_, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
 
+		// Both: the sentinel is what a caller branches on, and the store's own
+		// error is how an operator tells one outage from another.
+		test.ErrorIs(t, err, ErrStoreUnavailable)
 		test.ErrorIs(t, err, boom)
 		test.EqOp(t, int64(0), fn.Calls())
 	})
@@ -1115,5 +1242,171 @@ func TestManager_FailClosed_treatsAnUnavailableStoreAsUnavailable(T *testing.T) 
 		must.Error(t, err)
 		test.ErrorIs(t, err, ErrStoreUnavailable)
 		test.ErrorIs(t, err, cache.ErrUnavailable)
+	})
+}
+
+// TestManager_Do_Disconnect covers a client going away while its work runs.
+// net/http cancels the request context, and the redis and postgres lockers
+// refuse a cancelled context, so a commit or release run on it used to fail:
+// the claim stayed for InFlightTTL and the work ran again after it. These run
+// over a locker and a store that honor their context, as the real ones do;
+// the memory ones do not, which is how this went unnoticed.
+func TestManager_Do_Disconnect(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a request cancelled after the work completes still records and replays", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(newCtxStore(t), newCtxLocker(t))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var calls int
+		res, err := m.Do(ctx, testKey, testFingerprint, func(context.Context) (*payload, error) {
+			calls++
+			cancel() // the client disconnects while the work is completing
+
+			return &payload{Name: "charged"}, nil
+		})
+		must.NoError(t, err)
+		test.EqOp(t, "charged", res.Value.Name)
+
+		record, err := m.store.Get(t.Context(), m.storeKey(testKey))
+		must.NoError(t, err)
+		test.EqOp(t, StateCompleted, record.State)
+
+		res, err = m.Do(t.Context(), testKey, testFingerprint, func(context.Context) (*payload, error) {
+			calls++
+
+			return &payload{Name: "charged again"}, nil
+		})
+		must.NoError(t, err)
+		test.True(t, res.Replayed)
+		test.EqOp(t, "charged", res.Value.Name)
+		test.EqOp(t, 1, calls)
+	})
+
+	T.Run("failed work whose request was cancelled releases the claim", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(newCtxStore(t), newCtxLocker(t))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		_, err = m.Do(ctx, testKey, testFingerprint, func(ctx context.Context) (*payload, error) {
+			cancel()
+
+			return nil, ctx.Err()
+		})
+		test.ErrorIs(t, err, context.Canceled)
+
+		// The claim is gone, so a retry runs the work rather than waiting out
+		// InFlightTTL behind ErrInFlight.
+		fn := newCountingFn("retried")
+		res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+		must.NoError(t, err)
+		test.False(t, res.Replayed)
+		test.EqOp(t, int64(1), fn.Calls())
+	})
+
+	T.Run("a panic whose request was cancelled releases the claim", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(newCtxStore(t), newCtxLocker(t))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		func() {
+			defer func() {
+				test.NotNil(t, recover())
+			}()
+
+			_, _ = m.Do(ctx, testKey, testFingerprint, func(context.Context) (*payload, error) {
+				cancel()
+				panic("boom")
+			})
+		}()
+
+		_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+		test.ErrorIs(t, err, cache.ErrNotFound)
+	})
+
+	// Detached, but not unbounded: a store that hangs must not hold the
+	// request's goroutine forever on its way out.
+	T.Run("commits on a detached context with a short deadline", func(t *testing.T) {
+		t.Parallel()
+
+		locker := newCtxLocker(t)
+		m, err := NewManager(newCtxStore(t), locker)
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		start := time.Now()
+		_, err = m.Do(ctx, testKey, testFingerprint, func(context.Context) (*payload, error) {
+			cancel()
+
+			return &payload{Name: "charged"}, nil
+		})
+		must.NoError(t, err)
+
+		contexts := locker.Contexts()
+		must.SliceLen(t, 2, contexts) // the claim, then the commit
+
+		deadline, ok := contexts[1].Deadline()
+		must.True(t, ok)
+		test.True(t, deadline.After(start))
+		test.True(t, deadline.Before(start.Add(detachedTimeout+time.Second)))
+	})
+
+	T.Run("releases on a detached context with a short deadline", func(t *testing.T) {
+		t.Parallel()
+
+		locker := newCtxLocker(t)
+		m, err := NewManager(newCtxStore(t), locker)
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		start := time.Now()
+		_, err = m.Do(ctx, testKey, testFingerprint, func(ctx context.Context) (*payload, error) {
+			cancel()
+
+			return nil, ctx.Err()
+		})
+		test.ErrorIs(t, err, context.Canceled)
+
+		contexts := locker.Contexts()
+		must.SliceLen(t, 2, contexts) // the claim, then the release
+
+		deadline, ok := contexts[1].Deadline()
+		must.True(t, ok)
+		test.True(t, deadline.After(start))
+		test.True(t, deadline.Before(start.Add(detachedTimeout+time.Second)))
+	})
+
+	// The claim is not detached: a request already gone before its work
+	// started has nothing to protect, and claiming for it would only make its
+	// retry wait.
+	T.Run("a request cancelled before the claim runs nothing", func(t *testing.T) {
+		t.Parallel()
+
+		m, err := NewManager(newCtxStore(t), newCtxLocker(t))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		fn := newCountingFn("nope")
+		_, err = m.Do(ctx, testKey, testFingerprint, fn.run)
+
+		test.ErrorIs(t, err, context.Canceled)
+		test.EqOp(t, int64(0), fn.Calls())
+
+		_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
 }
