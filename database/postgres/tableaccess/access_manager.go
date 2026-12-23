@@ -85,17 +85,78 @@ func NewManager(db *sql.DB, opts ...Option) *Manager {
 const bindCreateUserArgs = `SELECT set_config('tableaccess.create_user_username', $1, true),
        set_config('tableaccess.create_user_password', $2, true)`
 
+// quietCreateUserLogging turns down, for the rest of the transaction, the two
+// kinds of server logging that would otherwise write the password out:
+// bind-parameter logging, which records the password as bindCreateUserArgs
+// sends it whenever log_statement or log_min_duration_statement selects that
+// statement, and the statement text log_min_error_statement attaches to an
+// error. Setting log_min_error_statement to panic is the documented way to stop
+// the latter.
+//
+// Both are superuser settings unless SET on them has been granted, and a
+// provisioning role usually holds neither. Each attempt is its own block that
+// shrugs off insufficient_privilege, so a role that may not change them gets
+// the server's logging as configured rather than a failed CreateUser. What that
+// role still gets from createUserFromSettings is an error that quotes nothing
+// but the constant text of the DO block.
+//
+// It runs first so that it covers the statement carrying the password as a
+// parameter, not only the one that can fail.
+const quietCreateUserLogging = `DO $do$
+BEGIN
+	BEGIN
+		PERFORM set_config('log_parameter_max_length', '0', true);
+	EXCEPTION WHEN insufficient_privilege THEN
+		NULL;
+	END;
+
+	BEGIN
+		PERFORM set_config('log_parameter_max_length_on_error', '0', true);
+	EXCEPTION WHEN insufficient_privilege THEN
+		NULL;
+	END;
+
+	BEGIN
+		PERFORM set_config('log_min_error_statement', 'panic', true);
+	EXCEPTION WHEN insufficient_privilege THEN
+		NULL;
+	END;
+END
+$do$`
+
 // createUserFromSettings reads those settings back and quotes them server-side.
 // format's %I and %L are Postgres' own identifier and literal quoting — the same
 // job quoteIdent does here, done where the credential does not have to be spelled
 // out to get there.
+//
+// The statement EXECUTE runs has the password spelled out in it, and Postgres
+// attaches the text of a statement run under EXECUTE to any error raised from
+// it: in the error's context, which pgx exposes as PgError.Where, and in the
+// CONTEXT line of the server log. So no error is allowed out of the EXECUTE as
+// it was raised. The expected one, a name already taken, is found by reading
+// pg_roles first and raised here, before EXECUTE runs at all. Anything else the
+// EXECUTE raises — including a name taken by a concurrent caller between the
+// read and the CREATE — is caught and raised afresh with only its SQLSTATE and
+// message, which carry no statement text.
 const createUserFromSettings = `DO $do$
+DECLARE
+	new_role text := current_setting('tableaccess.create_user_username');
 BEGIN
-	EXECUTE format(
-		'CREATE USER %I WITH PASSWORD %L',
-		current_setting('tableaccess.create_user_username'),
-		current_setting('tableaccess.create_user_password')
-	);
+	IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = new_role) THEN
+		RAISE EXCEPTION USING
+			ERRCODE = 'duplicate_object',
+			MESSAGE = format('role "%s" already exists', new_role);
+	END IF;
+
+	BEGIN
+		EXECUTE format(
+			'CREATE USER %I WITH PASSWORD %L',
+			new_role,
+			current_setting('tableaccess.create_user_password')
+		);
+	EXCEPTION WHEN OTHERS THEN
+		RAISE EXCEPTION USING ERRCODE = SQLSTATE, MESSAGE = SQLERRM;
+	END;
 END
 $do$`
 
@@ -104,10 +165,30 @@ $do$`
 // the code is the only thing that separates "somebody already made this user"
 // from a connection that dropped mid-statement.
 //
-// A DO block does not swallow it: nothing here catches the exception, so
-// PL/pgSQL re-raises it with its SQLSTATE intact and the driver still hands back
-// a *pgconn.PgError carrying this code.
+// createUserFromSettings raises it itself when pg_roles already has the name,
+// and re-raises it with the SQLSTATE intact when the CREATE USER loses a race,
+// so either way the driver hands back a *pgconn.PgError carrying this code.
 const duplicateObject = "42710"
+
+// withoutStatementText clears the fields of a *pgconn.PgError in err that quote
+// statement text: Where, the context lines naming the statement an error came
+// from, and InternalQuery with its position, the text of a query the server ran
+// on the caller's behalf. CreateUser's statements are built so that neither
+// holds the password, and this is the second line behind that: an error
+// tracker or a JSON dump serializes every field, where PgError.Error() prints
+// none of these.
+//
+// The error is changed in place, so the *pgconn.PgError a caller reaches with
+// errors.As is the cleared one.
+func withoutStatementText(err error) error {
+	if pgErr, ok := stderrors.AsType[*pgconn.PgError](err); ok {
+		pgErr.Where = ""
+		pgErr.InternalQuery = ""
+		pgErr.InternalPosition = 0
+	}
+
+	return err
+}
 
 // CreateUser creates a role with the given password.
 //
@@ -147,11 +228,17 @@ func (p *Manager) CreateUser(ctx context.Context, username, password string) (er
 		}
 	}()
 
+	if _, err = tx.ExecContext(ctx, quietCreateUserLogging); err != nil {
+		return op.Error(withoutStatementText(err), "limiting create user logging")
+	}
+
 	if _, err = tx.ExecContext(ctx, bindCreateUserArgs, username, password); err != nil {
-		return op.Error(err, "binding create user arguments")
+		return op.Error(withoutStatementText(err), "binding create user arguments")
 	}
 
 	if _, err = tx.ExecContext(ctx, createUserFromSettings); err != nil {
+		err = withoutStatementText(err)
+
 		var pgErr *pgconn.PgError
 		if stderrors.As(err, &pgErr) && pgErr.Code == duplicateObject {
 			return op.Error(errors.Join(database.ErrUserAlreadyExists, err), "creating user")
@@ -161,7 +248,7 @@ func (p *Manager) CreateUser(ctx context.Context, username, password string) (er
 	}
 
 	if err = tx.Commit(); err != nil {
-		return op.Error(err, "committing create user transaction")
+		return op.Error(withoutStatementText(err), "committing create user transaction")
 	}
 
 	return nil

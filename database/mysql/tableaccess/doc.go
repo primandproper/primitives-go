@@ -24,11 +24,27 @@ onto a span attribute when query logging is on, and a directly interpolated
 password would ride out to whatever consumes those spans.
 
 MySQL has no transactional DDL to lean on the way the Postgres sibling does, and
-session variables outlive the statement that set them, so the whole sequence pins
-one connection and clears the variables before returning it to the pool.
+session variables and prepared statements outlive the statement that made them,
+so the whole sequence pins one connection and cleans both up before returning it
+to the pool. The cleanup runs on a context detached from the caller's, under a
+short deadline of its own, because a caller's deadline expiring between two
+statements is exactly when the session still holds the password and exactly
+when the caller's context can no longer reach the server. A cleanup that fails
+anyway discards the connection rather than returning it.
 Literal quoting done in Go doubles backslashes as well as quotes, which MySQL
 needs and standard SQL does not; it assumes the default SQL mode, with
 NO_BACKSLASH_ESCAPES off.
+
+# Database names in a GRANT are patterns
+
+In the database name of a database-level GRANT (GRANT ... ON db.*), MySQL reads
+`_` and `%` as wildcards, backtick-quoted or not. CreateDatabase grants its owner
+the database by escaping them, and the backslash that escapes them, inside the
+quotes, so a grant on tenant_1 reaches tenant_1 and not tenantA1. A table-level
+GRANT reads its database name literally, and GrantUserAccessToTable does not
+escape it. UserCanAccessDatabase matches the name against each stored grant
+pattern the way the server does, so it agrees with what the grant actually
+reaches.
 
 A name already taken comes back wrapping database.ErrUserAlreadyExists, but only
 after a read confirms it. MySQL spends one error number on every CREATE USER it
