@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -211,6 +212,145 @@ func TestManager_CreateUser_duplicateCarriesNoPassword(T *testing.T) {
 
 // insufficientPrivilege is the SQLSTATE for a statement the role may not run.
 const insufficientPrivilege = "42501"
+
+// queryCanceled is the SQLSTATE for a statement cancelled while it ran, by
+// statement_timeout or by a client's cancel request.
+const queryCanceled = "57014"
+
+// holdRoleCatalog takes a SHARE lock on pg_authid from a transaction of its own
+// and returns the function that releases it. SHARE lets readers through, so the
+// pg_roles check in CreateUser's DO block passes; it blocks the row insert
+// CREATE USER makes, so the call then waits inside the EXECUTE, which is the one
+// place the password is spelled out, for as long as the lock is held.
+func holdRoleCatalog(t *testing.T, ctx context.Context, db *sql.DB) func() {
+	t.Helper()
+
+	tx, err := db.BeginTx(ctx, nil)
+	must.NoError(t, err)
+
+	_, err = tx.ExecContext(ctx, `LOCK TABLE pg_catalog.pg_authid IN SHARE MODE`)
+	must.NoError(t, err)
+
+	release := func() { _ = tx.Rollback() }
+	t.Cleanup(release)
+
+	return release
+}
+
+// assertNoPasswordAfterCancel checks a cancelled CreateUser's error and the
+// server log for secret, and that the cancellation really landed in the
+// CREATE USER rather than somewhere the password never was.
+func assertNoPasswordAfterCancel(t *testing.T, ctx context.Context, pg *pgtest.Instance, err error, secret string) {
+	t.Helper()
+
+	must.Error(t, err)
+
+	var pgErr *pgconn.PgError
+	must.True(t, errors.As(err, &pgErr), must.Sprintf("not a server error: %v", err))
+	test.EqOp(t, queryCanceled, pgErr.Code, test.Sprintf("the cancellation did not keep its SQLSTATE"))
+
+	for field, value := range stringFields(pgErr) {
+		test.StrNotContains(t, value, secret, test.Sprintf("PgError.%s carried the password: %q", field, value))
+	}
+
+	test.StrNotContains(t, err.Error(), secret)
+	test.StrNotContains(t, fmt.Sprintf("%+v", err), secret)
+
+	log := serverLog(t, ctx, pg)
+
+	test.StrContains(t, log, "canceling statement due to")
+	test.SliceEmpty(t, linesContaining(log, secret), test.Sprintf("server log lines carried the password"))
+}
+
+// TestManager_CreateUser_cancelledCarriesNoPassword covers the two errors an
+// exception handler's OTHERS does not match, which PostgreSQL's documentation
+// names as query_canceled and assert_failure. CREATE USER cannot fail an
+// assertion, but it can be cancelled, by statement_timeout or by the client,
+// and a cancellation raised inside the EXECUTE carries the statement text the
+// same way any other error from there does.
+func TestManager_CreateUser_cancelledCarriesNoPassword(T *testing.T) {
+	T.Parallel()
+
+	const secret = "s3cret-c4ncel-pw"
+
+	T.Run("statement_timeout during CREATE USER", func(t *testing.T) {
+		t.Parallel()
+
+		runWithTestPostgres(t, func(ctx context.Context, pg *pgtest.Instance) {
+			release := holdRoleCatalog(t, ctx, pg.DB)
+
+			timedDB := pg.Open(t, withRuntimeParam(t, pg.ConnectionString, "statement_timeout", "500"))
+
+			err := NewManager(timedDB).CreateUser(ctx, "timedout", secret)
+			release()
+
+			assertNoPasswordAfterCancel(t, ctx, pg, err, secret)
+
+			exists, existsErr := NewManager(pg.DB).UserExists(ctx, "timedout")
+			test.NoError(t, existsErr)
+			test.False(t, exists)
+		})
+	})
+
+	T.Run("client cancel during CREATE USER", func(t *testing.T) {
+		t.Parallel()
+
+		runWithTestPostgres(t, func(ctx context.Context, pg *pgtest.Instance) {
+			release := holdRoleCatalog(t, ctx, pg.DB)
+
+			callerDB := pg.Open(t, pg.ConnectionString)
+			callCtx, cancel := context.WithCancel(ctx)
+			t.Cleanup(cancel)
+
+			result := make(chan error, 1)
+			go func() { result <- NewManager(callerDB).CreateUser(callCtx, "clientcancel", secret) }()
+
+			// Cancel only once the call is waiting on the lock, inside the DO
+			// block, so what is cancelled is the CREATE USER itself.
+			deadline := time.Now().Add(30 * time.Second)
+
+			for {
+				var waiting int
+
+				must.NoError(t, pg.DB.QueryRowContext(ctx,
+					`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%CREATE USER %I%'`,
+				).Scan(&waiting))
+
+				if waiting > 0 {
+					break
+				}
+
+				must.True(t, time.Now().Before(deadline), must.Sprintf("CreateUser never reached the lock"))
+				time.Sleep(20 * time.Millisecond)
+			}
+
+			cancel()
+			err := <-result
+			release()
+
+			// pgx answers a cancelled context by asking the server to cancel the
+			// statement, and reports both: the server's error, and the context's.
+			test.ErrorIs(t, err, context.Canceled)
+
+			assertNoPasswordAfterCancel(t, ctx, pg, err, secret)
+		})
+	})
+}
+
+// withRuntimeParam adds a server setting to a postgres:// connection string as
+// a query parameter, which pgx sends as a startup parameter.
+func withRuntimeParam(t *testing.T, connectionString, name, value string) string {
+	t.Helper()
+
+	parsed, err := url.Parse(connectionString)
+	must.NoError(t, err)
+
+	query := parsed.Query()
+	query.Set(name, value)
+	parsed.RawQuery = query.Encode()
+
+	return parsed.String()
+}
 
 // linesContaining returns the lines of log that contain needle, so a failure
 // shows the offending lines rather than the whole server log.

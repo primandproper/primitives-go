@@ -134,10 +134,26 @@ $do$`
 // it: in the error's context, which pgx exposes as PgError.Where, and in the
 // CONTEXT line of the server log. So no error is allowed out of the EXECUTE as
 // it was raised. The expected one, a name already taken, is found by reading
-// pg_roles first and raised here, before EXECUTE runs at all. Anything else the
-// EXECUTE raises — including a name taken by a concurrent caller between the
-// read and the CREATE — is caught and raised afresh with only its SQLSTATE and
-// message, which carry no statement text.
+// pg_roles first and raised here, before EXECUTE runs at all. Every error the
+// EXECUTE does raise is caught and raised afresh with only its SQLSTATE and
+// message, which carry no statement text. That includes a name taken by a
+// concurrent caller between the read and the CREATE.
+//
+// "Every" takes three conditions, not one. PL/pgSQL's OTHERS matches every
+// error except query_canceled and assert_failure, so those two are named as
+// well. query_canceled is the one that matters: statement_timeout, or a client
+// cancelling its context, interrupts a CREATE USER waiting on a lock with the
+// password still on the CONTEXT line. Trapping a cancellation is unwise only
+// when the handler carries on afterwards. This one re-raises at once with the
+// same SQLSTATE, 57014, so the caller still sees a cancellation.
+// assert_failure cannot come out of a CREATE USER, and it is named only so the
+// handler leaves no gap.
+//
+// What no handler can catch is an error that ends the session rather than the
+// statement: a FATAL, such as pg_terminate_backend hitting the CREATE USER. It
+// is raised from inside the EXECUTE like any other error, so its server log
+// entry can carry the same CONTEXT line, and nothing in SQL can intercept it.
+// On the client side, withoutStatementText still clears it from the error.
 const createUserFromSettings = `DO $do$
 DECLARE
 	new_role text := current_setting('tableaccess.create_user_username');
@@ -154,7 +170,7 @@ BEGIN
 			new_role,
 			current_setting('tableaccess.create_user_password')
 		);
-	EXCEPTION WHEN OTHERS THEN
+	EXCEPTION WHEN OTHERS OR query_canceled OR assert_failure THEN
 		RAISE EXCEPTION USING ERRCODE = SQLSTATE, MESSAGE = SQLERRM;
 	END;
 END

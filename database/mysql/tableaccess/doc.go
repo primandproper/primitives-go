@@ -46,6 +46,35 @@ escape it. UserCanAccessDatabase matches the name against each stored grant
 pattern the way the server does, so it agrees with what the grant actually
 reaches.
 
+# Grants made before the escaping
+
+Escaping applies to grants made from now on. A database whose owner was granted
+it by an earlier version of CreateDatabase still has the unescaped grant, and
+that grant still reaches every database its pattern matches. Nothing in this
+package rewrites it; an operator has to.
+
+To find them, list the database-level grants whose stored pattern has an `_` or
+`%` that no backslash escapes:
+
+	SELECT User, Host, Db FROM mysql.db WHERE Db REGEXP '(^|[^\\\\])[_%]';
+
+The pattern is spelled for the default SQL mode, where the string literal
+halves the backslashes before REGEXP sees them. SHOW GRANTS FOR 'alice'@'%'
+answers the same question for one account: an unescaped grant reads
+`tenant_1`.*, and an escaped one reads `tenant\_1`.*.
+
+For each row, grant the escaped name first and then revoke the old pattern, so
+the owner has access throughout:
+
+	GRANT ALL PRIVILEGES ON `tenant\_1`.* TO 'alice'@'%';
+	REVOKE ALL PRIVILEGES ON `tenant_1`.* FROM 'alice'@'%';
+
+REVOKE names the grant exactly as it was written, which here is unescaped. Escape
+`\` as `\\` in the GRANT as well, for a name that has one. On MySQL with
+partial_revokes on, the server already reads an unescaped wildcard literally,
+so the old grants are not over-broad there. Replacing them anyway leaves the
+server correct if partial_revokes is ever turned off.
+
 A name already taken comes back wrapping database.ErrUserAlreadyExists, but only
 after a read confirms it. MySQL spends one error number on every CREATE USER it
 declines to elaborate on, so the number alone is grounds to check rather than a

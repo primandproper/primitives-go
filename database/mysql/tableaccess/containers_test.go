@@ -124,6 +124,90 @@ func TestManager_CreateDatabase_grantsOnlyThatDatabase(T *testing.T) {
 	})
 }
 
+// unescapedGrantsQuery is the query doc.go gives operators for finding the
+// over-broad grants an earlier CreateDatabase left behind. It is spelled here
+// exactly as it is there, so the test below checks the guidance and not a
+// paraphrase of it.
+const unescapedGrantsQuery = `SELECT User, Host, Db FROM mysql.db WHERE Db REGEXP '(^|[^\\\\])[_%]'`
+
+// TestManager_CreateDatabase_operatorRemediation runs the procedure doc.go
+// prescribes for a grant made before CreateDatabase escaped the name: find it,
+// grant the escaped name, revoke the old pattern. It checks the guidance does
+// what it says, and finds nothing CreateDatabase writes now.
+func TestManager_CreateDatabase_operatorRemediation(T *testing.T) {
+	T.Parallel()
+
+	T.Run("the documented query and REVOKE and GRANT narrow an old grant", func(t *testing.T) {
+		t.Parallel()
+
+		runWithTestMySQLInstance(t, func(ctx context.Context, my *mysqltest.Instance) {
+			adminDB := my.Open(t, my.RootConnectionString(t, "allowCleartextPasswords=true"))
+			mgr := NewManager(adminDB)
+
+			const (
+				owner    = "legacyowner"
+				password = "legacy-password"
+			)
+
+			must.NoError(t, mgr.CreateUser(ctx, owner, password))
+
+			// What an earlier CreateDatabase did: the name quoted but not escaped.
+			for _, name := range []string{"tenant_1", "tenantA1"} {
+				_, err := adminDB.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %#q", name))
+				must.NoError(t, err)
+			}
+
+			_, err := adminDB.ExecContext(ctx, "GRANT ALL PRIVILEGES ON `tenant_1`.* TO 'legacyowner'@'%'")
+			must.NoError(t, err)
+
+			// And one made the current way, which the query must not report.
+			must.NoError(t, mgr.CreateDatabase(ctx, "tenant_2", owner))
+
+			found := unescapedGrants(t, ctx, adminDB)
+			test.Eq(t, []string{"legacyowner@%:tenant_1"}, found)
+
+			_, err = adminDB.ExecContext(ctx, "GRANT ALL PRIVILEGES ON `tenant\\_1`.* TO 'legacyowner'@'%'")
+			must.NoError(t, err)
+			_, err = adminDB.ExecContext(ctx, "REVOKE ALL PRIVILEGES ON `tenant_1`.* FROM 'legacyowner'@'%'")
+			must.NoError(t, err)
+
+			test.SliceEmpty(t, unescapedGrants(t, ctx, adminDB))
+
+			ownerDB := openAs(t, my, owner, password)
+
+			_, err = ownerDB.ExecContext(ctx, "CREATE TABLE `tenant_1`.`things` (id INT PRIMARY KEY)")
+			test.NoError(t, err, test.Sprintf("the owner lost the database it owns"))
+
+			_, err = ownerDB.ExecContext(ctx, "CREATE TABLE `tenantA1`.`things` (id INT PRIMARY KEY)")
+			test.Error(t, err, test.Sprintf("the old wildcard grant still reaches tenantA1"))
+		})
+	})
+}
+
+// unescapedGrants runs unescapedGrantsQuery and returns each row as
+// user@host:db.
+func unescapedGrants(t *testing.T, ctx context.Context, db *sql.DB) []string {
+	t.Helper()
+
+	rows, err := db.QueryContext(ctx, unescapedGrantsQuery)
+	must.NoError(t, err)
+
+	defer func() { must.NoError(t, rows.Close()) }()
+
+	var found []string
+
+	for rows.Next() {
+		var user, host, dbName string
+		must.NoError(t, rows.Scan(&user, &host, &dbName))
+
+		found = append(found, user+"@"+host+":"+dbName)
+	}
+
+	must.NoError(t, rows.Err())
+
+	return found
+}
+
 // quoteForTest backtick-quotes an identifier the way a test spells one in a
 // statement of its own: doubling backticks, and nothing else, which is right
 // everywhere except the database name of a database-level GRANT.
