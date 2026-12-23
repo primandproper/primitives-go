@@ -45,8 +45,8 @@ pg_roles first and raises "already exists" itself, before the EXECUTE runs. It
 re-raises whatever the EXECUTE does raise with only its SQLSTATE and message.
 The handler names query_canceled and assert_failure alongside OTHERS, because
 OTHERS matches neither, and a statement_timeout or a client cancel landing in
-the CREATE USER is a query_canceled. A cancellation still reaches the caller as
-SQLSTATE 57014. The one thing no handler can trap is a FATAL that ends the
+the CREATE USER is a query_canceled. A statement_timeout still reaches the
+caller as SQLSTATE 57014, and a client cancel as context.Canceled. The one thing no handler can trap is a FATAL that ends the
 session mid-statement, such as pg_terminate_backend, and its server log entry
 can still carry the statement. CreateUser also clears Where and InternalQuery
 on any *pgconn.PgError it returns, since an error tracker or a JSON dump

@@ -145,7 +145,10 @@ $do$`
 // cancelling its context, interrupts a CREATE USER waiting on a lock with the
 // password still on the CONTEXT line. Trapping a cancellation is unwise only
 // when the handler carries on afterwards. This one re-raises at once with the
-// same SQLSTATE, 57014, so the caller still sees a cancellation.
+// same SQLSTATE, 57014, so a statement_timeout still reaches the caller as a
+// *pgconn.PgError with that code. A client cancel reaches the caller as
+// context.Canceled, because database/sql reports the context's error rather
+// than the server's.
 // assert_failure cannot come out of a CREATE USER, and it is named only so the
 // handler leaves no gap.
 //

@@ -238,19 +238,18 @@ func holdRoleCatalog(t *testing.T, ctx context.Context, db *sql.DB) func() {
 }
 
 // assertNoPasswordAfterCancel checks a cancelled CreateUser's error and the
-// server log for secret, and that the cancellation really landed in the
+// server log for secret. cause is the server's wording for the cancellation,
+// and finding it in the log is what shows the cancel really landed in the
 // CREATE USER rather than somewhere the password never was.
-func assertNoPasswordAfterCancel(t *testing.T, ctx context.Context, pg *pgtest.Instance, err error, secret string) {
+func assertNoPasswordAfterCancel(t *testing.T, ctx context.Context, pg *pgtest.Instance, err error, secret, cause string) {
 	t.Helper()
 
 	must.Error(t, err)
 
-	var pgErr *pgconn.PgError
-	must.True(t, errors.As(err, &pgErr), must.Sprintf("not a server error: %v", err))
-	test.EqOp(t, queryCanceled, pgErr.Code, test.Sprintf("the cancellation did not keep its SQLSTATE"))
-
-	for field, value := range stringFields(pgErr) {
-		test.StrNotContains(t, value, secret, test.Sprintf("PgError.%s carried the password: %q", field, value))
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		for field, value := range stringFields(pgErr) {
+			test.StrNotContains(t, value, secret, test.Sprintf("PgError.%s carried the password: %q", field, value))
+		}
 	}
 
 	test.StrNotContains(t, err.Error(), secret)
@@ -258,8 +257,35 @@ func assertNoPasswordAfterCancel(t *testing.T, ctx context.Context, pg *pgtest.I
 
 	log := serverLog(t, ctx, pg)
 
-	test.StrContains(t, log, "canceling statement due to")
+	test.StrContains(t, log, cause)
 	test.SliceEmpty(t, linesContaining(log, secret), test.Sprintf("server log lines carried the password"))
+}
+
+// lockWaiters counts sessions waiting on a lock inside CreateUser's DO block.
+// The pattern matches the block's own text, and the wait_event_type filter
+// keeps this query, which contains the same text, from counting itself.
+func lockWaiters(t *testing.T, ctx context.Context, db *sql.DB) int {
+	t.Helper()
+
+	var waiting int
+
+	must.NoError(t, db.QueryRowContext(ctx,
+		`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%CREATE USER %I%'`,
+	).Scan(&waiting))
+
+	return waiting
+}
+
+// waitForLockWaiters waits until lockWaiters reports want.
+func waitForLockWaiters(t *testing.T, ctx context.Context, db *sql.DB, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(30 * time.Second)
+
+	for lockWaiters(t, ctx, db) != want {
+		must.True(t, time.Now().Before(deadline), must.Sprintf("never reached %d CreateUser lock waiters", want))
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // TestManager_CreateUser_cancelledCarriesNoPassword covers the two errors an
@@ -284,7 +310,13 @@ func TestManager_CreateUser_cancelledCarriesNoPassword(T *testing.T) {
 			err := NewManager(timedDB).CreateUser(ctx, "timedout", secret)
 			release()
 
-			assertNoPasswordAfterCancel(t, ctx, pg, err, secret)
+			// The re-raise keeps the cancellation's SQLSTATE, so the caller can
+			// still tell a timeout from any other failure.
+			var pgErr *pgconn.PgError
+			must.True(t, errors.As(err, &pgErr), must.Sprintf("not a server error: %v", err))
+			test.EqOp(t, queryCanceled, pgErr.Code)
+
+			assertNoPasswordAfterCancel(t, ctx, pg, err, secret, "canceling statement due to statement timeout")
 
 			exists, existsErr := NewManager(pg.DB).UserExists(ctx, "timedout")
 			test.NoError(t, existsErr)
@@ -307,32 +339,26 @@ func TestManager_CreateUser_cancelledCarriesNoPassword(T *testing.T) {
 
 			// Cancel only once the call is waiting on the lock, inside the DO
 			// block, so what is cancelled is the CREATE USER itself.
-			deadline := time.Now().Add(30 * time.Second)
-
-			for {
-				var waiting int
-
-				must.NoError(t, pg.DB.QueryRowContext(ctx,
-					`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%CREATE USER %I%'`,
-				).Scan(&waiting))
-
-				if waiting > 0 {
-					break
-				}
-
-				must.True(t, time.Now().Before(deadline), must.Sprintf("CreateUser never reached the lock"))
-				time.Sleep(20 * time.Millisecond)
-			}
+			waitForLockWaiters(t, ctx, pg.DB, 1)
 
 			cancel()
 			err := <-result
-			release()
 
-			// pgx answers a cancelled context by asking the server to cancel the
-			// statement, and reports both: the server's error, and the context's.
+			// pgx sends the server a cancel request, but database/sql reports
+			// the context's error rather than the server's, so the caller sees
+			// context.Canceled and no *pgconn.PgError.
 			test.ErrorIs(t, err, context.Canceled)
 
-			assertNoPasswordAfterCancel(t, ctx, pg, err, secret)
+			// The lock is held until the server has acted on the cancel request.
+			// Releasing it any earlier would let the CREATE USER finish instead.
+			waitForLockWaiters(t, ctx, pg.DB, 0)
+			release()
+
+			assertNoPasswordAfterCancel(t, ctx, pg, err, secret, "canceling statement due to user request")
+
+			exists, existsErr := NewManager(pg.DB).UserExists(ctx, "clientcancel")
+			test.NoError(t, existsErr)
+			test.False(t, exists)
 		})
 	})
 }
