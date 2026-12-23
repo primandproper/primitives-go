@@ -535,6 +535,16 @@ func TestToken_RefreshReuse(T *testing.T) {
 		})
 		test.EqOp(t, http.StatusBadRequest, widened.status)
 		test.EqOp(t, oauth2server.ErrorCodeInvalidScope, widened.Error)
+
+		// The refusal did not spend the token. Asking for too much is a
+		// mistake the client can correct, and a spent token would have made
+		// its corrected retry a replay that revoked the session.
+		corrected := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {narrowed.RefreshToken},
+			"scope":         {"read"},
+		})
+		test.EqOp(t, http.StatusOK, corrected.status)
 	})
 }
 

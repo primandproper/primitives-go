@@ -221,6 +221,19 @@ replayed token is refused and the copy the attacker is using keeps working, so
 the theft leaves one failed request and no other trace. What makes it worth
 doing is that a replay revokes the whole family — see RefreshToken.FamilyID.
 
+That revocation only holds if nothing can be written into the family after it,
+which is why a rotation and a code redemption are each one Store operation —
+the consume and both creates commit together or not at all — and why a revoked
+family is recorded as a fact every create checks, rather than as marks on
+whichever tokens existed at the moment. Without the first, a replay racing a
+rotation leaves the winner holding a live pair, and a store blip between the
+consume and the create turns the client's retry into a replay that signs the
+user out. See Store.
+
+A family that keeps rotating would otherwise live for ever, since every rotation
+starts a fresh refresh lifetime. WithMaxSessionLifetime bounds it from the
+family's first issuance.
+
 A replayed authorization code revokes its family too, which is RFC 6749 §4.1.2
 and is the same threat one step earlier: whoever wins the race to /token keeps a
 token pair, and the loser's replay is the only signal that there were two of
@@ -268,11 +281,12 @@ of a vendor API in this module's go.mod or in its exported surface.
 # Choosing a store
 
 oauth2server/database keeps four SQL tables, and is what a deployment wants.
-oauth2server/memory keeps four maps, and is for tests and single-process
-development. They are held to the same conformance suite,
-oauth2server/oauth2servertest, including the two cases that separate them: a
-code redeemed twice concurrently, and a record that expires between a read and
-the write that follows it.
+oauth2server/memory keeps maps behind one mutex, and is for tests and
+single-process development. They are held to the same conformance suite,
+oauth2server/oauth2servertest, including the cases that separate them: a code
+redeemed twice concurrently, a record that expires between a read and the write
+that follows it, and a redemption or rotation whose write fails after its
+consume.
 
 oauth2server/config assembles the server and the memory store from environment
 configuration, with a do.Provide registration. The provider string that chooses

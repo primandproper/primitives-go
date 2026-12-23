@@ -111,7 +111,7 @@ func (s *Server) revokeOne(ctx context.Context, op observability.Operation, clie
 		// Reported to the observer once for the family rather than once per
 		// record, and only when something was actually removed: a family the
 		// store could not write is a sign-out the deployment did not get.
-		if s.revokeFamily(ctx, op, token.FamilyID, "token revoked by its client") > 0 {
+		if s.revokeFamily(ctx, op, token.FamilyID, token.FamilyIssuedAt, "token revoked by its client") > 0 {
 			s.observeRevocation(ctx, op, token.Subject, token.FamilyID)
 		}
 

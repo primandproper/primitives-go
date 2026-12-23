@@ -99,7 +99,7 @@ func TestStore_Clock(T *testing.T) {
 		// No sleeping. The deadline is data and the clock is injected, so the
 		// case that a real server reaches after sixty seconds is reached here
 		// in none.
-		_, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, unreachableIssue(t))
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 	})
 
@@ -221,17 +221,108 @@ func TestStore_Sweeper(T *testing.T) {
 		must.NoError(t, err)
 		test.EqOp(t, int64(0), swept)
 
-		got, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash, pairFor(c, "family", time.Hour))
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
 		// And moving that clock past the deadline is what reclaims it — the
-		// same lever, in the other direction.
+		// same lever, in the other direction. The pair it minted lives an hour
+		// and stays.
 		c.advance(2 * time.Minute)
 
 		swept, err = store.Sweep(ctx)
 		must.NoError(t, err)
 		test.EqOp(t, int64(1), swept)
+	})
+
+	T.Run("a revoked family is remembered until its deadline and reclaimed after it", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		c := newFakeClock()
+		store := NewStore(WithClock(c))
+
+		_, err := store.RevokeFamily(ctx, "doomed", c.Now().Add(time.Hour))
+		must.NoError(t, err)
+
+		swept, err := store.Sweep(ctx)
+		must.NoError(t, err)
+		test.EqOp(t, int64(0), swept)
+
+		// Still refused at the deadline's last instant before it, so a sweep
+		// running inside the window cannot reopen the family.
+		c.advance(time.Hour - time.Microsecond)
+		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, codeIn(c, "doomed")), oauth2server.ErrFamilyRevoked)
+
+		// Past it, nothing the family could hold is live, so the record goes.
+		c.advance(time.Microsecond)
+
+		swept, err = store.Sweep(ctx)
+		must.NoError(t, err)
+		test.EqOp(t, int64(1), swept)
+
+		store.mu.Lock()
+		test.MapLen(t, 0, store.revoked)
+		store.mu.Unlock()
+	})
+
+	T.Run("a later revocation of a family extends its deadline and an earlier one does not shorten it", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		c := newFakeClock()
+		store := NewStore(WithClock(c))
+
+		_, err := store.RevokeFamily(ctx, "family", c.Now().Add(time.Hour))
+		must.NoError(t, err)
+		_, err = store.RevokeFamily(ctx, "family", c.Now().Add(time.Minute))
+		must.NoError(t, err)
+
+		c.advance(30 * time.Minute)
+		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, codeIn(c, "family")), oauth2server.ErrFamilyRevoked)
+	})
+
+	T.Run("a sweep reaching a lapsed registration revokes what it issued", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		c := newFakeClock()
+		store := NewStore(WithClock(c))
+
+		must.NoError(t, store.CreateClient(ctx, &oauth2server.Client{
+			CreatedAt: c.Now(),
+			ExpiresAt: c.Now().Add(time.Minute),
+			ID:        "client",
+		}))
+
+		code := codeIn(c, "family")
+		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
+
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, pairFor(c, code.FamilyID, time.Hour))
+		must.NoError(t, err)
+
+		c.advance(2 * time.Minute)
+
+		// The registration and the code are removed; the two tokens stay,
+		// revoked, for the reason Sweep keeps any revoked token.
+		swept, err := store.Sweep(ctx)
+		must.NoError(t, err)
+		test.EqOp(t, int64(2), swept)
+
+		store.mu.Lock()
+		defer store.mu.Unlock()
+
+		test.MapLen(t, 0, store.clients)
+
+		for _, token := range store.refresh {
+			test.False(t, token.RevokedAt.IsZero())
+		}
+
+		for _, token := range store.access {
+			test.False(t, token.RevokedAt.IsZero())
+		}
+
+		test.True(t, store.familyRevoked("family", c.Now()))
 	})
 
 	T.Run("no sweeper is started without a context or an interval", func(t *testing.T) {
@@ -242,4 +333,62 @@ func TestStore_Sweeper(T *testing.T) {
 		test.NotNil(t, NewStore(WithSweeper(nil, time.Minute))) //nolint:staticcheck // deliberate nil context
 		test.NotNil(t, NewStore(WithSweeper(context.Background(), 0)))
 	})
+}
+
+// unreachableIssue is an issue function for a redemption that has to be refused
+// before it is asked for anything.
+func unreachableIssue(t *testing.T) func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+	t.Helper()
+
+	return func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+		t.Error("the issue function was called for a code that should have been refused")
+
+		return nil, nil, oauth2server.ErrNilRecord
+	}
+}
+
+// pairFor is an issue function minting a pair in family for "client" that
+// lives for ttl on c.
+func pairFor(
+	c *fakeClock,
+	family string,
+	ttl time.Duration,
+) func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+	return func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+		now := c.Now()
+
+		access := &oauth2server.AccessToken{
+			IssuedAt:  now,
+			ExpiresAt: now.Add(ttl),
+			Hash:      oauth2server.Hash(family + "_access"),
+			ClientID:  "client",
+			FamilyID:  family,
+			Subject:   oauth2server.Subject{ID: "user"},
+		}
+
+		refresh := &oauth2server.RefreshToken{
+			IssuedAt:       now,
+			ExpiresAt:      now.Add(ttl),
+			FamilyIssuedAt: now,
+			Hash:           oauth2server.Hash(family + "_refresh"),
+			ClientID:       "client",
+			FamilyID:       family,
+			Subject:        oauth2server.Subject{ID: "user"},
+		}
+
+		return access, refresh, nil
+	}
+}
+
+// codeIn builds a code for "client" in family that expires a minute after c's
+// now.
+func codeIn(c *fakeClock, family string) *oauth2server.AuthorizationCode {
+	return &oauth2server.AuthorizationCode{
+		IssuedAt:  c.Now(),
+		ExpiresAt: c.Now().Add(time.Minute),
+		Hash:      oauth2server.Hash(family + "_code"),
+		ClientID:  "client",
+		FamilyID:  family,
+		Subject:   oauth2server.Subject{ID: "user"},
+	}
 }

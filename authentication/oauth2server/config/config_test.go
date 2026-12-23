@@ -2,7 +2,11 @@ package oauth2servercfg
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +20,77 @@ import (
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
+
+// redeemOnce runs one whole flow against handler — register, authorize, redeem —
+// and hands back the token response.
+func redeemOnce(t *testing.T, handler http.Handler) oauth2server.TokenResponse {
+	t.Helper()
+
+	const (
+		redirectURI = "https://client.example/callback"
+		verifier    = "0123456789012345678901234567890123456789abc"
+		formType    = "application/x-www-form-urlencoded"
+	)
+
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		return rec
+	}
+
+	registered := serve(httptest.NewRequestWithContext(t.Context(), http.MethodPost, oauth2server.PathRegister,
+		strings.NewReader(`{"redirect_uris":["`+redirectURI+`"]}`)))
+	must.EqOp(t, http.StatusCreated, registered.Code)
+
+	var reg oauth2server.RegistrationResponse
+	must.NoError(t, json.Unmarshal(registered.Body.Bytes(), &reg))
+
+	query := url.Values{
+		"response_type":         {oauth2server.ResponseTypeCode},
+		"client_id":             {reg.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {oauth2server.S256Challenge(verifier)},
+		"code_challenge_method": {oauth2server.CodeChallengeMethodS256},
+	}
+
+	authorizeReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		oauth2server.PathAuthorize+"?"+query.Encode(), http.NoBody)
+	authorizeReq.Header.Set("Content-Type", formType)
+
+	authorized := serve(authorizeReq)
+	must.EqOp(t, http.StatusFound, authorized.Code)
+
+	location, err := url.Parse(authorized.Header().Get("Location"))
+	must.NoError(t, err)
+
+	form := url.Values{
+		"grant_type":    {oauth2server.GrantTypeAuthorizationCode},
+		"client_id":     {reg.ClientID},
+		"client_secret": {reg.ClientSecret},
+		"code":          {location.Query().Get("code")},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+
+	tokenReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, oauth2server.PathToken,
+		strings.NewReader(form.Encode()))
+	tokenReq.Header.Set("Content-Type", formType)
+
+	issued := serve(tokenReq)
+	must.EqOp(t, http.StatusOK, issued.Code)
+
+	var out oauth2server.TokenResponse
+	must.NoError(t, json.Unmarshal(issued.Body.Bytes(), &out))
+
+	return out
+}
+
+// refuseIssue is the issue function for a redemption that is refused before it
+// is asked to mint anything; reaching it is a refusal too.
+func refuseIssue(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+	return nil, nil, oauth2server.ErrNilRecord
+}
 
 // testAuthenticator stands in for whatever a deployment uses to identify a
 // human. What it does is irrelevant here; that it must be supplied is the point.
@@ -110,6 +185,12 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		test.Error(t, (&Config{ClientRegistrationTTL: pointer.To(config.Duration(-time.Hour))}).ValidateWithContext(t.Context()))
 	})
+
+	T.Run("rejects a negative session lifetime rather than reading it as no bound", func(t *testing.T) {
+		t.Parallel()
+
+		test.Error(t, (&Config{MaxSessionLifetime: config.Duration(-time.Hour)}).ValidateWithContext(t.Context()))
+	})
 }
 
 func TestNewStore(T *testing.T) {
@@ -201,9 +282,9 @@ func TestConfig_SweepInterval(T *testing.T) {
 			time.Sleep(time.Hour)
 			synctest.Wait()
 
-			// Still there, expired: Consume refuses it because it is past its
+			// Still there, expired: a redemption refuses it because it is past its
 			// deadline, not because the record is gone.
-			_, err = store.ConsumeAuthorizationCode(t.Context(), oauth2server.Hash("abandoned"))
+			_, err = store.RedeemAuthorizationCode(t.Context(), oauth2server.Hash("abandoned"), refuseIssue)
 			test.ErrorIs(t, err, oauth2server.ErrExpired)
 		})
 	})
@@ -226,7 +307,7 @@ func TestConfig_SweepInterval(T *testing.T) {
 			synctest.Wait()
 
 			// Gone rather than expired: the sweeper removed the record.
-			_, err = store.ConsumeAuthorizationCode(t.Context(), oauth2server.Hash("abandoned"))
+			_, err = store.RedeemAuthorizationCode(t.Context(), oauth2server.Hash("abandoned"), refuseIssue)
 			test.ErrorIs(t, err, oauth2server.ErrNotFound)
 		})
 	})
@@ -286,6 +367,20 @@ func TestNewServer(T *testing.T) {
 		srv, err := NewServer(t.Context(), cfg, newStore(t), testAuthenticator)
 		test.Error(t, err)
 		test.Nil(t, srv)
+	})
+
+	T.Run("carries the session bound through", func(t *testing.T) {
+		t.Parallel()
+
+		// A minute, which is shorter than the access token lifetime, so the
+		// first pair is cut short to it — visible in expires_in without moving
+		// a clock.
+		cfg := &Config{Issuer: "https://auth.example", MaxSessionLifetime: config.Duration(time.Minute)}
+
+		srv, err := NewServer(t.Context(), cfg, newStore(t), testAuthenticator)
+		must.NoError(t, err)
+
+		test.EqOp(t, int64(time.Minute.Seconds()), redeemOnce(t, srv.Handler()).ExpiresIn)
 	})
 
 	T.Run("passed-through options win over the config", func(t *testing.T) {

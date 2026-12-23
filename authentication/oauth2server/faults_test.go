@@ -90,7 +90,7 @@ func TestServer_StoreFailures(T *testing.T) {
 		reg := h.registerConfidential()
 		code := h.codeFrom(h.authorize(authorizeParams(reg.ClientID), login()))
 
-		faults.breaks(methodConsumeCode, errStoreDown)
+		faults.breaks(methodRedeemCode, errStoreDown)
 
 		out := h.token(reg.ClientID, reg.ClientSecret, url.Values{
 			"grant_type":    {oauth2server.GrantTypeAuthorizationCode},
@@ -116,32 +116,12 @@ func TestServer_StoreFailures(T *testing.T) {
 		reg := h.registerConfidential()
 		code := h.codeFrom(h.authorize(authorizeParams(reg.ClientID), login()))
 
-		faults.breaks(methodCreateAccessToken, errStoreDown)
+		faults.breaks(methodRedeemCodeWrite, errStoreDown)
 
 		out := h.redeem(reg, code)
 		test.EqOp(t, http.StatusInternalServerError, out.status)
 		test.EqOp(t, oauth2server.ErrorCodeServerError, out.Error)
 		test.EqOp(t, "", out.AccessToken)
-	})
-
-	T.Run("a refresh token that cannot be stored leaves a session that expires", func(t *testing.T) {
-		t.Parallel()
-
-		faults := newFaultStore()
-		h := newStoreHarness(t, faults)
-
-		reg := h.registerConfidential()
-		code := h.codeFrom(h.authorize(authorizeParams(reg.ClientID), login()))
-
-		faults.breaks(methodCreateRefreshToken, errStoreDown)
-
-		out := h.redeem(reg, code)
-
-		// The access token was written before the refresh token and survives
-		// the failure, which is the ordering issueTokenPair documents: the
-		// worst outcome here is a session that ends in fifteen minutes, not a
-		// client holding a refresh token for a session it was never given.
-		test.EqOp(t, http.StatusInternalServerError, out.status)
 		test.EqOp(t, "", out.RefreshToken)
 	})
 
@@ -154,7 +134,7 @@ func TestServer_StoreFailures(T *testing.T) {
 		reg := h.registerConfidential()
 		tokens := h.exchange(reg)
 
-		faults.breaks(methodConsumeRefresh, errStoreDown)
+		faults.breaks(methodRotateRefresh, errStoreDown)
 
 		out := h.token(reg.ClientID, reg.ClientSecret, url.Values{
 			"grant_type":    {oauth2server.GrantTypeRefreshToken},
@@ -174,11 +154,12 @@ func TestServer_StoreFailures(T *testing.T) {
 		reg := h.registerConfidential()
 		tokens := h.exchange(reg)
 
-		faults.breaks(methodCreateAccessToken, errStoreDown)
+		faults.breaks(methodRotateRefreshWrite, errStoreDown)
 
-		// The previous refresh token has already been spent by the time this
-		// fails, which is what makes it a 500 rather than something the client
-		// can retry: there is no longer a credential to retry with.
+		// A 500, and one the client can act on the ordinary way: the consume
+		// and the write are one operation, so the refresh token it presented
+		// is still unspent and a retry is a rotation rather than a replay.
+		// TestServer_StoreBlips is the retry.
 		out := h.token(reg.ClientID, reg.ClientSecret, url.Values{
 			"grant_type":    {oauth2server.GrantTypeRefreshToken},
 			"refresh_token": {tokens.RefreshToken},
@@ -307,6 +288,104 @@ func TestServer_StoreFailures(T *testing.T) {
 		// A resource server branching on ErrNotFound would answer 401 and send
 		// a live session back through a login it does not need.
 		test.False(t, stderrors.Is(err, oauth2server.ErrNotFound))
+	})
+}
+
+// A store that fails once, between the consume and the create. Before the
+// composites this signed the user out: the retry presented a credential the
+// failed request had already spent, which is a replay, and the family went.
+func TestServer_StoreBlips(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a rotation that fails once can be retried, and the session survives", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+
+		refresh := func() *tokenResponse {
+			return h.token(reg.ClientID, reg.ClientSecret, url.Values{
+				"grant_type":    {oauth2server.GrantTypeRefreshToken},
+				"refresh_token": {tokens.RefreshToken},
+			})
+		}
+
+		faults.breaksOnce(methodRotateRefreshWrite, errStoreDown)
+
+		failed := refresh()
+		must.EqOp(t, http.StatusInternalServerError, failed.status)
+		must.EqOp(t, oauth2server.ErrorCodeServerError, failed.Error)
+
+		// The same refresh token, presented again, as a client told 500 does.
+		retried := refresh()
+		must.EqOp(t, http.StatusOK, retried.status)
+		test.NotEq(t, "", retried.AccessToken)
+		test.NotEq(t, tokens.RefreshToken, retried.RefreshToken)
+
+		// And the family was not revoked: the access token minted before the
+		// blip still authenticates, and the one the retry rotated to rotates
+		// in turn.
+		_, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+		test.NoError(t, err)
+
+		_, err = h.server.Authenticate(t.Context(), retried.AccessToken)
+		test.NoError(t, err)
+
+		next := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {retried.RefreshToken},
+		})
+		test.EqOp(t, http.StatusOK, next.status)
+	})
+
+	T.Run("a code redemption that fails once can be retried, and the session survives", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+
+		reg := h.registerConfidential()
+		code := h.codeFrom(h.authorize(authorizeParams(reg.ClientID), login()))
+
+		faults.breaksOnce(methodRedeemCodeWrite, errStoreDown)
+
+		failed := h.redeem(reg, code)
+		must.EqOp(t, http.StatusInternalServerError, failed.status)
+		must.EqOp(t, oauth2server.ErrorCodeServerError, failed.Error)
+
+		// The retry is a redemption, not a replay: the code was not spent by
+		// the request that could not store what it minted.
+		retried := h.redeem(reg, code)
+		must.EqOp(t, http.StatusOK, retried.status)
+
+		// And nothing revoked the family the code names, so the pair the retry
+		// minted is a working session.
+		_, err := h.server.Authenticate(t.Context(), retried.AccessToken)
+		test.NoError(t, err)
+
+		next := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {retried.RefreshToken},
+		})
+		test.EqOp(t, http.StatusOK, next.status)
+	})
+
+	T.Run("a deletion the store cannot make is reported, not swallowed", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+
+		reg := h.registerConfidential()
+		faults.breaks(methodDeleteClient, errStoreDown)
+
+		// Unlike /revoke there is no protocol forcing one answer here, and a
+		// deployment told a client is gone when it is not has every session it
+		// issued still live.
+		test.ErrorIs(t, h.server.DeleteClient(t.Context(), reg.ClientID), errStoreDown)
 	})
 }
 

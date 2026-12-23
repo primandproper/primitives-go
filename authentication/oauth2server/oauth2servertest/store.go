@@ -1,7 +1,6 @@
 package oauth2servertest
 
 import (
-	"context"
 	stderrors "errors"
 	"sync"
 	"sync/atomic"
@@ -10,7 +9,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 	"github.com/primandproper/primitives-go/v3/clock"
-	"github.com/primandproper/primitives-go/v3/identifiers"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -40,7 +39,7 @@ const (
 	// That separation is necessary rather than tidy. One database serves every
 	// subtest at once, and Sweep has no scope: a store on the wall clock would
 	// delete another parallel subtest's expired code out from under the
-	// assertion that consuming it reports ErrExpired, which would then report
+	// assertion that redeeming it reports ErrExpired, which would then report
 	// ErrNotFound instead — a failure with nothing wrong behind it.
 	longPast     = -2 * time.Hour
 	sweepHorizon = -time.Hour
@@ -107,15 +106,18 @@ func Run(t *testing.T, build Factory, opts ...Option) {
 	}
 
 	runClientCases(t, newStore, d)
+	runClientEndCases(t, newStore)
 	runAuthorizationCodeCases(t, newStore)
+	runRedemptionAtomicityCases(t, newStore)
 	runAccessTokenCases(t, newStore)
 	runRefreshTokenCases(t, newStore)
+	runRotationAtomicityCases(t, newStore)
 	runFamilyCases(t, newStore)
 	runSweepCases(t, build)
 }
 
-// wallFactory is the shape the five non-sweep groups take: a Factory with its
-// clock already chosen.
+// wallFactory is the shape the non-sweep groups take: a Factory with its clock
+// already chosen.
 type wallFactory func(tb testing.TB) oauth2server.Store
 
 //nolint:gocognit // one subtest per behavior; splitting further would separate a case from its name.
@@ -284,95 +286,193 @@ func runClientCases(t *testing.T, newStore wallFactory, d deviations) {
 	})
 }
 
+// Ending a registration has to reach whatever it issued.
+func runClientEndCases(t *testing.T, newStore wallFactory) {
+	t.Helper()
+
+	t.Run("deleting a client makes everything it was issued unusable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued := issueSession(t, store, future, future)
+
+		// And a code it has not redeemed yet, which would otherwise mint a
+		// fresh pair for a client that no longer exists.
+		pending := newCode(future, issued.client.ID)
+		must.NoError(t, store.CreateAuthorizationCode(ctx, pending))
+
+		must.NoError(t, store.DeleteClient(ctx, issued.client.ID))
+
+		_, err := store.GetAccessToken(ctx, issued.access.Hash)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		// Refused, and not as a replay: the session ended, nobody reused it.
+		rotate := issuing(issued.successors())
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, rotate.forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, isReplay(err))
+		test.EqOp(t, int64(0), rotate.calls.Load())
+
+		redeem := issuing(newAccessToken(future, issued.client.ID, pending.FamilyID),
+			newRefreshToken(future, issued.client.ID, pending.FamilyID))
+		_, err = store.RedeemAuthorizationCode(ctx, pending.Hash, redeem.forCode)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, isReplay(err))
+		test.EqOp(t, int64(0), redeem.calls.Load())
+	})
+
+	t.Run("deleting one client leaves another's sessions alone", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		doomed, spared := issueSession(t, store, future, future), issueSession(t, store, future, future)
+
+		must.NoError(t, store.DeleteClient(ctx, doomed.client.ID))
+
+		got, err := store.GetAccessToken(ctx, spared.access.Hash)
+		must.NoError(t, err)
+		test.EqOp(t, spared.client.ID, got.ClientID)
+
+		_, err = store.RotateRefreshToken(ctx, spared.refresh.Hash, issuing(spared.successors()).forRefresh)
+		test.NoError(t, err)
+	})
+
+	t.Run("a lapsed registration's access tokens stop authenticating", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+
+		// Lapsed from the start, so nothing but the read itself stands between
+		// the token and a resource server: no sweep has run, and none will.
+		issued := issueSessionFor(t, store, newClient(past), future, future)
+
+		got, err := store.GetAccessToken(ctx, issued.access.Hash)
+		test.ErrorIs(t, err, oauth2server.ErrExpired)
+		test.Nil(t, got)
+	})
+}
+
 //nolint:gocognit // one subtest per behavior; splitting further would separate a case from its name.
 func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 	t.Helper()
 
-	t.Run("an issued code round-trips through a redemption", func(t *testing.T) {
+	t.Run("an issued code round-trips through a redemption, and the pair is stored", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		code := newCode(future)
+		client := newClient(future)
+		must.NoError(t, store.CreateClient(ctx, client))
 
+		code := newCode(future, client.ID)
 		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
-		got, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		access := newAccessToken(future, client.ID, code.FamilyID)
+		refresh := newRefreshToken(future, client.ID, code.FamilyID)
+
+		var seen *oauth2server.AuthorizationCode
+
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash,
+			func(c *oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+				seen = c
+				return access, refresh, nil
+			})
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
-		test.EqOp(t, code.ClientID, got.ClientID)
-		test.EqOp(t, code.FamilyID, got.FamilyID)
-		test.EqOp(t, code.RedirectURI, got.RedirectURI)
-		test.EqOp(t, code.CodeChallenge, got.CodeChallenge)
-		test.EqOp(t, code.Nonce, got.Nonce)
-		test.EqOp(t, code.Subject.ID, got.Subject.ID)
-		test.Eq(t, code.Subject.Claims, got.Subject.Claims)
-		test.Eq(t, code.Scopes, got.Scopes)
-		test.Eq(t, code.Resources, got.Resources)
+		// What the issue function is handed is the whole record: the server's
+		// checks run against it, so a field missing here is a check that
+		// passes against an empty string.
+		for _, redeemed := range []*oauth2server.AuthorizationCode{seen, got} {
+			must.NotNil(t, redeemed)
+			test.EqOp(t, code.ClientID, redeemed.ClientID)
+			test.EqOp(t, code.FamilyID, redeemed.FamilyID)
+			test.EqOp(t, code.RedirectURI, redeemed.RedirectURI)
+			test.EqOp(t, code.CodeChallenge, redeemed.CodeChallenge)
+			test.EqOp(t, code.Subject.ID, redeemed.Subject.ID)
+			test.Eq(t, code.Subject.Claims, redeemed.Subject.Claims)
+			test.Eq(t, code.Scopes, redeemed.Scopes)
+			test.Eq(t, code.Resources, redeemed.Resources)
+		}
+
+		storedAccess, err := store.GetAccessToken(ctx, access.Hash)
+		must.NoError(t, err)
+		test.EqOp(t, code.FamilyID, storedAccess.FamilyID)
+
+		storedRefresh, err := store.GetRefreshToken(ctx, refresh.Hash)
+		must.NoError(t, err)
+		test.EqOp(t, code.FamilyID, storedRefresh.FamilyID)
 	})
 
 	t.Run("a second redemption is a replay, and says which code was replayed", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		code := newCode(future)
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
+		again := issuing(issued.successors())
 
-		_, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
-		must.NoError(t, err)
-
-		replayed, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		replayed, err := store.RedeemAuthorizationCode(ctx, issued.code.Hash, again.forCode)
 		test.ErrorIs(t, err, oauth2server.ErrAlreadyRedeemed)
+
+		// Nothing is minted for a replay.
+		test.EqOp(t, int64(0), again.calls.Load())
 
 		// The record comes back with the error. Without it the caller cannot
 		// find what this code issued, and revoking that is the entire response
 		// to a replay.
 		must.NotNil(t, replayed)
-		test.EqOp(t, code.ClientID, replayed.ClientID)
-		test.EqOp(t, code.Subject.ID, replayed.Subject.ID)
+		test.EqOp(t, issued.code.ClientID, replayed.ClientID)
+		test.EqOp(t, issued.code.Subject.ID, replayed.Subject.ID)
 
 		// And the family with it, which is the field the revocation is by. A
 		// store that dropped it would satisfy every other case here and leave
 		// the replay detectable and unanswerable.
-		test.EqOp(t, code.FamilyID, replayed.FamilyID)
+		test.EqOp(t, issued.code.FamilyID, replayed.FamilyID)
 	})
 
 	t.Run("an absent code is ErrNotFound", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := newStore(t).ConsumeAuthorizationCode(t.Context(), oauth2server.Hash(unique("nothing")))
+		issue := issuing(nil, nil)
+
+		got, err := newStore(t).RedeemAuthorizationCode(t.Context(), oauth2server.Hash(unique("nothing")), issue.forCode)
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 		test.Nil(t, got)
+		test.EqOp(t, int64(0), issue.calls.Load())
 	})
 
 	t.Run("an expired code is refused and is not thereby marked redeemed", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		code := newCode(past)
+		code := newCode(past, unique("client"))
 
 		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
-		got, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		issue := issuing(nil, nil)
+
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash, issue.forCode)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, got)
 
 		// The second half is the one a guarded UPDATE gets right and a
-		// read-check-write does not: a failed consume must not have written
+		// read-check-write does not: a failed redemption must not have written
 		// anything, or the next attempt reports a replay that never happened
 		// and revokes a family over it.
-		_, err = store.ConsumeAuthorizationCode(ctx, code.Hash)
+		_, err = store.RedeemAuthorizationCode(ctx, code.Hash, issue.forCode)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.False(t, isReplay(err))
+		test.EqOp(t, int64(0), issue.calls.Load())
 	})
 
 	t.Run("concurrent redemptions of one code produce exactly one success", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		code := newCode(future)
+		client := newClient(future)
+		must.NoError(t, store.CreateClient(ctx, client))
 
+		code := newCode(future, client.ID)
 		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
 		var (
@@ -388,11 +488,13 @@ func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 			wg.Go(func() {
 				<-start
 
-				redeemed, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+				issue := issuing(newAccessToken(future, client.ID, code.FamilyID),
+					newRefreshToken(future, client.ID, code.FamilyID))
+
+				redeemed, err := store.RedeemAuthorizationCode(ctx, code.Hash, issue.forCode)
 				switch {
 				case err == nil:
 					succeeded.Add(1)
-					errs[i] = nil
 
 					if redeemed == nil {
 						errs[i] = oauth2server.ErrNilRecord
@@ -423,24 +525,40 @@ func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		code := newCode(future)
+		client := newClient(future)
+		must.NoError(t, store.CreateClient(ctx, client))
 
+		code := newCode(future, client.ID)
 		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
 		// Not an overwrite, and the difference is a redemption. A code arriving
 		// at a hash that already holds one is either a collision in the
 		// generator or a caller reusing a value; overwriting would reset
 		// redeemed_at, which is the only record that the first one was spent.
-		second := newCode(future)
+		second := newCode(future, "impostor")
 		second.Hash = code.Hash
-		second.ClientID = "impostor"
 
 		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, second), oauth2server.ErrRecordExists)
 
-		got, err := store.ConsumeAuthorizationCode(ctx, code.Hash)
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, code.FamilyID),
+			newRefreshToken(future, client.ID, code.FamilyID),
+		).forCode)
 		must.NoError(t, err)
 		must.NotNil(t, got)
 		test.EqOp(t, code.ClientID, got.ClientID)
+	})
+
+	t.Run("a code cannot be issued into a revoked family", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		code := newCode(future, unique("client"))
+
+		_, err := store.RevokeFamily(ctx, code.FamilyID, revokeUntil())
+		must.NoError(t, err)
+
+		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, code), oauth2server.ErrFamilyRevoked)
 	})
 
 	t.Run("an empty hash is refused rather than matching a row", func(t *testing.T) {
@@ -448,7 +566,7 @@ func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 
 		ctx, store := t.Context(), newStore(t)
 
-		_, err := store.ConsumeAuthorizationCode(ctx, "")
+		_, err := store.RedeemAuthorizationCode(ctx, "", issuing(nil, nil).forCode)
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
 
 		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, nil), oauth2server.ErrNilRecord)
@@ -456,9 +574,176 @@ func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 		// A record whose hash is empty is refused on the way in as well.
 		// Storing it would put a row under a key every empty-string lookup
 		// matches, which is the one credential nobody has to steal.
-		empty := newCode(future)
+		empty := newCode(future, unique("client"))
 		empty.Hash = ""
 		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, empty), oauth2server.ErrEmptyIdentifier)
+	})
+
+	t.Run("a redemption with nothing to issue is refused", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		code := newCode(future, unique("client"))
+		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
+
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, nil)
+		test.ErrorIs(t, err, oauth2server.ErrNilIssueFunc)
+	})
+}
+
+// The consume and both creates commit together or not at all.
+//
+//nolint:gocognit // one subtest per behavior; splitting further would separate a case from its name.
+func runRedemptionAtomicityCases(t *testing.T, newStore wallFactory) {
+	t.Helper()
+
+	// pending registers a client and issues it a code nobody has redeemed.
+	pending := func(t *testing.T, store oauth2server.Store) (*oauth2server.Client, *oauth2server.AuthorizationCode) {
+		t.Helper()
+
+		client := newClient(future)
+		must.NoError(t, store.CreateClient(t.Context(), client))
+
+		code := newCode(future, client.ID)
+		must.NoError(t, store.CreateAuthorizationCode(t.Context(), code))
+
+		return client, code
+	}
+
+	t.Run("an issue function that fails leaves the code redeemable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		client, code := pending(t, store)
+
+		// The error comes back as it was given, so the caller can tell its own
+		// refusal from the store's.
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, failing(errIssueFailed).forCode)
+		test.ErrorIs(t, err, errIssueFailed)
+
+		// A 500 the client retries, and the retry works. Spending the code on
+		// the way to failing would make that retry a replay.
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, code.FamilyID),
+			newRefreshToken(future, client.ID, code.FamilyID),
+		).forCode)
+		must.NoError(t, err)
+		must.NotNil(t, got)
+	})
+
+	t.Run("a pair that cannot be stored leaves the code redeemable and nothing written", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		client, code := pending(t, store)
+		existing := issueSession(t, store, future, future)
+
+		// The access token collides with one already stored, so the write that
+		// follows the consume fails — the store blip, made deterministic.
+		collides := newAccessToken(future, client.ID, code.FamilyID)
+		collides.Hash = existing.access.Hash
+		orphan := newRefreshToken(future, client.ID, code.FamilyID)
+
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, issuing(collides, orphan).forCode)
+		test.ErrorIs(t, err, oauth2server.ErrRecordExists)
+
+		// Not half a pair: the refresh token that would have been written
+		// beside the failed access token is not there either.
+		_, err = store.GetRefreshToken(ctx, orphan.Hash)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		got, err := store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, code.FamilyID),
+			newRefreshToken(future, client.ID, code.FamilyID),
+		).forCode)
+		must.NoError(t, err)
+		must.NotNil(t, got)
+	})
+
+	t.Run("a nil token from the issue function is refused and the code left redeemable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		client, code := pending(t, store)
+
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash,
+			issuing(newAccessToken(future, client.ID, code.FamilyID), nil).forCode)
+		test.ErrorIs(t, err, oauth2server.ErrNilRecord)
+
+		_, err = store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, code.FamilyID),
+			newRefreshToken(future, client.ID, code.FamilyID),
+		).forCode)
+		test.NoError(t, err)
+	})
+
+	t.Run("a forfeited code is spent and nothing else is written", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		_, code := pending(t, store)
+
+		forfeit := platformerrors.Wrap(oauth2server.ErrCredentialForfeited, "presented by the wrong client")
+
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash, failing(forfeit).forCode)
+		test.ErrorIs(t, err, oauth2server.ErrCredentialForfeited)
+
+		// Spent: the request was not entitled to the code, and leaving it
+		// redeemable would let whoever holds it try again with other
+		// parameters.
+		replayed, err := store.RedeemAuthorizationCode(ctx, code.Hash, issuing(nil, nil).forCode)
+		test.ErrorIs(t, err, oauth2server.ErrAlreadyRedeemed)
+		must.NotNil(t, replayed)
+		test.EqOp(t, code.FamilyID, replayed.FamilyID)
+	})
+
+	t.Run("a code whose family was revoked is refused without being spent", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		client, code := pending(t, store)
+
+		_, err := store.RevokeFamily(ctx, code.FamilyID, revokeUntil())
+		must.NoError(t, err)
+
+		issue := issuing(newAccessToken(future, client.ID, code.FamilyID), newRefreshToken(future, client.ID, code.FamilyID))
+
+		for range 2 {
+			// The same answer both times, and not a replay: nothing was
+			// redeemed, the family is simply over.
+			_, err = store.RedeemAuthorizationCode(ctx, code.Hash, issue.forCode)
+			test.ErrorIs(t, err, oauth2server.ErrFamilyRevoked)
+			test.False(t, isReplay(err))
+		}
+
+		test.EqOp(t, int64(0), issue.calls.Load())
+	})
+
+	t.Run("a pair issued into a revoked family is refused and the code left redeemable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		client, code := pending(t, store)
+		revoked := unique("revoked")
+
+		_, err := store.RevokeFamily(ctx, revoked, revokeUntil())
+		must.NoError(t, err)
+
+		// The store checks what it is asked to write, not only what it is
+		// asked to consume: a create into a revoked family is the write a
+		// racing rotation would make after its replay had already revoked the
+		// family, and refusing it is what keeps the revocation a fact.
+		_, err = store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, revoked),
+			newRefreshToken(future, client.ID, revoked),
+		).forCode)
+		test.ErrorIs(t, err, oauth2server.ErrFamilyRevoked)
+
+		_, err = store.RedeemAuthorizationCode(ctx, code.Hash, issuing(
+			newAccessToken(future, client.ID, code.FamilyID),
+			newRefreshToken(future, client.ID, code.FamilyID),
+		).forCode)
+		test.NoError(t, err)
 	})
 }
 
@@ -469,9 +754,8 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newAccessToken(future, unique("family"))
-
-		must.NoError(t, store.CreateAccessToken(ctx, token))
+		issued := issueSession(t, store, future, future)
+		token := issued.access
 
 		got, err := store.GetAccessToken(ctx, token.Hash)
 		must.NoError(t, err)
@@ -500,11 +784,9 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newAccessToken(past, unique("family"))
+		issued := issueSession(t, store, past, future)
 
-		must.NoError(t, store.CreateAccessToken(ctx, token))
-
-		got, err := store.GetAccessToken(ctx, token.Hash)
+		got, err := store.GetAccessToken(ctx, issued.access.Hash)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, got)
 	})
@@ -513,12 +795,11 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newAccessToken(future, unique("family"))
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateAccessToken(ctx, token))
-		must.NoError(t, store.RevokeAccessToken(ctx, token.Hash))
+		must.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
 
-		got, err := store.GetAccessToken(ctx, token.Hash)
+		got, err := store.GetAccessToken(ctx, issued.access.Hash)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, got)
 	})
@@ -527,38 +808,14 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newAccessToken(future, unique("family"))
-
-		must.NoError(t, store.CreateAccessToken(ctx, token))
+		issued := issueSession(t, store, future, future)
 
 		// RFC 7009 §2.2 has /revoke answer 200 whatever it was given, so a
 		// store that distinguished "revoked" from "never existed" would be
 		// inviting that endpoint to leak which tokens exist.
-		test.NoError(t, store.RevokeAccessToken(ctx, token.Hash))
-		test.NoError(t, store.RevokeAccessToken(ctx, token.Hash))
+		test.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
+		test.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
 		test.NoError(t, store.RevokeAccessToken(ctx, oauth2server.Hash(unique("nothing"))))
-	})
-
-	t.Run("a second access token under one hash is refused", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, store := t.Context(), newStore(t)
-		token := newAccessToken(future, unique("family"))
-
-		must.NoError(t, store.CreateAccessToken(ctx, token))
-
-		// An overwrite here would move a live token into another family, and
-		// the family is what a reuse detection revokes — so the token an
-		// attacker holds would survive the revocation of the session it
-		// belonged to.
-		second := newAccessToken(future, unique("family"))
-		second.Hash = token.Hash
-
-		test.ErrorIs(t, store.CreateAccessToken(ctx, second), oauth2server.ErrRecordExists)
-
-		got, err := store.GetAccessToken(ctx, token.Hash)
-		must.NoError(t, err)
-		test.EqOp(t, token.FamilyID, got.FamilyID)
 	})
 
 	t.Run("an empty hash is refused rather than matching a row", func(t *testing.T) {
@@ -569,11 +826,6 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		_, err := store.GetAccessToken(ctx, "")
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
 		test.ErrorIs(t, store.RevokeAccessToken(ctx, ""), oauth2server.ErrEmptyIdentifier)
-		test.ErrorIs(t, store.CreateAccessToken(ctx, nil), oauth2server.ErrNilRecord)
-
-		empty := newAccessToken(future, unique("family"))
-		empty.Hash = ""
-		test.ErrorIs(t, store.CreateAccessToken(ctx, empty), oauth2server.ErrEmptyIdentifier)
 	})
 }
 
@@ -581,58 +833,79 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 	t.Helper()
 
-	t.Run("an issued refresh token round-trips through a rotation", func(t *testing.T) {
+	t.Run("an issued refresh token round-trips through a rotation, and its successors are stored", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(future, unique("family"))
+		issued := issueSession(t, store, future, future)
+		token := issued.refresh
+		access, refresh := issued.successors()
 
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
+		var seen *oauth2server.RefreshToken
 
-		got, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		got, err := store.RotateRefreshToken(ctx, token.Hash,
+			func(r *oauth2server.RefreshToken) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+				seen = r
+				return access, refresh, nil
+			})
 		must.NoError(t, err)
-		must.NotNil(t, got)
 
-		test.EqOp(t, token.ClientID, got.ClientID)
-		test.EqOp(t, token.FamilyID, got.FamilyID)
-		test.EqOp(t, token.Subject.ID, got.Subject.ID)
-		test.Eq(t, token.Scopes, got.Scopes)
-		test.Eq(t, token.Audience, got.Audience)
+		for _, rotated := range []*oauth2server.RefreshToken{seen, got} {
+			must.NotNil(t, rotated)
+			test.EqOp(t, token.ClientID, rotated.ClientID)
+			test.EqOp(t, token.FamilyID, rotated.FamilyID)
+			test.EqOp(t, token.Subject.ID, rotated.Subject.ID)
+			test.Eq(t, token.Scopes, rotated.Scopes)
+			test.Eq(t, token.Audience, rotated.Audience)
+			test.Eq(t, token.Resources, rotated.Resources)
+
+			// The family's start is what bounds a session however often it
+			// rotates, so a store that dropped it would reset the bound with
+			// every refresh.
+			test.True(t, token.FamilyIssuedAt.Equal(rotated.FamilyIssuedAt))
+		}
+
+		_, err = store.GetAccessToken(ctx, access.Hash)
+		test.NoError(t, err)
+
+		stored, err := store.GetRefreshToken(ctx, refresh.Hash)
+		must.NoError(t, err)
+		test.True(t, refresh.FamilyIssuedAt.Equal(stored.FamilyIssuedAt))
 	})
 
 	t.Run("a replayed refresh token names its family", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		family := unique("family")
-		token := newRefreshToken(future, family)
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
-
-		_, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 		must.NoError(t, err)
 
-		replayed, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		again := issuing(issued.successors())
+
+		replayed, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, again.forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrAlreadyRedeemed)
+		test.EqOp(t, int64(0), again.calls.Load())
 
 		// Rotation without this detects nothing: the replay is refused, the
 		// copy the attacker is actually using keeps working, and nobody finds
 		// out. The family identifier is what turns the refusal into a
 		// revocation.
 		must.NotNil(t, replayed)
-		test.EqOp(t, family, replayed.FamilyID)
+		test.EqOp(t, issued.code.FamilyID, replayed.FamilyID)
 	})
 
 	t.Run("a revoked refresh token is expired rather than replayed", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(future, unique("family"))
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
-		must.NoError(t, store.RevokeRefreshToken(ctx, token.Hash))
+		_, err := store.RevokeFamily(ctx, issued.code.FamilyID, revokeUntil())
+		must.NoError(t, err)
 
-		got, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		got, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 
 		// It was never exchanged, so calling it a replay would report a reuse
 		// attack every time somebody signs out and their client retries.
@@ -645,14 +918,12 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(past, unique("family"))
+		issued := issueSession(t, store, future, past)
 
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
-
-		_, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 
-		_, err = store.ConsumeRefreshToken(ctx, token.Hash)
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.False(t, isReplay(err))
 	})
@@ -661,9 +932,7 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(future, unique("family"))
-
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
+		issued := issueSession(t, store, future, future)
 
 		var (
 			wg        sync.WaitGroup
@@ -678,7 +947,7 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 			wg.Go(func() {
 				<-start
 
-				_, err := store.ConsumeRefreshToken(ctx, token.Hash)
+				_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 				switch {
 				case err == nil:
 					succeeded.Add(1)
@@ -708,20 +977,18 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(future, unique("family"))
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
-
-		got, err := store.GetRefreshToken(ctx, token.Hash)
+		got, err := store.GetRefreshToken(ctx, issued.refresh.Hash)
 		must.NoError(t, err)
 		must.NotNil(t, got)
-		test.EqOp(t, token.FamilyID, got.FamilyID)
+		test.EqOp(t, issued.refresh.FamilyID, got.FamilyID)
 
 		// /revoke reads a token to learn whose it is. If that read consumed it,
 		// an honest rotation racing the sign-out would look like a replay, and
 		// the endpoint that ends a session would be manufacturing evidence of
 		// an attack.
-		rotated, err := store.ConsumeRefreshToken(ctx, token.Hash)
+		rotated, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
 		must.NoError(t, err)
 		must.NotNil(t, rotated)
 	})
@@ -730,25 +997,22 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		redeemed := newRefreshToken(future, unique("family"))
-		revoked := newRefreshToken(future, unique("family"))
+		redeemed, revoked := issueSession(t, store, future, future), issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateRefreshToken(ctx, redeemed))
-		must.NoError(t, store.CreateRefreshToken(ctx, revoked))
-
-		_, err := store.ConsumeRefreshToken(ctx, redeemed.Hash)
+		_, err := store.RotateRefreshToken(ctx, redeemed.refresh.Hash, issuing(redeemed.successors()).forRefresh)
 		must.NoError(t, err)
 
 		// A sign-out arriving after a rotation is the ordinary case, and the
 		// family the spent token names is exactly what has to be revoked.
-		got, err := store.GetRefreshToken(ctx, redeemed.Hash)
+		got, err := store.GetRefreshToken(ctx, redeemed.refresh.Hash)
 		must.NoError(t, err)
 		must.NotNil(t, got)
-		test.EqOp(t, redeemed.FamilyID, got.FamilyID)
+		test.EqOp(t, redeemed.refresh.FamilyID, got.FamilyID)
 
-		must.NoError(t, store.RevokeRefreshToken(ctx, revoked.Hash))
+		_, err = store.RevokeFamily(ctx, revoked.code.FamilyID, revokeUntil())
+		must.NoError(t, err)
 
-		_, err = store.GetRefreshToken(ctx, revoked.Hash)
+		_, err = store.GetRefreshToken(ctx, revoked.refresh.Hash)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 	})
 
@@ -765,32 +1029,14 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 		test.Nil(t, got)
 
-		// And consuming one, which is the path /token takes. A rotation of a
+		// And rotating one, which is the path /token takes. A rotation of a
 		// token that does not exist is a refusal, not a replay — calling it
 		// reuse would revoke a family over a credential this server never
 		// issued.
-		rotated, err := store.ConsumeRefreshToken(ctx, oauth2server.Hash(unique("nothing")))
+		rotated, err := store.RotateRefreshToken(ctx, oauth2server.Hash(unique("nothing")), issuing(nil, nil).forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
-		test.False(t, stderrors.Is(err, oauth2server.ErrAlreadyRedeemed))
+		test.False(t, isReplay(err))
 		test.Nil(t, rotated)
-	})
-
-	t.Run("a second refresh token under one hash is refused", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, store := t.Context(), newStore(t)
-		token := newRefreshToken(future, unique("family"))
-
-		must.NoError(t, store.CreateRefreshToken(ctx, token))
-
-		second := newRefreshToken(future, unique("family"))
-		second.Hash = token.Hash
-
-		test.ErrorIs(t, store.CreateRefreshToken(ctx, second), oauth2server.ErrRecordExists)
-
-		got, err := store.GetRefreshToken(ctx, token.Hash)
-		must.NoError(t, err)
-		test.EqOp(t, token.FamilyID, got.FamilyID)
 	})
 
 	t.Run("an empty hash is refused rather than matching a row", func(t *testing.T) {
@@ -798,18 +1044,151 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 
 		ctx, store := t.Context(), newStore(t)
 
-		_, err := store.ConsumeRefreshToken(ctx, "")
+		_, err := store.RotateRefreshToken(ctx, "", issuing(nil, nil).forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
 
 		_, err = store.GetRefreshToken(ctx, "")
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
 
-		test.ErrorIs(t, store.RevokeRefreshToken(ctx, ""), oauth2server.ErrEmptyIdentifier)
-		test.ErrorIs(t, store.CreateRefreshToken(ctx, nil), oauth2server.ErrNilRecord)
+		issued := issueSession(t, store, future, future)
 
-		empty := newRefreshToken(future, unique("family"))
-		empty.Hash = ""
-		test.ErrorIs(t, store.CreateRefreshToken(ctx, empty), oauth2server.ErrEmptyIdentifier)
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, nil)
+		test.ErrorIs(t, err, oauth2server.ErrNilIssueFunc)
+	})
+}
+
+// The consume and both creates of a rotation commit together or not at all.
+func runRotationAtomicityCases(t *testing.T, newStore wallFactory) {
+	t.Helper()
+
+	t.Run("an issue function that fails leaves the token rotatable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued := issueSession(t, store, future, future)
+
+		_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, failing(errIssueFailed).forRefresh)
+		test.ErrorIs(t, err, errIssueFailed)
+
+		// The store blip that used to sign the user out: the client is told
+		// 500, retries with the token it holds, and the retry is a rotation
+		// rather than a replay that revokes the family.
+		rotated, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
+		must.NoError(t, err)
+		must.NotNil(t, rotated)
+	})
+
+	t.Run("successors that cannot be stored leave the token rotatable and nothing written", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued, existing := issueSession(t, store, future, future), issueSession(t, store, future, future)
+
+		access, collides := issued.successors()
+		collides.Hash = existing.refresh.Hash
+
+		_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(access, collides).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrRecordExists)
+
+		// The access token written before the failed refresh token would be a
+		// session nobody can extend; the composite writes neither.
+		_, err = store.GetAccessToken(ctx, access.Hash)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
+		test.NoError(t, err)
+	})
+
+	t.Run("a forfeited token is spent and nothing else is written", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued := issueSession(t, store, future, future)
+
+		forfeit := platformerrors.Wrap(oauth2server.ErrCredentialForfeited, "presented by the wrong client")
+
+		_, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, failing(forfeit).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrCredentialForfeited)
+
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrAlreadyRedeemed)
+	})
+
+	t.Run("successors issued into a revoked family are refused and the token left rotatable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued := issueSession(t, store, future, future)
+		revoked := unique("revoked")
+
+		_, err := store.RevokeFamily(ctx, revoked, revokeUntil())
+		must.NoError(t, err)
+
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(
+			newAccessToken(future, issued.client.ID, revoked),
+			newRefreshToken(future, issued.client.ID, revoked),
+		).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrFamilyRevoked)
+
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
+		test.NoError(t, err)
+	})
+
+	t.Run("after a racing replay revokes the family, nothing issued to the winner is usable", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		issued := issueSession(t, store, future, future)
+
+		var (
+			wg     sync.WaitGroup
+			start  = make(chan struct{})
+			winner atomic.Pointer[oauth2server.RefreshToken]
+			access atomic.Pointer[oauth2server.AccessToken]
+		)
+
+		errs := make([]error, contenders)
+
+		for i := range contenders {
+			wg.Go(func() {
+				<-start
+
+				nextAccess, nextRefresh := issued.successors()
+
+				previous, err := store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(nextAccess, nextRefresh).forRefresh)
+				switch {
+				case err == nil:
+					winner.Store(nextRefresh)
+					access.Store(nextAccess)
+				case isReplay(err):
+					// What the server does with a replay, in the same
+					// goroutine: the loser revokes the family it names. That
+					// revocation has to reach whatever the winner wrote, which
+					// it cannot if the winner's write can land after it.
+					if _, err = store.RevokeFamily(ctx, previous.FamilyID, revokeUntil()); err != nil {
+						errs[i] = err
+					}
+				default:
+					errs[i] = err
+				}
+			})
+		}
+
+		close(start)
+		wg.Wait()
+
+		for _, err := range errs {
+			must.NoError(t, err)
+		}
+
+		must.NotNil(t, winner.Load())
+
+		_, err := store.GetAccessToken(ctx, access.Load().Hash)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		rotated, err := store.RotateRefreshToken(ctx, winner.Load().Hash, issuing(issued.successors()).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.Nil(t, rotated)
 	})
 }
 
@@ -820,36 +1199,26 @@ func runFamilyCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		doomed, spared := unique("doomed"), unique("spared")
+		doomed, spared := issueSession(t, store, future, future), issueSession(t, store, future, future)
 
-		doomedAccess := newAccessToken(future, doomed)
-		doomedRefresh := newRefreshToken(future, doomed)
-		sparedAccess := newAccessToken(future, spared)
-		sparedRefresh := newRefreshToken(future, spared)
-
-		must.NoError(t, store.CreateAccessToken(ctx, doomedAccess))
-		must.NoError(t, store.CreateRefreshToken(ctx, doomedRefresh))
-		must.NoError(t, store.CreateAccessToken(ctx, sparedAccess))
-		must.NoError(t, store.CreateRefreshToken(ctx, sparedRefresh))
-
-		revoked, err := store.RevokeFamily(ctx, doomed)
+		revoked, err := store.RevokeFamily(ctx, doomed.code.FamilyID, revokeUntil())
 		must.NoError(t, err)
 		test.EqOp(t, int64(2), revoked)
 
-		_, err = store.GetAccessToken(ctx, doomedAccess.Hash)
+		_, err = store.GetAccessToken(ctx, doomed.access.Hash)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 
-		_, err = store.ConsumeRefreshToken(ctx, doomedRefresh.Hash)
+		_, err = store.RotateRefreshToken(ctx, doomed.refresh.Hash, issuing(doomed.successors()).forRefresh)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 
 		// A reuse in one family is not evidence about another, and a store
 		// that revoked by subject rather than by family would sign the user
 		// out of every device over one stolen token.
-		got, err := store.GetAccessToken(ctx, sparedAccess.Hash)
+		got, err := store.GetAccessToken(ctx, spared.access.Hash)
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
-		kept, err := store.ConsumeRefreshToken(ctx, sparedRefresh.Hash)
+		kept, err := store.RotateRefreshToken(ctx, spared.refresh.Hash, issuing(spared.successors()).forRefresh)
 		must.NoError(t, err)
 		must.NotNil(t, kept)
 	})
@@ -858,32 +1227,47 @@ func runFamilyCases(t *testing.T, newStore wallFactory) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
-		family := unique("family")
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateAccessToken(ctx, newAccessToken(future, family)))
-
-		first, err := store.RevokeFamily(ctx, family)
+		first, err := store.RevokeFamily(ctx, issued.code.FamilyID, revokeUntil())
 		must.NoError(t, err)
-		test.EqOp(t, int64(1), first)
+		test.EqOp(t, int64(2), first)
 
 		// The count is for a metric, not for control flow, so it reports what
 		// this call changed rather than what the family contains.
-		second, err := store.RevokeFamily(ctx, family)
+		second, err := store.RevokeFamily(ctx, issued.code.FamilyID, revokeUntil())
 		must.NoError(t, err)
 		test.EqOp(t, int64(0), second)
 	})
 
-	t.Run("revoking an unknown family is not an error", func(t *testing.T) {
+	t.Run("revoking an unknown family is not an error, and it is still remembered", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), newStore(t)
+		family := unique("never_issued")
+
+		revoked, err := store.RevokeFamily(ctx, family, revokeUntil())
+		must.NoError(t, err)
+		test.EqOp(t, int64(0), revoked)
+
+		// Nothing was there to mark, and the family is over all the same: a
+		// revocation that arrives before the write it is racing is the case
+		// the record exists for.
+		code := newCode(future, unique("client"))
+		code.FamilyID = family
+		test.ErrorIs(t, store.CreateAuthorizationCode(ctx, code), oauth2server.ErrFamilyRevoked)
+	})
+
+	t.Run("a revocation needs an identifier and a deadline", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
 
-		revoked, err := store.RevokeFamily(ctx, unique("never_issued"))
-		must.NoError(t, err)
-		test.EqOp(t, int64(0), revoked)
-
-		_, err = store.RevokeFamily(ctx, "")
+		_, err := store.RevokeFamily(ctx, "", revokeUntil())
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
+
+		_, err = store.RevokeFamily(ctx, unique("family"), time.Time{})
+		test.ErrorIs(t, err, oauth2server.ErrZeroDeadline)
 	})
 }
 
@@ -895,19 +1279,16 @@ func runSweepCases(t *testing.T, build Factory) {
 
 		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
 
-		deadCode, liveCode := newCode(longPast), newCode(future)
-		deadAccess, liveAccess := newAccessToken(longPast, unique("f")), newAccessToken(future, unique("f"))
-		deadRefresh, liveRefresh := newRefreshToken(longPast, unique("f")), newRefreshToken(future, unique("f"))
+		deadCode, liveCode := newCode(longPast, unique("client")), newCode(future, unique("client"))
 		deadClient, liveClient := newClient(longPast), newClient(future)
 
 		must.NoError(t, store.CreateAuthorizationCode(ctx, deadCode))
 		must.NoError(t, store.CreateAuthorizationCode(ctx, liveCode))
-		must.NoError(t, store.CreateAccessToken(ctx, deadAccess))
-		must.NoError(t, store.CreateAccessToken(ctx, liveAccess))
-		must.NoError(t, store.CreateRefreshToken(ctx, deadRefresh))
-		must.NoError(t, store.CreateRefreshToken(ctx, liveRefresh))
 		must.NoError(t, store.CreateClient(ctx, deadClient))
 		must.NoError(t, store.CreateClient(ctx, liveClient))
+
+		dead := issueSession(t, store, longPast, longPast)
+		live := issueSession(t, store, future, future)
 
 		// The count is deliberately not asserted. A shared database serves every
 		// subtest at once, so another one's dead rows land in this number — and
@@ -919,30 +1300,62 @@ func runSweepCases(t *testing.T, build Factory) {
 		_, err := store.Sweep(ctx)
 		must.NoError(t, err)
 
-		_, err = store.ConsumeAuthorizationCode(ctx, deadCode.Hash)
+		_, err = store.RedeemAuthorizationCode(ctx, deadCode.Hash, issuing(nil, nil).forCode)
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, stderrors.Is(err, oauth2server.ErrExpired))
 
-		got, err := store.ConsumeAuthorizationCode(ctx, liveCode.Hash)
+		got, err := store.RedeemAuthorizationCode(ctx, liveCode.Hash, issuing(
+			newAccessToken(future, liveCode.ClientID, liveCode.FamilyID),
+			newRefreshToken(future, liveCode.ClientID, liveCode.FamilyID),
+		).forCode)
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
-		live, err := store.GetAccessToken(ctx, liveAccess.Hash)
-		must.NoError(t, err)
-		must.NotNil(t, live)
+		_, err = store.GetAccessToken(ctx, dead.access.Hash)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, stderrors.Is(err, oauth2server.ErrExpired))
 
-		kept, err := store.GetClient(ctx, liveClient.ID)
+		kept, err := store.GetAccessToken(ctx, live.access.Hash)
 		must.NoError(t, err)
 		must.NotNil(t, kept)
+
+		_, err = store.GetClient(ctx, deadClient.ID)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, stderrors.Is(err, oauth2server.ErrExpired))
+
+		registered, err := store.GetClient(ctx, liveClient.ID)
+		must.NoError(t, err)
+		must.NotNil(t, registered)
+	})
+
+	t.Run("a sweep ends what a lapsed registration issued", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
+
+		// Lapsed by the sweep's clock, with a refresh token that has not
+		// expired. Rotation does not read the registration — /token
+		// authenticates the client before it gets here — so until the sweep
+		// reaches it, the store would rotate it.
+		issued := issueSessionFor(t, store, newClient(longPast), future, future)
+
+		_, err := store.Sweep(ctx)
+		must.NoError(t, err)
+
+		// A lapse is not a quieter way out than a deletion: the families go
+		// with the registration.
+		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.False(t, isReplay(err))
 	})
 
 	t.Run("a sweep keeps a revoked token that has not expired", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
-		token := newAccessToken(future, unique("family"))
+		issued := issueSession(t, store, future, future)
 
-		must.NoError(t, store.CreateAccessToken(ctx, token))
-		must.NoError(t, store.RevokeAccessToken(ctx, token.Hash))
+		must.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
 
 		_, err := store.Sweep(ctx)
 		must.NoError(t, err)
@@ -950,7 +1363,7 @@ func runSweepCases(t *testing.T, build Factory) {
 		// Deleting it would turn "you signed out" into "no such token", which
 		// is the difference between a log line an operator can act on and one
 		// that looks like a client bug.
-		_, err = store.GetAccessToken(ctx, token.Hash)
+		_, err = store.GetAccessToken(ctx, issued.access.Hash)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 	})
@@ -965,136 +1378,4 @@ func runSweepCases(t *testing.T, build Factory) {
 		must.NoError(t, err)
 		test.EqOp(t, int64(0), swept)
 	})
-}
-
-// isReplay reports whether err is the replay outcome specifically, rather than
-// the ErrNotFound it wraps. The suite branches on it as well as asserting it:
-// the concurrent cases have to count replays without failing on them.
-func isReplay(err error) bool {
-	return stderrors.Is(err, oauth2server.ErrAlreadyRedeemed)
-}
-
-// sweepAt is the instant the sweep cases sweep at: far enough back to reach
-// what they wrote and not what any other case did. See sweepHorizon.
-//
-// It is now the instant their store is stopped at rather than an argument to
-// Sweep, which is the same separation reached through the one lever the method
-// still has.
-func sweepAt() time.Time {
-	return time.Now().UTC().Add(sweepHorizon)
-}
-
-// stoppedAt is a Clock that always reads at, so a store built against it
-// reclaims and refuses exactly what was dead then.
-func stoppedAt(at time.Time) clock.Clock { return stoppedClock{at: at} }
-
-// stoppedClock is the Clock stoppedAt hands out.
-type stoppedClock struct {
-	at time.Time
-}
-
-var _ clock.Clock = stoppedClock{}
-
-func (c stoppedClock) Now() time.Time                                   { return c.at }
-func (c stoppedClock) Since(t time.Time) time.Duration                  { return c.at.Sub(t) }
-func (c stoppedClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-
-// NewTicker hands back a ticker that never fires rather than panicking: a
-// factory is free to start the implementation's own sweep goroutine, and on a
-// stopped clock the honest answer is that its next tick never comes.
-func (c stoppedClock) NewTicker(time.Duration) clock.Ticker { return stoppedTicker{} }
-
-// stoppedTicker is the never-firing ticker stoppedClock hands out.
-type stoppedTicker struct{}
-
-var _ clock.Ticker = stoppedTicker{}
-
-func (stoppedTicker) Chan() <-chan time.Time { return nil }
-func (stoppedTicker) Stop()                  {}
-
-// unique returns an identifier no other subtest, parallel run, or rerun will
-// produce, so one shared database can serve all of them.
-func unique(prefix string) string {
-	return prefix + "_" + identifiers.New()
-}
-
-// newClient builds a registration whose deadline is offset from now.
-func newClient(offset time.Duration) *oauth2server.Client {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-
-	return &oauth2server.Client{
-		CreatedAt:               now,
-		ExpiresAt:               now.Add(offset),
-		ID:                      unique("client"),
-		SecretHash:              oauth2server.Hash(unique("secret")),
-		Name:                    "Conformance Client",
-		RedirectURIs:            []string{"https://client.example/callback", "http://127.0.0.1:8080/cb"},
-		GrantTypes:              []string{oauth2server.GrantTypeAuthorizationCode, oauth2server.GrantTypeRefreshToken},
-		ResponseTypes:           []string{oauth2server.ResponseTypeCode},
-		Scopes:                  []string{scopeRead, "write"},
-		TokenEndpointAuthMethod: oauth2server.AuthMethodClientSecret,
-	}
-}
-
-// newCode builds an authorization code whose deadline is offset from now.
-func newCode(offset time.Duration) *oauth2server.AuthorizationCode {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-
-	return &oauth2server.AuthorizationCode{
-		IssuedAt:      now,
-		ExpiresAt:     now.Add(offset),
-		Hash:          oauth2server.Hash(unique("code")),
-		ClientID:      unique("client"),
-		FamilyID:      unique("family"),
-		RedirectURI:   "https://client.example/callback",
-		CodeChallenge: oauth2server.S256Challenge(unique("verifier")),
-		Nonce:         unique("nonce"),
-		Subject:       testSubject(),
-		Scopes:        []string{scopeRead},
-		Resources:     []string{resourceAPI},
-	}
-}
-
-// newAccessToken builds an access token in family whose deadline is offset from
-// now.
-func newAccessToken(offset time.Duration, family string) *oauth2server.AccessToken {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-
-	return &oauth2server.AccessToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(offset),
-		Hash:      oauth2server.Hash(unique("access")),
-		ClientID:  unique("client"),
-		FamilyID:  family,
-		Subject:   testSubject(),
-		Scopes:    []string{scopeRead},
-		Audience:  []string{resourceAPI},
-	}
-}
-
-// newRefreshToken builds a refresh token in family whose deadline is offset
-// from now.
-func newRefreshToken(offset time.Duration, family string) *oauth2server.RefreshToken {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-
-	return &oauth2server.RefreshToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(offset),
-		Hash:      oauth2server.Hash(unique("refresh")),
-		ClientID:  unique("client"),
-		FamilyID:  family,
-		Subject:   testSubject(),
-		Scopes:    []string{scopeRead},
-		Audience:  []string{resourceAPI},
-		Resources: []string{resourceAPI},
-	}
-}
-
-// testSubject is the identity every record in this suite carries, including the
-// application-shaped claims a store must round-trip without interpreting.
-func testSubject() oauth2server.Subject {
-	return oauth2server.Subject{
-		ID:     unique("user"),
-		Claims: map[string]string{"account_id": unique("account"), "role": "member"},
-	}
 }
