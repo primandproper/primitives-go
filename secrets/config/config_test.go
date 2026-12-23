@@ -15,10 +15,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/secrets/kubernetes"
 	"github.com/primandproper/primitives-go/v3/secrets/ssm"
 
-	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
-	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -30,10 +26,8 @@ type mockGCPClient struct {
 	value string
 }
 
-func (m *mockGCPClient) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
-	return &secretmanagerpb.AccessSecretVersionResponse{
-		Payload: &secretmanagerpb.SecretPayload{Data: []byte(m.value)},
-	}, nil
+func (m *mockGCPClient) AccessSecretVersion(_ context.Context, _ string) ([]byte, error) {
+	return []byte(m.value), nil
 }
 
 func (m *mockGCPClient) Close() error { return nil }
@@ -42,12 +36,8 @@ type mockSSMClient struct {
 	value string
 }
 
-func (m *mockSSMClient) GetParameter(ctx context.Context, params *awsssm.GetParameterInput, optFns ...func(*awsssm.Options)) (*awsssm.GetParameterOutput, error) {
-	return &awsssm.GetParameterOutput{
-		Parameter: &types.Parameter{
-			Value: aws.String(m.value),
-		},
-	}, nil
+func (m *mockSSMClient) GetParameter(_ context.Context, _ string) (string, error) {
+	return m.value, nil
 }
 
 type mockKubernetesClient struct {

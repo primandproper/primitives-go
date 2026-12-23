@@ -9,8 +9,6 @@ import (
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
-	"cloud.google.com/go/kms/apiv1/kmspb"
-	gax "github.com/googleapis/gax-go/v2"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -20,32 +18,39 @@ const testKeyName = "projects/p/locations/l/keyRings/r/cryptoKeys/k"
 
 var errKMS = errors.New("cloud kms is unavailable")
 
+// kmsCall is what one fakeClient call was handed.
+type kmsCall struct {
+	keyName string
+	data    []byte
+	aad     []byte
+}
+
 // fakeClient records what it was called with and replays a canned answer.
 type fakeClient struct {
-	encryptReq *kmspb.EncryptRequest
-	decryptReq *kmspb.DecryptRequest
+	encryptReq *kmsCall
+	decryptReq *kmsCall
 	err        error
 	ciphertext []byte
 	plaintext  []byte
 	closed     bool
 }
 
-func (c *fakeClient) Encrypt(_ context.Context, req *kmspb.EncryptRequest, _ ...gax.CallOption) (*kmspb.EncryptResponse, error) {
-	c.encryptReq = req
+func (c *fakeClient) Encrypt(_ context.Context, keyName string, plaintext, aad []byte) ([]byte, error) {
+	c.encryptReq = &kmsCall{keyName: keyName, data: plaintext, aad: aad}
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	return &kmspb.EncryptResponse{Ciphertext: c.ciphertext}, nil
+	return c.ciphertext, nil
 }
 
-func (c *fakeClient) Decrypt(_ context.Context, req *kmspb.DecryptRequest, _ ...gax.CallOption) (*kmspb.DecryptResponse, error) {
-	c.decryptReq = req
+func (c *fakeClient) Decrypt(_ context.Context, keyName string, ciphertext, aad []byte) ([]byte, error) {
+	c.decryptReq = &kmsCall{keyName: keyName, data: ciphertext, aad: aad}
 	if c.err != nil {
 		return nil, c.err
 	}
 
-	return &kmspb.DecryptResponse{Plaintext: c.plaintext}, nil
+	return c.plaintext, nil
 }
 
 func (c *fakeClient) Close() error {
@@ -123,8 +128,8 @@ func TestGCPKeyWrapper_Wrap(T *testing.T) {
 		must.NoError(t, err)
 
 		test.Eq(t, []byte("wrapped"), wrapped)
-		test.EqOp(t, testKeyName, client.encryptReq.GetName())
-		test.Eq(t, []byte("data-key"), client.encryptReq.GetPlaintext())
+		test.EqOp(t, testKeyName, client.encryptReq.keyName)
+		test.Eq(t, []byte("data-key"), client.encryptReq.data)
 	})
 
 	T.Run("passes associated data through natively", func(t *testing.T) {
@@ -141,7 +146,7 @@ func TestGCPKeyWrapper_Wrap(T *testing.T) {
 		_, err = w.Wrap(t.Context(), []byte("data-key"), aad)
 		must.NoError(t, err)
 
-		test.Eq(t, aad, client.encryptReq.GetAdditionalAuthenticatedData())
+		test.Eq(t, aad, client.encryptReq.aad)
 	})
 
 	T.Run("surfaces a client failure", func(t *testing.T) {
@@ -170,9 +175,9 @@ func TestGCPKeyWrapper_Unwrap(T *testing.T) {
 		must.NoError(t, err)
 
 		test.Eq(t, []byte("data-key"), unwrapped)
-		test.EqOp(t, testKeyName, client.decryptReq.GetName())
-		test.Eq(t, []byte("wrapped"), client.decryptReq.GetCiphertext())
-		test.Eq(t, []byte("subject-42"), client.decryptReq.GetAdditionalAuthenticatedData())
+		test.EqOp(t, testKeyName, client.decryptReq.keyName)
+		test.Eq(t, []byte("wrapped"), client.decryptReq.data)
+		test.Eq(t, []byte("subject-42"), client.decryptReq.aad)
 	})
 
 	T.Run("surfaces a client failure without calling it authentication", func(t *testing.T) {
