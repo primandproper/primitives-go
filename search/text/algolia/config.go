@@ -2,7 +2,6 @@ package algolia
 
 import (
 	"context"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
 
@@ -10,9 +9,9 @@ import (
 )
 
 type Config struct {
-	AppID   string        `env:"APP_ID"  json:"appID,omitempty"      yaml:"appID,omitempty"`
-	APIKey  config.Secret `env:"API_KEY" json:"writeAPIKey,omitzero" yaml:"writeAPIKey,omitempty"`
-	Timeout time.Duration `env:"TIMEOUT" json:"timeout,omitempty"    yaml:"timeout,omitempty"`
+	AppID   string          `env:"APP_ID"  json:"appID,omitempty"      yaml:"appID,omitempty"`
+	APIKey  config.Secret   `env:"API_KEY" json:"writeAPIKey,omitzero" yaml:"writeAPIKey,omitempty"`
+	Timeout config.Duration `env:"TIMEOUT" json:"timeout,omitempty"    yaml:"timeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)

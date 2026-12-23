@@ -72,6 +72,16 @@ from the environment and from all three file formats like any other, prints as
 config can be logged, dumped and rendered without a password in the output,
 and every place the module uses one is a search for Reveal away.
 
+# Durations
+
+Every timeout, interval and TTL in this module's configs is a [Duration], which
+reads and writes a Go duration string ("10m", "1h30m") in JSON, YAML, TOML and
+the environment alike. A bare time.Duration is integer nanoseconds in JSON and a
+string everywhere else, so the same file meant different things in different
+formats; a Duration means one thing in all four, and a rendered file loads back
+to the config it was rendered from. A number where a duration belongs is an
+error that says to write the string, rather than three hundred nanoseconds.
+
 # The variables themselves
 
 [github.com/primandproper/primitives-go/v3/config/envvars] answers what the

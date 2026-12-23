@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -47,20 +48,20 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := validConfig().WithDefaults()
 
-		test.EqOp(t, DefaultMinReconnectBackoff, cfg.MinReconnectBackoff)
-		test.EqOp(t, DefaultMaxReconnectBackoff, cfg.MaxReconnectBackoff)
+		test.EqOp(t, DefaultMinReconnectBackoff, cfg.MinReconnectBackoff.Duration())
+		test.EqOp(t, DefaultMaxReconnectBackoff, cfg.MaxReconnectBackoff.Duration())
 	})
 
 	T.Run("leaves set knobs alone", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.MinReconnectBackoff = time.Second
-		cfg.MaxReconnectBackoff = time.Minute
+		cfg.MinReconnectBackoff = config.Duration(time.Second)
+		cfg.MaxReconnectBackoff = config.Duration(time.Minute)
 		resolved := cfg.WithDefaults()
 
-		test.EqOp(t, time.Second, resolved.MinReconnectBackoff)
-		test.EqOp(t, time.Minute, resolved.MaxReconnectBackoff)
+		test.EqOp(t, time.Second, resolved.MinReconnectBackoff.Duration())
+		test.EqOp(t, time.Minute, resolved.MaxReconnectBackoff.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {
@@ -98,8 +99,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.MinReconnectBackoff = time.Minute
-		cfg.MaxReconnectBackoff = time.Second
+		cfg.MinReconnectBackoff = config.Duration(time.Minute)
+		cfg.MaxReconnectBackoff = config.Duration(time.Second)
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -108,7 +109,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.MinReconnectBackoff = DefaultMaxReconnectBackoff + time.Second
+		cfg.MinReconnectBackoff = config.Duration(DefaultMaxReconnectBackoff + time.Second)
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -117,7 +118,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := validConfig()
-		cfg.MinReconnectBackoff = -time.Second
+		cfg.MinReconnectBackoff = config.Duration(-time.Second)
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -204,7 +205,7 @@ func TestNewListener(T *testing.T) {
 		l, err := NewListener(t.Context(), cfg)
 		must.NoError(t, err)
 
-		test.EqOp(t, DefaultMinReconnectBackoff, l.cfg.MinReconnectBackoff)
+		test.EqOp(t, DefaultMinReconnectBackoff, l.cfg.MinReconnectBackoff.Duration())
 		test.Eq(t, validConfig(), cfg)
 	})
 }

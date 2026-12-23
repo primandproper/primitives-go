@@ -40,7 +40,7 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 		providerOpts = append(providerOpts, anyllm.WithBaseURL(cfg.BaseURL))
 	}
 	if cfg.Timeout > 0 {
-		providerOpts = append(providerOpts, anyllm.WithTimeout(cfg.Timeout))
+		providerOpts = append(providerOpts, anyllm.WithTimeout(cfg.Timeout.Duration()))
 	}
 
 	provider, err := anyllmopenai.New(providerOpts...)

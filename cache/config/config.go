@@ -18,6 +18,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/cache/memory"
 	"github.com/primandproper/primitives-go/v3/cache/redis"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/pointer"
@@ -51,7 +52,7 @@ type (
 		// entries never expire by default. It is a pointer so that the two can
 		// be told apart: EXPIRY=0 is a deployment asking for no expiry, and an
 		// absent EXPIRY is one asking for the default.
-		Expiry *time.Duration `env:"EXPIRY" json:"expiry,omitempty" yaml:"expiry,omitempty"`
+		Expiry *config.Duration `env:"EXPIRY" json:"expiry,omitempty" yaml:"expiry,omitempty"`
 		// JanitorInterval is how often the memory provider sweeps expired
 		// entries. It is ignored by every other provider, which expire entries
 		// in the backing store rather than in this process. Unset, it is
@@ -59,8 +60,8 @@ type (
 		// leaving the memory provider's lazy eviction as the only reclaim path —
 		// see memory.WithJanitor for why that is rarely what a long-lived cache
 		// wants. It is a pointer for the reason Expiry is.
-		JanitorInterval *time.Duration `env:"JANITOR_INTERVAL" json:"janitorInterval,omitempty" yaml:"janitorInterval,omitempty"`
-		Provider        string         `env:"PROVIDER"         json:"provider,omitempty"        yaml:"provider,omitempty"`
+		JanitorInterval *config.Duration `env:"JANITOR_INTERVAL" json:"janitorInterval,omitempty" yaml:"janitorInterval,omitempty"`
+		Provider        string           `env:"PROVIDER"         json:"provider,omitempty"        yaml:"provider,omitempty"`
 		// EvictionPolicy names which entry the memory provider drops once
 		// MaxEntries is reached: "least_recently_used" (alias "lru") or
 		// "oldest_written" (alias "fifo"). It defaults to DefaultEvictionPolicy,
@@ -99,11 +100,11 @@ func (cfg Config) WithDefaults() Config {
 	}
 
 	if cfg.Expiry == nil {
-		cfg.Expiry = pointer.To(DefaultExpiry)
+		cfg.Expiry = pointer.To(config.Duration(DefaultExpiry))
 	}
 
 	if cfg.JanitorInterval == nil {
-		cfg.JanitorInterval = pointer.To(DefaultJanitorInterval)
+		cfg.JanitorInterval = pointer.To(config.Duration(DefaultJanitorInterval))
 	}
 
 	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
@@ -213,14 +214,14 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 			memory.WithLogger(o.logger),
 			memory.WithTracerProvider(o.tracerProvider),
 			memory.WithMetricsProvider(o.metricsProvider),
-			memory.WithJanitor(ctx, *resolved.JanitorInterval),
+			memory.WithJanitor(ctx, resolved.JanitorInterval.Duration()),
 		}
 
 		if resolved.MaxEntries > 0 {
 			memoryOpts = append(memoryOpts, memory.WithMaxEntries(resolved.MaxEntries, policy))
 		}
 
-		c, cacheErr := memory.NewInMemoryCache[T](*resolved.Expiry, memoryOpts...)
+		c, cacheErr := memory.NewInMemoryCache[T](resolved.Expiry.Duration(), memoryOpts...)
 		if cacheErr != nil {
 			return nil, cacheErr
 		}
@@ -233,7 +234,7 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 		if breakerErr != nil {
 			return nil, errors.Wrap(breakerErr, "initializing cache circuit breaker")
 		}
-		c, cacheErr := redis.NewRedisCache[T](resolved.Redis, *resolved.Expiry, cb,
+		c, cacheErr := redis.NewRedisCache[T](resolved.Redis, resolved.Expiry.Duration(), cb,
 			redis.WithLogger(o.logger),
 			redis.WithTracerProvider(o.tracerProvider),
 			redis.WithMetricsProvider(o.metricsProvider))

@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 	webauthncache "github.com/primandproper/primitives-go/v3/authentication/webauthn/cache"
 	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
@@ -51,7 +52,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, webauthn.DefaultCeremonyTimeout, cfg.RelyingParty.CeremonyTimeout)
+		test.EqOp(t, webauthn.DefaultCeremonyTimeout, cfg.RelyingParty.CeremonyTimeout.Duration())
 		test.EqOp(t, ProviderCache, cfg.Provider)
 		test.EqOp(t, cachecfg.DefaultEvictionPolicy, cfg.Cache.EvictionPolicy)
 	})
@@ -60,9 +61,9 @@ func TestConfig_WithDefaults(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{}
-		cfg.RelyingParty.CeremonyTimeout = 30 * time.Second
+		cfg.RelyingParty.CeremonyTimeout = config.Duration(30 * time.Second)
 
-		test.EqOp(t, 30*time.Second, cfg.WithDefaults().RelyingParty.CeremonyTimeout)
+		test.EqOp(t, 30*time.Second, cfg.WithDefaults().RelyingParty.CeremonyTimeout.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {

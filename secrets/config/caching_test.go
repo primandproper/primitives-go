@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/secrets"
 
 	"github.com/shoenig/test"
@@ -26,7 +27,7 @@ func TestConfig_ValidateWithContext_caching(T *testing.T) {
 	T.Run("a cache TTL alone is valid", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderEnv, CacheTTL: time.Minute}
+		cfg := &Config{Provider: ProviderEnv, CacheTTL: config.Duration(time.Minute)}
 
 		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -34,7 +35,7 @@ func TestConfig_ValidateWithContext_caching(T *testing.T) {
 	T.Run("a refresh shorter than the TTL is valid", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderEnv, CacheTTL: time.Minute, RefreshInterval: 30 * time.Second}
+		cfg := &Config{Provider: ProviderEnv, CacheTTL: config.Duration(time.Minute), RefreshInterval: config.Duration(30 * time.Second)}
 
 		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -42,7 +43,7 @@ func TestConfig_ValidateWithContext_caching(T *testing.T) {
 	T.Run("rejects a negative cache TTL", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderEnv, CacheTTL: -time.Minute}
+		cfg := &Config{Provider: ProviderEnv, CacheTTL: config.Duration(-time.Minute)}
 
 		must.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -50,7 +51,7 @@ func TestConfig_ValidateWithContext_caching(T *testing.T) {
 	T.Run("rejects a refresh without a cache", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderEnv, RefreshInterval: time.Minute}
+		cfg := &Config{Provider: ProviderEnv, RefreshInterval: config.Duration(time.Minute)}
 
 		err := cfg.ValidateWithContext(t.Context())
 		must.Error(t, err)
@@ -61,7 +62,7 @@ func TestConfig_ValidateWithContext_caching(T *testing.T) {
 		t.Parallel()
 
 		for _, interval := range []time.Duration{time.Minute, 2 * time.Minute} {
-			cfg := &Config{Provider: ProviderEnv, CacheTTL: time.Minute, RefreshInterval: interval}
+			cfg := &Config{Provider: ProviderEnv, CacheTTL: config.Duration(time.Minute), RefreshInterval: config.Duration(interval)}
 
 			err := cfg.ValidateWithContext(t.Context())
 			must.Error(t, err)
@@ -90,7 +91,7 @@ func TestConfig_NewSecretSource_caching(T *testing.T) {
 	T.Run("a TTL wraps the provider in a caching source", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderEnv, CacheTTL: time.Minute, RefreshInterval: 30 * time.Second}
+		cfg := &Config{Provider: ProviderEnv, CacheTTL: config.Duration(time.Minute), RefreshInterval: config.Duration(30 * time.Second)}
 
 		source, err := NewSecretSource(t.Context(), cfg)
 		must.NoError(t, err)
@@ -127,7 +128,7 @@ func TestConfig_NewSecretSource_caching(T *testing.T) {
 		// Reachable only by going around validation, which is exactly why the
 		// constructor checks again: a Config assembled in code rather than
 		// parsed from the environment need never have been validated.
-		cfg := &Config{Provider: ProviderNoop, CacheTTL: time.Minute}
+		cfg := &Config{Provider: ProviderNoop, CacheTTL: config.Duration(time.Minute)}
 
 		source, err := cfg.decorate(t.Context(), &countingSource{}, newOptions([]Option{
 			WithCachingOptions(secrets.WithRefresh(context.Background(), 2*time.Minute)),
@@ -142,7 +143,7 @@ func TestConfig_NewSecretSource_caching(T *testing.T) {
 		t.Parallel()
 
 		backend := &countingSource{}
-		cfg := &Config{Provider: ProviderNoop, CacheTTL: time.Minute}
+		cfg := &Config{Provider: ProviderNoop, CacheTTL: config.Duration(time.Minute)}
 
 		source, err := cfg.decorate(t.Context(), backend, newOptions([]Option{
 			WithCachingOptions(secrets.WithRefresh(context.Background(), 30*time.Second)),

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -35,7 +37,7 @@ func TestRegisterHTTPClient(T *testing.T) {
 
 		i := do.New()
 
-		cfg := &Config{Timeout: time.Second}
+		cfg := &Config{Timeout: config.Duration(time.Second)}
 		do.ProvideValue(i, cfg)
 
 		test.NotPanic(t, func() {

@@ -8,6 +8,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authorization/cached"
 	"github.com/primandproper/primitives-go/v3/authorization/static"
 	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -47,7 +48,7 @@ type Config struct {
 	Roles []authorization.Role `json:"roles,omitempty" yaml:"roles,omitempty"`
 	// CacheTTL sets how long a resolution is cached when a cache is supplied to
 	// NewPolicyResolver. Zero uses the cached package's default.
-	CacheTTL time.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
+	CacheTTL config.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -235,7 +236,7 @@ func NewCachedResolver(
 		cached.WithLogger(o.logger),
 		cached.WithTracerProvider(o.tracerProvider),
 		cached.WithMetricsProvider(o.metricsProvider),
-		cached.WithTTL(cfg.CacheTTL),
+		cached.WithTTL(cfg.CacheTTL.Duration()),
 	}, o.cached...)...)
 	if err != nil {
 		return nil, err

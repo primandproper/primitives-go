@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -18,8 +20,8 @@ func TestConfig_WithDefaults(T *testing.T) {
 		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, uint(3), cfg.MaxAttempts)
-		test.EqOp(t, 100*time.Millisecond, cfg.InitialDelay)
-		test.EqOp(t, 5*time.Second, cfg.MaxDelay)
+		test.EqOp(t, 100*time.Millisecond, cfg.InitialDelay.Duration())
+		test.EqOp(t, 5*time.Second, cfg.MaxDelay.Duration())
 		test.EqOp(t, 2.0, cfg.Multiplier)
 	})
 
@@ -28,14 +30,14 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{
 			MaxAttempts:  7,
-			InitialDelay: 1 * time.Second,
-			MaxDelay:     10 * time.Second,
+			InitialDelay: config.Duration(1 * time.Second),
+			MaxDelay:     config.Duration(10 * time.Second),
 			Multiplier:   3.0,
 		}.WithDefaults()
 
 		test.EqOp(t, uint(7), cfg.MaxAttempts)
-		test.EqOp(t, 1*time.Second, cfg.InitialDelay)
-		test.EqOp(t, 10*time.Second, cfg.MaxDelay)
+		test.EqOp(t, 1*time.Second, cfg.InitialDelay.Duration())
+		test.EqOp(t, 10*time.Second, cfg.MaxDelay.Duration())
 		test.EqOp(t, 3.0, cfg.Multiplier)
 	})
 
@@ -44,8 +46,8 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		invalid := Config{
 			MaxAttempts:  2,
-			InitialDelay: -1 * time.Second,
-			MaxDelay:     -1 * time.Second,
+			InitialDelay: config.Duration(-1 * time.Second),
+			MaxDelay:     config.Duration(-1 * time.Second),
 			Multiplier:   0.5,
 		}
 
@@ -71,8 +73,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := context.Background()
 		cfg := &Config{
 			MaxAttempts:  1,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     time.Second,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(time.Second),
 			Multiplier:   2.0,
 		}
 
@@ -94,8 +96,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := context.Background()
 		cfg := &Config{
 			MaxAttempts:  1,
-			InitialDelay: -time.Millisecond,
-			MaxDelay:     time.Second,
+			InitialDelay: config.Duration(-time.Millisecond),
+			MaxDelay:     config.Duration(time.Second),
 			Multiplier:   2.0,
 		}
 
@@ -106,7 +108,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("negative MaxDelay", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{MaxDelay: -time.Second}
+		cfg := &Config{MaxDelay: config.Duration(-time.Second)}
 
 		must.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -117,8 +119,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := context.Background()
 		cfg := &Config{
 			MaxAttempts:  1,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     time.Second,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(time.Second),
 			Multiplier:   0.5,
 		}
 

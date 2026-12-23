@@ -10,6 +10,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/cache/memory"
 	"github.com/primandproper/primitives-go/v3/cache/redis"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -384,9 +385,9 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		test.EqOp(t, DefaultEvictionPolicy, cfg.EvictionPolicy)
 		must.NotNil(t, cfg.Expiry)
-		test.EqOp(t, DefaultExpiry, *cfg.Expiry)
+		test.EqOp(t, DefaultExpiry, cfg.Expiry.Duration())
 		must.NotNil(t, cfg.JanitorInterval)
-		test.EqOp(t, DefaultJanitorInterval, *cfg.JanitorInterval)
+		test.EqOp(t, DefaultJanitorInterval, cfg.JanitorInterval.Duration())
 		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
 	})
 
@@ -395,12 +396,12 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{
 			Provider:        ProviderMemory,
-			Expiry:          pointer.To(time.Duration(0)),
-			JanitorInterval: pointer.To(time.Duration(0)),
+			Expiry:          pointer.To(config.Duration(0)),
+			JanitorInterval: pointer.To(config.Duration(0)),
 		}.WithDefaults()
 
-		test.EqOp(t, time.Duration(0), *cfg.Expiry)
-		test.EqOp(t, time.Duration(0), *cfg.JanitorInterval)
+		test.EqOp(t, time.Duration(0), cfg.Expiry.Duration())
+		test.EqOp(t, time.Duration(0), cfg.JanitorInterval.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {

@@ -49,7 +49,7 @@ func benchManager(b *testing.B) Manager {
 		Base64EncodedBlockKey: config.Secret(base64.StdEncoding.EncodeToString(blockKey)),
 		Domain:                "example.com",
 		SameSite:              SameSiteLax,
-		Lifetime:              time.Hour,
+		Lifetime:              config.Duration(time.Hour),
 		SecureOnly:            true,
 	})
 	must.NoError(b, err)

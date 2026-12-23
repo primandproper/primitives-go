@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
 
 func ExampleNewExponentialBackoffPolicy() {
 	policy, err := retrycfg.NewExponentialBackoffPolicy(retrycfg.Config{
 		MaxAttempts:  3,
-		InitialDelay: 10 * time.Millisecond,
-		MaxDelay:     100 * time.Millisecond,
+		InitialDelay: config.Duration(10 * time.Millisecond),
+		MaxDelay:     config.Duration(100 * time.Millisecond),
 		Multiplier:   2.0,
 	}, retrycfg.WithName("example"))
 	if err != nil {

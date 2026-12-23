@@ -111,7 +111,7 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 		// Only override the library's default timeout when one is actually configured;
 		// passing a zero Timeout disables the timeout entirely.
 		if cfg.Timeout > 0 {
-			options = append(options, otlploggrpc.WithTimeout(cfg.Timeout))
+			options = append(options, otlploggrpc.WithTimeout(cfg.Timeout.Duration()))
 		}
 
 		if cfg.Insecure {

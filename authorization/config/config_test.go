@@ -8,6 +8,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authorization/cached"
 	"github.com/primandproper/primitives-go/v3/cache"
 	"github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
@@ -147,7 +148,7 @@ func TestNewPolicyResolver_Cached(T *testing.T) {
 
 		resolver, err := NewPolicyResolver(
 			t.Context(),
-			&Config{CacheTTL: 90 * time.Second},
+			&Config{CacheTTL: config.Duration(90 * time.Second)},
 			newCache(t),
 		)
 
@@ -273,7 +274,7 @@ func TestNewCachedResolver(T *testing.T) {
 		}})
 		must.NoError(t, err)
 
-		wrapped, err := NewCachedResolver(t.Context(), &Config{CacheTTL: time.Minute}, bare, newCache(t))
+		wrapped, err := NewCachedResolver(t.Context(), &Config{CacheTTL: config.Duration(time.Minute)}, bare, newCache(t))
 		must.NoError(t, err)
 
 		_, isCached := wrapped.(*cached.Resolver)
@@ -309,7 +310,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("a positive TTL is valid", func(t *testing.T) {
 		t.Parallel()
 
-		test.NoError(t, (&Config{CacheTTL: time.Minute}).ValidateWithContext(t.Context()))
+		test.NoError(t, (&Config{CacheTTL: config.Duration(time.Minute)}).ValidateWithContext(t.Context()))
 	})
 
 	// cached.WithTTL folds anything not positive into "leave the default", so a
@@ -317,13 +318,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative TTL", func(t *testing.T) {
 		t.Parallel()
 
-		test.Error(t, (&Config{CacheTTL: -time.Second}).ValidateWithContext(t.Context()))
+		test.Error(t, (&Config{CacheTTL: config.Duration(-time.Second)}).ValidateWithContext(t.Context()))
 	})
 
 	T.Run("a negative TTL fails construction rather than defaulting", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := build(t, &Config{CacheTTL: -time.Second})
+		_, err := build(t, &Config{CacheTTL: config.Duration(-time.Second)})
 
 		test.Error(t, err)
 	})
@@ -343,7 +344,7 @@ func TestNewCachedResolver_Validation(T *testing.T) {
 		must.NoError(t, err)
 
 		wrapped, err := NewCachedResolver(t.Context(),
-			&Config{CacheTTL: -time.Minute}, bare, newCache(t))
+			&Config{CacheTTL: config.Duration(-time.Minute)}, bare, newCache(t))
 		test.Error(t, err)
 		test.Nil(t, wrapped)
 	})
@@ -357,7 +358,7 @@ func TestNewCachedResolver_Validation(T *testing.T) {
 		bare, err := build(t, &Config{})
 		must.NoError(t, err)
 
-		wrapped, err := NewCachedResolver(t.Context(), &Config{CacheTTL: -time.Minute}, bare, nil)
+		wrapped, err := NewCachedResolver(t.Context(), &Config{CacheTTL: config.Duration(-time.Minute)}, bare, nil)
 		test.Error(t, err)
 		test.Nil(t, wrapped)
 	})

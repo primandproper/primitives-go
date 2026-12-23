@@ -64,7 +64,7 @@ func DelayFor(cfg Config, attempt uint) time.Duration {
 	delay := float64(cfg.InitialDelay) * math.Pow(cfg.Multiplier, float64(attempt-1))
 
 	if maxDelay := float64(cfg.MaxDelay); delay > maxDelay {
-		return cfg.MaxDelay
+		return cfg.MaxDelay.Duration()
 	}
 
 	return time.Duration(delay)

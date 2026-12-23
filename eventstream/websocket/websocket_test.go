@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/eventstream"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -35,7 +36,7 @@ func TestNewUpgrader(T *testing.T) {
 		t.Parallel()
 
 		u := NewUpgrader(&Config{
-			HeartbeatInterval: 10 * time.Second,
+			HeartbeatInterval: config.Duration(10 * time.Second),
 			ReadBufferSize:    2048,
 			WriteBufferSize:   4096,
 		})
@@ -52,7 +53,7 @@ func TestUpgrader_UpgradeToEventStream(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -81,7 +82,7 @@ func TestUpgrader_UpgradeToBidirectionalStream(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -198,7 +199,7 @@ func TestBidirectionalWSStream_readLoop_malformedMessage(T *testing.T) {
 	T.Run("skips unparseable messages and continues", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -238,7 +239,7 @@ func TestBidirectionalWSStream_readLoop_doneWhileBuffered(T *testing.T) {
 	T.Run("returns when closed while the incoming buffer is full", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -292,7 +293,7 @@ func TestWSStream_Send(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		received := make(chan *eventstream.Event, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -333,7 +334,7 @@ func TestWSStream_Send(T *testing.T) {
 	T.Run("send after close returns error", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -384,7 +385,7 @@ func TestWSStream_Done(T *testing.T) {
 	T.Run("closes on Close", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -419,7 +420,7 @@ func TestWSStream_Done_clientDisconnect(T *testing.T) {
 	T.Run("closes when the client disconnects", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -456,7 +457,7 @@ func TestBidirectionalWSStream_Done_clientDisconnect(T *testing.T) {
 	T.Run("closes when the client disconnects", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -491,7 +492,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 	T.Run("same-origin is allowed by default", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
 			if err != nil {
@@ -511,7 +512,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 	T.Run("cross-origin is rejected by default", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = u.UpgradeToEventStream(w, r)
 		}))
@@ -529,7 +530,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 		const allowed = "http://allowed.example.com"
 
 		u := NewUpgrader(&Config{
-			HeartbeatInterval: time.Hour,
+			HeartbeatInterval: config.Duration(time.Hour),
 			AllowedOrigins:    []string{allowed},
 		})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -560,7 +561,7 @@ func TestWSStream_Close(T *testing.T) {
 	T.Run("idempotent", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -588,7 +589,7 @@ func TestBidirectionalWSStream_Receive(T *testing.T) {
 	T.Run("receives client messages", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -627,7 +628,7 @@ func TestBidirectionalWSStream_Receive(T *testing.T) {
 	T.Run("channel closes when stream is closed", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: time.Hour})
+		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)

@@ -55,14 +55,14 @@ type Config struct {
 	// MinReconnectBackoff is the delay before the first reconnect attempt,
 	// doubling up to MaxReconnectBackoff and resetting once a session is
 	// established.
-	MinReconnectBackoff time.Duration `env:"MIN_RECONNECT_BACKOFF" json:"minReconnectBackoff,omitempty" yaml:"minReconnectBackoff,omitempty"`
+	MinReconnectBackoff config.Duration `env:"MIN_RECONNECT_BACKOFF" json:"minReconnectBackoff,omitempty" yaml:"minReconnectBackoff,omitempty"`
 
 	// MaxReconnectBackoff caps the reconnect delay. It must be no less than
 	// MinReconnectBackoff, defaulted or set: a ceiling below the floor would make
 	// the backoff shrink as it escalated, and is a validation error rather than
 	// a ceiling quietly raised. That includes a MinReconnectBackoff set above
 	// DefaultMaxReconnectBackoff with this left unset — set both.
-	MaxReconnectBackoff time.Duration `env:"MAX_RECONNECT_BACKOFF" json:"maxReconnectBackoff,omitempty" yaml:"maxReconnectBackoff,omitempty"`
+	MaxReconnectBackoff config.Duration `env:"MAX_RECONNECT_BACKOFF" json:"maxReconnectBackoff,omitempty" yaml:"maxReconnectBackoff,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -72,11 +72,11 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // negative one is left for ValidateWithContext to refuse.
 func (cfg Config) WithDefaults() Config {
 	if cfg.MinReconnectBackoff == 0 {
-		cfg.MinReconnectBackoff = DefaultMinReconnectBackoff
+		cfg.MinReconnectBackoff = config.Duration(DefaultMinReconnectBackoff)
 	}
 
 	if cfg.MaxReconnectBackoff == 0 {
-		cfg.MaxReconnectBackoff = DefaultMaxReconnectBackoff
+		cfg.MaxReconnectBackoff = config.Duration(DefaultMaxReconnectBackoff)
 	}
 
 	return cfg

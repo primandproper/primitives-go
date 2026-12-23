@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -13,19 +15,19 @@ func TestConfig_WithDefaults(T *testing.T) {
 	T.Run("defaults an unset init timeout", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, DefaultInitTimeout, Config{}.WithDefaults().InitTimeout)
+		test.EqOp(t, DefaultInitTimeout, Config{}.WithDefaults().InitTimeout.Duration())
 	})
 
 	T.Run("keeps a set init timeout", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, time.Minute, Config{InitTimeout: time.Minute}.WithDefaults().InitTimeout)
+		test.EqOp(t, time.Minute, Config{InitTimeout: config.Duration(time.Minute)}.WithDefaults().InitTimeout.Duration())
 	})
 
 	T.Run("leaves a negative init timeout for validation to refuse", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, -time.Second, Config{InitTimeout: -time.Second}.WithDefaults().InitTimeout)
+		test.EqOp(t, -time.Second, Config{InitTimeout: config.Duration(-time.Second)}.WithDefaults().InitTimeout.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {
@@ -44,7 +46,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{SDKKey: "sdk-key", InitTimeout: time.Second}
+		cfg := &Config{SDKKey: "sdk-key", InitTimeout: config.Duration(time.Second)}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -67,7 +69,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	T.Run("with a negative init timeout", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{SDKKey: "sdk-key", InitTimeout: -time.Second}
+		cfg := &Config{SDKKey: "sdk-key", InitTimeout: config.Duration(-time.Second)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})

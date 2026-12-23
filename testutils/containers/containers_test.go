@@ -44,7 +44,7 @@ func TestDefaultRetryConfig(T *testing.T) {
 
 	cfg := DefaultRetryConfig()
 	test.EqOp(T, uint(defaultMaxAttempts), cfg.MaxAttempts)
-	test.EqOp(T, defaultInitialDelay, cfg.InitialDelay)
+	test.EqOp(T, defaultInitialDelay, cfg.InitialDelay.Duration())
 	test.False(T, cfg.UseJitter)
 }
 

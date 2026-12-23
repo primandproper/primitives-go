@@ -2,7 +2,6 @@ package openai
 
 import (
 	"context"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
 
@@ -13,10 +12,10 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 
 // Config configures the OpenAI embeddings provider.
 type Config struct {
-	APIKey       config.Secret `env:"API_KEY"       json:"apiKey,omitzero"        yaml:"apiKey,omitempty"`
-	BaseURL      string        `env:"BASE_URL"      json:"baseURL,omitempty"      yaml:"baseURL,omitempty"`
-	DefaultModel string        `env:"DEFAULT_MODEL" json:"defaultModel,omitempty" yaml:"defaultModel,omitempty"`
-	Timeout      time.Duration `env:"TIMEOUT"       json:"timeout,omitempty"      yaml:"timeout,omitempty"`
+	APIKey       config.Secret   `env:"API_KEY"       json:"apiKey,omitzero"        yaml:"apiKey,omitempty"`
+	BaseURL      string          `env:"BASE_URL"      json:"baseURL,omitempty"      yaml:"baseURL,omitempty"`
+	DefaultModel string          `env:"DEFAULT_MODEL" json:"defaultModel,omitempty" yaml:"defaultModel,omitempty"`
+	Timeout      config.Duration `env:"TIMEOUT"       json:"timeout,omitempty"      yaml:"timeout,omitempty"`
 }
 
 // ValidateWithContext validates the config.

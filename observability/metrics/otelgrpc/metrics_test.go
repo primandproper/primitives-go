@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
@@ -19,7 +20,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			CollectorEndpoint:  "localhost:4317",
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -30,7 +31,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -55,7 +56,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			CollectorEndpoint:  "",
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -87,7 +88,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -106,7 +107,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: true,
 			EnableHostMetrics:    false,
@@ -125,7 +126,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    true,
@@ -160,7 +161,7 @@ func TestNewMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -184,7 +185,7 @@ func TestProviderImpl_MeterProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -220,7 +221,7 @@ func TestProviderImpl_NewFloat64Counter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -247,7 +248,7 @@ func TestProviderImpl_NewFloat64Gauge(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -274,7 +275,7 @@ func TestProviderImpl_NewFloat64UpDownCounter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -301,7 +302,7 @@ func TestProviderImpl_NewFloat64Histogram(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -328,7 +329,7 @@ func TestProviderImpl_NewInt64Counter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -355,7 +356,7 @@ func TestProviderImpl_NewInt64Gauge(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -382,7 +383,7 @@ func TestProviderImpl_NewInt64UpDownCounter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -409,7 +410,7 @@ func TestProviderImpl_NewInt64Histogram(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -436,7 +437,7 @@ func TestProviderImpl_ServiceNamePrefixing(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,

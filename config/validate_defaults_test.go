@@ -1,9 +1,10 @@
-package config
+package config_test
 
 import (
 	"testing"
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/httpclient"
 	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
@@ -24,7 +25,7 @@ func TestValidate_DefaultReliantConfigs(T *testing.T) {
 		T.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			test.NoError(t, Validate(t.Context(), cfg))
+			test.NoError(t, config.Validate(t.Context(), cfg))
 		})
 	}
 }

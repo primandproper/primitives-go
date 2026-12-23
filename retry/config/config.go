@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -36,12 +38,12 @@ const (
 // dataprivacy, jobs, webhooks) as well as read from the environment directly,
 // which is why the zero value is meaningful: WithDefaults fills it in.
 type Config struct {
-	Provider     string        `env:"PROVIDER"      json:"provider,omitempty"     yaml:"provider,omitempty"`
-	MaxAttempts  uint          `env:"MAX_ATTEMPTS"  json:"maxAttempts,omitempty"  yaml:"maxAttempts,omitempty"`
-	InitialDelay time.Duration `env:"INITIAL_DELAY" json:"initialDelay,omitempty" yaml:"initialDelay,omitempty"`
-	MaxDelay     time.Duration `env:"MAX_DELAY"     json:"maxDelay,omitempty"     yaml:"maxDelay,omitempty"`
-	Multiplier   float64       `env:"MULTIPLIER"    json:"multiplier,omitempty"   yaml:"multiplier,omitempty"`
-	UseJitter    bool          `env:"USE_JITTER"    json:"useJitter,omitempty"    yaml:"useJitter,omitempty"`
+	Provider     string          `env:"PROVIDER"      json:"provider,omitempty"     yaml:"provider,omitempty"`
+	MaxAttempts  uint            `env:"MAX_ATTEMPTS"  json:"maxAttempts,omitempty"  yaml:"maxAttempts,omitempty"`
+	InitialDelay config.Duration `env:"INITIAL_DELAY" json:"initialDelay,omitempty" yaml:"initialDelay,omitempty"`
+	MaxDelay     config.Duration `env:"MAX_DELAY"     json:"maxDelay,omitempty"     yaml:"maxDelay,omitempty"`
+	Multiplier   float64         `env:"MULTIPLIER"    json:"multiplier,omitempty"   yaml:"multiplier,omitempty"`
+	UseJitter    bool            `env:"USE_JITTER"    json:"useJitter,omitempty"    yaml:"useJitter,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -59,11 +61,11 @@ func (cfg Config) WithDefaults() Config {
 	}
 
 	if cfg.InitialDelay == 0 {
-		cfg.InitialDelay = defaultInitialDelay
+		cfg.InitialDelay = config.Duration(defaultInitialDelay)
 	}
 
 	if cfg.MaxDelay == 0 {
-		cfg.MaxDelay = defaultMaxDelay
+		cfg.MaxDelay = config.Duration(defaultMaxDelay)
 	}
 
 	if cfg.Multiplier == 0 {

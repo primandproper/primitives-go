@@ -114,3 +114,24 @@ func TestProperty_Ring_Builds(T *testing.T) {
 		test.SliceContainsAll(t, spec.IDs(), ring.KeyIDs())
 	})
 }
+
+func TestProperty_Duration_Coverage(t *testing.T) {
+	t.Parallel()
+
+	var zero, negative, positive bool
+
+	rapid.Check(t, func(rt *rapid.T) {
+		switch d := Duration().Draw(rt, "duration"); {
+		case d == 0:
+			zero = true
+		case d < 0:
+			negative = true
+		default:
+			positive = true
+		}
+	})
+
+	test.True(t, zero)
+	test.True(t, negative)
+	test.True(t, positive)
+}

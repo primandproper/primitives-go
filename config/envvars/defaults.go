@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	reflast "github.com/primandproper/primitives-go/v3/reflection/ast"
 )
 
@@ -128,9 +129,10 @@ func renderDefault(v reflect.Value) (string, bool) {
 	return renderValue(v)
 }
 
-// renderValue spells v in the syntax caarlos0/env parses back into it.
+// renderValue spells v in the syntax caarlos0/env parses back into it. A
+// config.Duration is spelled as a time.Duration is, rather than by its String.
 func renderValue(v reflect.Value) (string, bool) {
-	if v.Type() == reflect.TypeFor[time.Duration]() {
+	if v.Type() == reflect.TypeFor[time.Duration]() || v.Type() == reflect.TypeFor[duration.Duration]() {
 		return formatDuration(time.Duration(v.Int())), true
 	}
 

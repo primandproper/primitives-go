@@ -117,7 +117,7 @@ type (
 		// Tolerance is how far a signed timestamp may sit from the receiver's
 		// clock. Defaults to inbound.DefaultTolerance; read only by schemes
 		// that sign a timestamp.
-		Tolerance time.Duration `env:"TOLERANCE" json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
+		Tolerance config.Duration `env:"TOLERANCE" json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
 
 		// MaxBodyBytes bounds how much of a request body the receiver reads.
 		// Defaults to inbound.DefaultMaxBodyBytes.
@@ -137,7 +137,7 @@ func normalize(provider string) string {
 // validation to refuse rather than quietly replaced.
 func (cfg Config) WithDefaults() Config {
 	if cfg.Tolerance == 0 {
-		cfg.Tolerance = inbound.DefaultTolerance
+		cfg.Tolerance = config.Duration(inbound.DefaultTolerance)
 	}
 
 	if cfg.MaxBodyBytes == 0 {
@@ -218,7 +218,7 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 
 	base := []inbound.VerifierOption{
 		inbound.WithAdditionalSecrets(revealAll(cfg.AdditionalSecrets)...),
-		inbound.WithTolerance(cfg.Tolerance),
+		inbound.WithTolerance(cfg.Tolerance.Duration()),
 	}
 	base = append(base, o.verifier...)
 

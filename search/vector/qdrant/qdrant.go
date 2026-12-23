@@ -150,7 +150,7 @@ func NewIndexManager[T any](
 
 	im := &IndexManager[T]{
 		o11y:           observability.NewObserverWithValues(fmt.Sprintf("%s_%s", serviceName, collection), o.logger, o.tracerProvider, map[string]any{keys.IndexNameKey: collection}),
-		httpClient:     &http.Client{Timeout: resolved.Timeout},
+		httpClient:     &http.Client{Timeout: resolved.Timeout.Duration()},
 		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(cb, circuitbreakingcfg.WithLogger(o.logger)),
 		upsertCounter:  upsertCounter,
 		deleteCounter:  deleteCounter,

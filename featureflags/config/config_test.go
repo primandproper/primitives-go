@@ -203,7 +203,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 		cfg := Config{LaunchDarkly: ld, Provider: ProviderLaunchDarkly}.WithDefaults()
 
 		must.NotNil(t, cfg.LaunchDarkly)
-		test.EqOp(t, launchdarkly.DefaultInitTimeout, cfg.LaunchDarkly.InitTimeout)
+		test.EqOp(t, launchdarkly.DefaultInitTimeout, cfg.LaunchDarkly.InitTimeout.Duration())
 		test.Zero(t, ld.InitTimeout, test.Sprint("WithDefaults wrote through the caller's pointer"))
 	})
 

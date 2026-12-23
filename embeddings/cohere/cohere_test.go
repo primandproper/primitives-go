@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/embeddings"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -90,7 +91,7 @@ func TestNewEmbedder(T *testing.T) {
 			t.Context(),
 			&Config{
 				APIKey:  "test-key",
-				Timeout: 5 * time.Second,
+				Timeout: config.Duration(5 * time.Second),
 			},
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 		)

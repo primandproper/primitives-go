@@ -5,6 +5,7 @@ import (
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
 )
@@ -28,7 +29,7 @@ func TestNewIndexManager(T *testing.T) {
 	T.Run("with timeout configured", func(t *testing.T) {
 		t.Parallel()
 
-		im, err := NewIndexManager[example](&Config{Timeout: 5 * time.Second}, "test", cbnoop.NewCircuitBreaker())
+		im, err := NewIndexManager[example](&Config{Timeout: config.Duration(5 * time.Second)}, "test", cbnoop.NewCircuitBreaker())
 		test.NoError(t, err)
 		test.NotNil(t, im)
 	})

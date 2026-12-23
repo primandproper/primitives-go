@@ -52,8 +52,8 @@ func NewIndexManager[T any](
 	// Honor a configured timeout for both read and write operations; leave the
 	// SDK's own defaults in place when unset.
 	if cfg.Timeout > 0 {
-		clientConfig.ReadTimeout = cfg.Timeout
-		clientConfig.WriteTimeout = cfg.Timeout
+		clientConfig.ReadTimeout = cfg.Timeout.Duration()
+		clientConfig.WriteTimeout = cfg.Timeout.Duration()
 	}
 
 	instruments, err := textsearch.NewInstruments(serviceName, indexName, o.metricsProvider)

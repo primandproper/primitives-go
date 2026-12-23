@@ -29,9 +29,9 @@ package otelgrpc
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
@@ -51,11 +51,11 @@ var (
 )
 
 type Config struct {
-	CollectorEndpoint    string        `env:"COLLECTOR_ENDPOINT"     json:"metricsCollectorEndpoint,omitempty" yaml:"metricsCollectorEndpoint,omitempty"`
-	CollectionInterval   time.Duration `env:"COLLECTION_INTERVAL"    json:"collectionInterval,omitempty"       yaml:"collectionInterval,omitempty"`
-	Insecure             bool          `env:"INSECURE"               json:"insecure,omitempty"                 yaml:"insecure,omitempty"`
-	EnableRuntimeMetrics bool          `env:"ENABLE_RUNTIME_METRICS" json:"enableRuntimeMetrics,omitempty"     yaml:"enableRuntimeMetrics,omitempty"`
-	EnableHostMetrics    bool          `env:"ENABLE_HOST_METRICS"    json:"enableHostMetrics,omitempty"        yaml:"enableHostMetrics,omitempty"`
+	CollectorEndpoint    string            `env:"COLLECTOR_ENDPOINT"     json:"metricsCollectorEndpoint,omitempty" yaml:"metricsCollectorEndpoint,omitempty"`
+	CollectionInterval   duration.Duration `env:"COLLECTION_INTERVAL"    json:"collectionInterval,omitempty"       yaml:"collectionInterval,omitempty"`
+	Insecure             bool              `env:"INSECURE"               json:"insecure,omitempty"                 yaml:"insecure,omitempty"`
+	EnableRuntimeMetrics bool              `env:"ENABLE_RUNTIME_METRICS" json:"enableRuntimeMetrics,omitempty"     yaml:"enableRuntimeMetrics,omitempty"`
+	EnableHostMetrics    bool              `env:"ENABLE_HOST_METRICS"    json:"enableHostMetrics,omitempty"        yaml:"enableHostMetrics,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -101,7 +101,7 @@ func setupMetricsProvider(ctx context.Context, logger logging.Logger, serviceNam
 		sdkmetric.WithReader(
 			sdkmetric.NewPeriodicReader(
 				metricExp,
-				sdkmetric.WithInterval(cfg.CollectionInterval),
+				sdkmetric.WithInterval(cfg.CollectionInterval.Duration()),
 			),
 		),
 	)

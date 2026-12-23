@@ -59,7 +59,7 @@ func NewEmbedder(ctx context.Context, cfg *Config, opts ...Option) (*Embedder, e
 		cfg.BaseURL = defaultBaseURL
 	}
 
-	timeout := cfg.Timeout
+	timeout := cfg.Timeout.Duration()
 	if timeout <= 0 {
 		timeout = embeddings.DefaultRequestTimeout
 	}

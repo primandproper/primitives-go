@@ -149,7 +149,7 @@ func TestNewLocker(T *testing.T) {
 		must.NotNil(t, l)
 
 		test.Eq(t, newConfig(), cfg)
-		test.EqOp(t, time.Duration(0), postgres.ConnWaitTimeout)
+		test.EqOp(t, time.Duration(0), postgres.ConnWaitTimeout.Duration())
 	})
 
 	T.Run("noop provider", func(t *testing.T) {
@@ -432,7 +432,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 		}.WithDefaults()
 
 		test.EqOp(t, redislock.DefaultKeyPrefix, cfg.Redis.KeyPrefix)
-		test.EqOp(t, pglock.DefaultConnWaitTimeout, cfg.Postgres.ConnWaitTimeout)
+		test.EqOp(t, pglock.DefaultConnWaitTimeout, cfg.Postgres.ConnWaitTimeout.Duration())
 		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
 	})
 

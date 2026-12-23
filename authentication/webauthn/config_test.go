@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -17,15 +19,15 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, DefaultCeremonyTimeout, cfg.CeremonyTimeout)
+		test.EqOp(t, DefaultCeremonyTimeout, cfg.CeremonyTimeout.Duration())
 	})
 
 	T.Run("leaves a configured timeout alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{CeremonyTimeout: 30 * time.Second}.WithDefaults()
+		cfg := Config{CeremonyTimeout: config.Duration(30 * time.Second)}.WithDefaults()
 
-		test.EqOp(t, 30*time.Second, cfg.CeremonyTimeout)
+		test.EqOp(t, 30*time.Second, cfg.CeremonyTimeout.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {
@@ -81,7 +83,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			// domain, with no scheme and no port.
 			"a relying party id with a scheme": func(cfg *Config) { cfg.RPID = "https://example.com" },
 			"an unknown verification policy":   func(cfg *Config) { cfg.UserVerification = "sometimes" },
-			"a negative ceremony timeout":      func(cfg *Config) { cfg.CeremonyTimeout = -time.Second },
+			"a negative ceremony timeout":      func(cfg *Config) { cfg.CeremonyTimeout = config.Duration(-time.Second) },
 		} {
 			cfg := valid()
 			mutate(cfg)
@@ -101,7 +103,7 @@ func TestConfig_protocolConfig(T *testing.T) {
 			RPID:            "example.com",
 			RPDisplayName:   "Example",
 			RPOrigins:       []string{"https://example.com"},
-			CeremonyTimeout: 42 * time.Second,
+			CeremonyTimeout: config.Duration(42 * time.Second),
 		}
 
 		protocolCfg := cfg.protocolConfig()
@@ -118,7 +120,7 @@ func TestConfig_protocolConfig(T *testing.T) {
 	T.Run("gives both ceremonies the same enforced deadline", func(t *testing.T) {
 		t.Parallel()
 
-		protocolCfg := (&Config{CeremonyTimeout: 42 * time.Second}).protocolConfig()
+		protocolCfg := (&Config{CeremonyTimeout: config.Duration(42 * time.Second)}).protocolConfig()
 
 		test.True(t, protocolCfg.Timeouts.Login.Enforce)
 		test.True(t, protocolCfg.Timeouts.Registration.Enforce)

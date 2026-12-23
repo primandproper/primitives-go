@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
@@ -93,7 +95,7 @@ type Config struct {
 	// state is stored under. Configured separately, those three drift, and the
 	// symptom is a ceremony that the client abandons while the server still
 	// holds a challenge it will honor.
-	CeremonyTimeout time.Duration `env:"CEREMONY_TIMEOUT" json:"ceremonyTimeout,omitempty" yaml:"ceremonyTimeout,omitempty"`
+	CeremonyTimeout config.Duration `env:"CEREMONY_TIMEOUT" json:"ceremonyTimeout,omitempty" yaml:"ceremonyTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -102,7 +104,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // It never modifies cfg.
 func (cfg Config) WithDefaults() Config {
 	if cfg.CeremonyTimeout == 0 {
-		cfg.CeremonyTimeout = DefaultCeremonyTimeout
+		cfg.CeremonyTimeout = config.Duration(DefaultCeremonyTimeout)
 	}
 
 	return cfg
@@ -146,8 +148,8 @@ func (cfg *Config) userVerification() protocol.UserVerificationRequirement {
 func (cfg *Config) protocolConfig() *gowebauthn.Config {
 	timeout := gowebauthn.TimeoutConfig{
 		Enforce:    true,
-		Timeout:    cfg.CeremonyTimeout,
-		TimeoutUVD: cfg.CeremonyTimeout,
+		Timeout:    cfg.CeremonyTimeout.Duration(),
+		TimeoutUVD: cfg.CeremonyTimeout.Duration(),
 	}
 
 	return &gowebauthn.Config{

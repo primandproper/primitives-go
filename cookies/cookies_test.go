@@ -225,7 +225,7 @@ func Test_manager_BuildCookie(T *testing.T) {
 
 		cfg := buildConfigForTest()
 		cfg.Domain = "example.com"
-		cfg.Lifetime = time.Hour
+		cfg.Lifetime = config.Duration(time.Hour)
 		cfg.SecureOnly = true
 
 		m, err := NewCookieManager(cfg)

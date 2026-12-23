@@ -87,7 +87,7 @@ func NewRelyingParty(ctx context.Context, cfg *Config, store SessionStore, opts 
 		clock:           o.clock,
 		o11y:            observability.NewObserver(serviceName, o.logger, o.tracerProvider),
 		instruments:     instruments,
-		ceremonyTimeout: resolved.CeremonyTimeout,
+		ceremonyTimeout: resolved.CeremonyTimeout.Duration(),
 	}, nil
 }
 

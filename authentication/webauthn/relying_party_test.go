@@ -7,6 +7,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn/webauthntest"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -584,7 +585,7 @@ func TestRelyingParty_deadline(T *testing.T) {
 			RPID:            testRPID,
 			RPDisplayName:   "Example",
 			RPOrigins:       []string{testOrigin},
-			CeremonyTimeout: 5 * time.Second,
+			CeremonyTimeout: config.Duration(5 * time.Second),
 		}, store)
 		must.NoError(t, err)
 

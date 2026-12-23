@@ -10,6 +10,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
@@ -739,7 +740,7 @@ func TestLocker_Acquire_PoolSaturation_Unit(T *testing.T) {
 		// whole lifetime, leaving none for the second Acquire.
 		client.WriteDB().SetMaxOpenConns(1)
 
-		l, err := NewPostgresLocker(&Config{ConnWaitTimeout: 50 * time.Millisecond}, client, cbnoop.NewCircuitBreaker())
+		l, err := NewPostgresLocker(&Config{ConnWaitTimeout: config.Duration(50 * time.Millisecond)}, client, cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 
 		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).

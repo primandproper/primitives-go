@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -26,10 +27,10 @@ type SchedulerConfig struct {
 	// zoneinfo database in the image.
 	Timezone string `env:"TIMEZONE" json:"timezone,omitempty" yaml:"timezone,omitempty"`
 	// DefaultLeaseTTL is the lease length for jobs that do not set their own.
-	DefaultLeaseTTL time.Duration `env:"DEFAULT_LEASE_TTL" json:"defaultLeaseTTL,omitempty" yaml:"defaultLeaseTTL,omitempty"`
+	DefaultLeaseTTL config.Duration `env:"DEFAULT_LEASE_TTL" json:"defaultLeaseTTL,omitempty" yaml:"defaultLeaseTTL,omitempty"`
 	// DefaultTimeout bounds one execution for jobs that do not set their own.
 	// Zero means no timeout.
-	DefaultTimeout time.Duration `env:"DEFAULT_TIMEOUT" json:"defaultTimeout,omitempty" yaml:"defaultTimeout,omitempty"`
+	DefaultTimeout config.Duration `env:"DEFAULT_TIMEOUT" json:"defaultTimeout,omitempty" yaml:"defaultTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*SchedulerConfig)(nil)
@@ -43,7 +44,7 @@ func (cfg SchedulerConfig) WithDefaults() SchedulerConfig {
 	}
 
 	if cfg.DefaultLeaseTTL == 0 {
-		cfg.DefaultLeaseTTL = DefaultLeaseTTL
+		cfg.DefaultLeaseTTL = config.Duration(DefaultLeaseTTL)
 	}
 
 	if cfg.Timezone == "" {
@@ -80,7 +81,7 @@ type PoolConfig struct {
 	// HandlerTimeout bounds one attempt. Zero — the default — means no timeout,
 	// in which case a handler that neither returns nor honors its context
 	// occupies a worker permanently and will hold up Close.
-	HandlerTimeout time.Duration `env:"HANDLER_TIMEOUT" json:"handlerTimeout,omitempty" yaml:"handlerTimeout,omitempty"`
+	HandlerTimeout config.Duration `env:"HANDLER_TIMEOUT" json:"handlerTimeout,omitempty" yaml:"handlerTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*PoolConfig)(nil)

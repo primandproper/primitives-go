@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/distributedlock/memory"
 	"github.com/primandproper/primitives-go/v3/jobs"
 	"github.com/primandproper/primitives-go/v3/retry"
@@ -26,7 +27,7 @@ func ExampleNewPool() {
 	pool, err := jobs.NewPool(ctx, &jobs.PoolConfig{
 		Topic:       "orders",
 		Concurrency: 4,
-		Retry:       retrycfg.Config{MaxAttempts: 2, InitialDelay: time.Millisecond, MaxDelay: time.Millisecond},
+		Retry:       retrycfg.Config{MaxAttempts: 2, InitialDelay: config.Duration(time.Millisecond), MaxDelay: config.Duration(time.Millisecond)},
 	}, queue.provider, func(_ context.Context, payload []byte) error {
 		if string(payload) == "malformed" {
 			// Nothing will make this parse on a second attempt, so skip the

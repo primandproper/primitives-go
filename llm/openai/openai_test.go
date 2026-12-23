@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/llm"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -143,7 +144,7 @@ func TestNewProvider(T *testing.T) {
 
 		provider, err := NewProvider(&Config{
 			APIKey:  "test-key",
-			Timeout: 5 * time.Second,
+			Timeout: config.Duration(5 * time.Second),
 		})
 		must.NoError(t, err)
 		must.NotNil(t, provider)

@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -30,13 +32,13 @@ func TestConfig_WithDefaults(T *testing.T) {
 	T.Run("fills in the connection wait timeout", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, DefaultConnWaitTimeout, Config{}.WithDefaults().ConnWaitTimeout)
+		test.EqOp(t, DefaultConnWaitTimeout, Config{}.WithDefaults().ConnWaitTimeout.Duration())
 	})
 
 	T.Run("keeps a negative timeout, which means no bound", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, -time.Second, Config{ConnWaitTimeout: -time.Second}.WithDefaults().ConnWaitTimeout)
+		test.EqOp(t, -time.Second, Config{ConnWaitTimeout: config.Duration(-time.Second)}.WithDefaults().ConnWaitTimeout.Duration())
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {

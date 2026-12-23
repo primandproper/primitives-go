@@ -510,7 +510,7 @@ func (s *Scheduler) tick(ctx context.Context, job *Job, window time.Duration) {
 	key := s.cfg.LockKeyPrefix + job.Name
 	ttl := job.LeaseTTL
 	if ttl <= 0 {
-		ttl = s.cfg.DefaultLeaseTTL
+		ttl = s.cfg.DefaultLeaseTTL.Duration()
 	}
 
 	ctx, op := s.o11y.BeginCustom(ctx, "scheduled_job")
@@ -620,7 +620,7 @@ func (s *Scheduler) invoke(ctx context.Context, op observability.Operation, job 
 
 	timeout := job.Timeout
 	if timeout <= 0 {
-		timeout = s.cfg.DefaultTimeout
+		timeout = s.cfg.DefaultTimeout.Duration()
 	}
 
 	if timeout > 0 {

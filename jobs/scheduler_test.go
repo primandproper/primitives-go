@@ -10,6 +10,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/clock"
 	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	"github.com/primandproper/primitives-go/v3/distributedlock/memory"
 	distributedlockmock "github.com/primandproper/primitives-go/v3/distributedlock/mock"
@@ -89,7 +90,7 @@ func TestNewScheduler(T *testing.T) {
 	T.Run("with a sub-second lease TTL", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{DefaultLeaseTTL: time.Millisecond}, newTestLocker(t))
+		_, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{DefaultLeaseTTL: config.Duration(time.Millisecond)}, newTestLocker(t))
 		test.Error(t, err)
 	})
 
@@ -224,7 +225,7 @@ func TestSchedulerConfig_WithDefaults(T *testing.T) {
 		cfg := jobs.SchedulerConfig{}.WithDefaults()
 
 		test.EqOp(t, jobs.DefaultLockKeyPrefix, cfg.LockKeyPrefix)
-		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.DefaultLeaseTTL)
+		test.EqOp(t, jobs.DefaultLeaseTTL, cfg.DefaultLeaseTTL.Duration())
 		test.EqOp(t, jobs.DefaultTimezone, cfg.Timezone)
 	})
 
@@ -250,7 +251,7 @@ func TestSchedulerConfig_ValidateWithContext(T *testing.T) {
 	T.Run("a negative lease is refused rather than defaulted", func(t *testing.T) {
 		t.Parallel()
 
-		test.Error(t, (&jobs.SchedulerConfig{DefaultLeaseTTL: -time.Second}).ValidateWithContext(t.Context()))
+		test.Error(t, (&jobs.SchedulerConfig{DefaultLeaseTTL: config.Duration(-time.Second)}).ValidateWithContext(t.Context()))
 	})
 }
 

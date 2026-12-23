@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/jobs"
 
@@ -20,7 +21,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("accepts an interval job", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Minute}
+		cfg := &JobConfig{Interval: config.Duration(time.Minute)}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -28,7 +29,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("accepts a scheduled job", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Schedule: "0 3 * * *", Timeout: time.Minute, LeaseTTL: time.Hour}
+		cfg := &JobConfig{Schedule: "0 3 * * *", Timeout: config.Duration(time.Minute), LeaseTTL: config.Duration(time.Hour)}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -36,7 +37,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("ignores a disabled job", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Disabled: true, Schedule: "not a cron spec", Interval: -time.Second}
+		cfg := &JobConfig{Disabled: true, Schedule: "not a cron spec", Interval: config.Duration(-time.Second)}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -44,7 +45,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects both an interval and a schedule", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Schedule: "@hourly", Interval: time.Minute}
+		cfg := &JobConfig{Schedule: "@hourly", Interval: config.Duration(time.Minute)}
 
 		test.ErrorIs(t, cfg.ValidateWithContext(t.Context()), jobs.ErrInvalidJob)
 	})
@@ -78,7 +79,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a sub-second interval", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Millisecond}
+		cfg := &JobConfig{Interval: config.Duration(time.Millisecond)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -86,7 +87,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative interval", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: -time.Minute}
+		cfg := &JobConfig{Interval: config.Duration(-time.Minute)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -94,7 +95,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative timeout", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Minute, Timeout: -time.Second}
+		cfg := &JobConfig{Interval: config.Duration(time.Minute), Timeout: config.Duration(-time.Second)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -102,7 +103,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a sub-second lease", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Minute, LeaseTTL: time.Millisecond}
+		cfg := &JobConfig{Interval: config.Duration(time.Minute), LeaseTTL: config.Duration(time.Millisecond)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -110,7 +111,7 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 	T.Run("rejects a negative lease", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Minute, LeaseTTL: -time.Minute}
+		cfg := &JobConfig{Interval: config.Duration(time.Minute), LeaseTTL: config.Duration(-time.Minute)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -123,9 +124,9 @@ func TestJobConfig_Job(T *testing.T) {
 		t.Parallel()
 
 		cfg := &JobConfig{
-			Interval:   time.Minute,
-			Timeout:    10 * time.Second,
-			LeaseTTL:   2 * time.Minute,
+			Interval:   config.Duration(time.Minute),
+			Timeout:    config.Duration(10 * time.Second),
+			LeaseTTL:   config.Duration(2 * time.Minute),
 			RunOnStart: true,
 		}
 
@@ -191,7 +192,7 @@ func TestJobConfig_Job(T *testing.T) {
 	T.Run("rejects a nil function", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &JobConfig{Interval: time.Minute}
+		cfg := &JobConfig{Interval: config.Duration(time.Minute)}
 
 		_, err := cfg.Job("nothing", nil)
 		test.ErrorIs(t, err, errors.ErrNilInputParameter)

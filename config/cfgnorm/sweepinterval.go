@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -16,7 +17,7 @@ import (
 // the field alone rather than default it to a cadence it will not run.
 //
 // The pointer is what makes the off-switch reachable, and it is the whole
-// reason this helper exists. A time.Duration field has one zero and two things
+// reason this helper exists. A duration field has one zero and two things
 // to say with it, so a WithDefaults cannot tell an operator who wants no
 // sweeper from one who said nothing — and the two readings do not cost the
 // same. A sweeper nobody needed is a periodic DELETE that finds nothing; a
@@ -29,9 +30,11 @@ import (
 // In the environment that distinction is the difference between an unset
 // SWEEP_INTERVAL and SWEEP_INTERVAL=0: env leaves a pointer field nil when the
 // variable is absent, and only absence takes the default.
-func EnsureSweepInterval(interval *time.Duration, fallback time.Duration) *time.Duration {
+func EnsureSweepInterval(interval *duration.Duration, fallback time.Duration) *duration.Duration {
 	if interval == nil {
-		return &fallback
+		defaulted := duration.Duration(fallback)
+
+		return &defaulted
 	}
 
 	return interval
@@ -50,9 +53,10 @@ func EnsureSweepInterval(interval *time.Duration, fallback time.Duration) *time.
 // configuration that later moves to the provider that reads it should not start
 // failing validation on a value it has carried all along.
 //
-// It reads a *time.Duration and a time.Duration alike, because ozzo hands a
-// rule the field's own value and only some of the fields it guards are
-// pointers.
+// It reads a config.Duration and a time.Duration, and a pointer to either,
+// alike, because ozzo hands a rule the field's own value and only some of the
+// fields it guards are pointers. A config field is a config.Duration; the bare
+// time.Duration is read for a caller's own struct that has not moved to it.
 var SweepIntervalRule = validation.By(func(value any) error {
 	var interval time.Duration
 
@@ -67,6 +71,14 @@ var SweepIntervalRule = validation.By(func(value any) error {
 		interval = *typed
 	case time.Duration:
 		interval = typed
+	case *duration.Duration:
+		if typed == nil {
+			return nil
+		}
+
+		interval = typed.Duration()
+	case duration.Duration:
+		interval = typed.Duration()
 	default:
 		return nil
 	}

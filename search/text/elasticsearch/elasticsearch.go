@@ -89,7 +89,7 @@ func NewIndexManager[T any](ctx context.Context, cfg *Config, indexName string, 
 			map[string]any{keys.IndexNameKey: normalizedIndex}),
 		esClient:              c,
 		instruments:           instruments,
-		indexOperationTimeout: cfg.IndexOperationTimeout,
+		indexOperationTimeout: cfg.IndexOperationTimeout.Duration(),
 		indexName:             normalizedIndex,
 		circuitBreaker:        circuitBreaker,
 	}

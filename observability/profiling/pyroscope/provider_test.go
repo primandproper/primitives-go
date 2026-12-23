@@ -5,6 +5,7 @@ import (
 	"time"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/profiling"
 
@@ -33,7 +34,7 @@ func TestNewProfilingProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			ServerAddress: "http://localhost:99999",
-			UploadRate:    15 * time.Second,
+			UploadRate:    duration.Duration(15 * time.Second),
 		}
 
 		p, err := NewProfilingProvider(ctx, logger, "test-service", cfg)
@@ -50,7 +51,7 @@ func TestNewProfilingProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			ServerAddress:      "http://localhost:99999",
-			UploadRate:         15 * time.Second,
+			UploadRate:         duration.Duration(15 * time.Second),
 			EnableMutexProfile: true,
 			EnableBlockProfile: true,
 		}
@@ -69,7 +70,7 @@ func TestNewProfilingProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			ServerAddress: "http://localhost:99999",
-			UploadRate:    15 * time.Second,
+			UploadRate:    duration.Duration(15 * time.Second),
 			Tags:          map[string]string{"env": "test", "region": "us-east-1"},
 		}
 
@@ -91,7 +92,7 @@ func TestProvider_Start(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			ServerAddress: "http://localhost:99999",
-			UploadRate:    15 * time.Second,
+			UploadRate:    duration.Duration(15 * time.Second),
 		}
 
 		p, err := NewProfilingProvider(ctx, logger, "test-service", cfg)
@@ -112,7 +113,7 @@ func TestProvider_Shutdown(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			ServerAddress: "http://localhost:99999",
-			UploadRate:    15 * time.Second,
+			UploadRate:    duration.Duration(15 * time.Second),
 		}
 
 		p, err := NewProfilingProvider(ctx, logger, "test-service", cfg)

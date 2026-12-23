@@ -11,6 +11,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/cache/memory"
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/encoding"
 	"github.com/primandproper/primitives-go/v3/httpclient"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -26,8 +27,8 @@ func ExampleNewHTTPClient_resilience() {
 
 	policy, err := retrycfg.NewExponentialBackoffPolicy(retrycfg.Config{
 		MaxAttempts:  4,
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     2 * time.Second,
+		InitialDelay: config.Duration(100 * time.Millisecond),
+		MaxDelay:     config.Duration(2 * time.Second),
 		UseJitter:    true,
 	}, retrycfg.WithName("payments"))
 	if err != nil {

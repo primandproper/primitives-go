@@ -6,6 +6,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 	oauth2memory "github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/pointer"
@@ -45,11 +46,12 @@ type Config struct {
 	// else does, since the tables then grow with every login attempt and every
 	// anonymous registration. That asymmetry is why the sweeper is what an
 	// unconfigured Config gets, and why the pointer is here: unset and zero are
-	// different answers, and a time.Duration has only one way to say both.
+	// different answers, and a duration that is not a pointer has only one way
+	// to say both.
 	//
 	// In the environment that is an absent SWEEP_INTERVAL against
 	// SWEEP_INTERVAL=0.
-	SweepInterval *time.Duration `env:"SWEEP_INTERVAL" json:"sweepInterval,omitempty" yaml:"sweepInterval,omitempty"`
+	SweepInterval *config.Duration `env:"SWEEP_INTERVAL" json:"sweepInterval,omitempty" yaml:"sweepInterval,omitempty"`
 
 	// ClientRegistrationTTL is how long a dynamically registered client lasts
 	// before it must register again. Unset takes
@@ -59,15 +61,15 @@ type Config struct {
 	// Never lapsing is a real choice, and one to make deliberately: on a server
 	// that serves registration it leaves an unauthenticated endpoint writing
 	// rows nothing removes. It is the pointer that makes the choice reachable —
-	// unset and zero are different answers, and a time.Duration has only one
-	// way to say both. The three lifetimes above stay plain durations because
-	// for them a zero genuinely is an absence; this is the one option in the
-	// group that reads zero as a value.
+	// unset and zero are different answers, and a duration that is not a
+	// pointer has only one way to say both. The three lifetimes above stay plain
+	// durations because for them a zero genuinely is an absence; this is the one
+	// option in the group that reads zero as a value.
 	//
 	// In the environment that is an absent CLIENT_REGISTRATION_TTL against
 	// CLIENT_REGISTRATION_TTL=0. A negative value is refused by validation
 	// rather than read as zero.
-	ClientRegistrationTTL *time.Duration `env:"CLIENT_REGISTRATION_TTL" json:"clientRegistrationTTL,omitempty" yaml:"clientRegistrationTTL,omitempty"`
+	ClientRegistrationTTL *config.Duration `env:"CLIENT_REGISTRATION_TTL" json:"clientRegistrationTTL,omitempty" yaml:"clientRegistrationTTL,omitempty"`
 
 	// Issuer is this server's identity: an https URL with no query or
 	// fragment, no trailing slash. Every endpoint in the discovery document is
@@ -98,16 +100,16 @@ type Config struct {
 	Resources []string `env:"RESOURCES" json:"resources,omitempty" yaml:"resources,omitempty"`
 
 	// AuthorizationCodeTTL is how long an authorization code is redeemable.
-	AuthorizationCodeTTL time.Duration `env:"AUTHORIZATION_CODE_TTL" json:"authorizationCodeTTL,omitempty" yaml:"authorizationCodeTTL,omitempty"`
+	AuthorizationCodeTTL config.Duration `env:"AUTHORIZATION_CODE_TTL" json:"authorizationCodeTTL,omitempty" yaml:"authorizationCodeTTL,omitempty"`
 
 	// AccessTokenTTL is how long an access token is usable.
 	//
 	// Raising it does not lengthen a session — the refresh token decides that.
 	// It lengthens how long a leaked token works.
-	AccessTokenTTL time.Duration `env:"ACCESS_TOKEN_TTL" json:"accessTokenTTL,omitempty" yaml:"accessTokenTTL,omitempty"`
+	AccessTokenTTL config.Duration `env:"ACCESS_TOKEN_TTL" json:"accessTokenTTL,omitempty" yaml:"accessTokenTTL,omitempty"`
 
 	// RefreshTokenTTL is how long a refresh token is exchangeable.
-	RefreshTokenTTL time.Duration `env:"REFRESH_TOKEN_TTL" json:"refreshTokenTTL,omitempty" yaml:"refreshTokenTTL,omitempty"`
+	RefreshTokenTTL config.Duration `env:"REFRESH_TOKEN_TTL" json:"refreshTokenTTL,omitempty" yaml:"refreshTokenTTL,omitempty"`
 
 	// DisableDynamicRegistration stops this server serving RFC 7591 dynamic
 	// client registration: /register is not routed, and the discovery document
@@ -145,19 +147,19 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // or for registrations that never lapse, and is left alone.
 func (cfg Config) WithDefaults() Config {
 	if cfg.AuthorizationCodeTTL == 0 {
-		cfg.AuthorizationCodeTTL = oauth2server.DefaultAuthorizationCodeTTL
+		cfg.AuthorizationCodeTTL = config.Duration(oauth2server.DefaultAuthorizationCodeTTL)
 	}
 
 	if cfg.AccessTokenTTL == 0 {
-		cfg.AccessTokenTTL = oauth2server.DefaultAccessTokenTTL
+		cfg.AccessTokenTTL = config.Duration(oauth2server.DefaultAccessTokenTTL)
 	}
 
 	if cfg.RefreshTokenTTL == 0 {
-		cfg.RefreshTokenTTL = oauth2server.DefaultRefreshTokenTTL
+		cfg.RefreshTokenTTL = config.Duration(oauth2server.DefaultRefreshTokenTTL)
 	}
 
 	if cfg.ClientRegistrationTTL == nil {
-		cfg.ClientRegistrationTTL = pointer.To(oauth2server.DefaultClientRegistrationTTL)
+		cfg.ClientRegistrationTTL = pointer.To(config.Duration(oauth2server.DefaultClientRegistrationTTL))
 	}
 
 	cfg.SweepInterval = cfgnorm.EnsureSweepInterval(cfg.SweepInterval, oauth2server.DefaultSweepInterval)
@@ -227,7 +229,7 @@ func NewStore(ctx context.Context, cfg *Config, opts ...Option) (oauth2server.St
 		oauth2memory.WithTracerProvider(o.tracerProvider),
 		// Bound to the caller's context: the sweep stops when whatever scope
 		// owns this store does.
-		oauth2memory.WithSweeper(ctx, pointer.Dereference(resolved.SweepInterval)),
+		oauth2memory.WithSweeper(ctx, pointer.Dereference(resolved.SweepInterval).Duration()),
 	}, o.memoryStore...)...), nil
 }
 
@@ -269,10 +271,10 @@ func NewServer(
 // caller passed.
 func (cfg *Config) serverOptions(o *options) []oauth2server.Option {
 	opts := []oauth2server.Option{
-		oauth2server.WithAuthorizationCodeTTL(cfg.AuthorizationCodeTTL),
-		oauth2server.WithAccessTokenTTL(cfg.AccessTokenTTL),
-		oauth2server.WithRefreshTokenTTL(cfg.RefreshTokenTTL),
-		oauth2server.WithClientRegistrationTTL(pointer.Dereference(cfg.ClientRegistrationTTL)),
+		oauth2server.WithAuthorizationCodeTTL(cfg.AuthorizationCodeTTL.Duration()),
+		oauth2server.WithAccessTokenTTL(cfg.AccessTokenTTL.Duration()),
+		oauth2server.WithRefreshTokenTTL(cfg.RefreshTokenTTL.Duration()),
+		oauth2server.WithClientRegistrationTTL(pointer.Dereference(cfg.ClientRegistrationTTL).Duration()),
 		oauth2server.WithRefreshReuseDetection(!cfg.DisableRefreshReuseDetection),
 		oauth2server.WithDynamicRegistration(!cfg.DisableDynamicRegistration),
 		oauth2server.WithServiceDocumentation(cfg.ServiceDocumentation),

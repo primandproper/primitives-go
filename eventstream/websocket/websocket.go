@@ -49,7 +49,7 @@ func NewUpgrader(cfg *Config, opts ...Option) *Upgrader {
 
 	if cfg != nil {
 		if cfg.HeartbeatInterval > 0 {
-			heartbeat = cfg.HeartbeatInterval
+			heartbeat = cfg.HeartbeatInterval.Duration()
 		}
 		if cfg.ReadBufferSize > 0 {
 			readBuf = cfg.ReadBufferSize

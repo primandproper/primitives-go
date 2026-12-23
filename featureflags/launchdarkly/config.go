@@ -15,8 +15,8 @@ const DefaultInitTimeout = 5 * time.Second
 
 type (
 	Config struct {
-		SDKKey      config.Secret `env:"SDK_KEY"      json:"sdkKey,omitzero"       yaml:"sdkKey,omitempty"`
-		InitTimeout time.Duration `env:"INIT_TIMEOUT" json:"initTimeout,omitempty" yaml:"initTimeout,omitempty"`
+		SDKKey      config.Secret   `env:"SDK_KEY"      json:"sdkKey,omitzero"       yaml:"sdkKey,omitempty"`
+		InitTimeout config.Duration `env:"INIT_TIMEOUT" json:"initTimeout,omitempty" yaml:"initTimeout,omitempty"`
 	}
 )
 
@@ -27,7 +27,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // defaulted; a negative one is left for ValidateWithContext to refuse.
 func (cfg Config) WithDefaults() Config {
 	if cfg.InitTimeout == 0 {
-		cfg.InitTimeout = DefaultInitTimeout
+		cfg.InitTimeout = config.Duration(DefaultInitTimeout)
 	}
 
 	return cfg

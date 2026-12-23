@@ -14,6 +14,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -131,7 +132,7 @@ func buildStubIndex(t *testing.T, stub *qdrantStub, cb circuitbreaking.CircuitBr
 
 	idx, err := NewIndexManager[doc](
 		t.Context(),
-		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 		"test",
 		cb,
 	)
@@ -427,7 +428,7 @@ func TestNewIndexManager(T *testing.T) {
 
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -443,7 +444,7 @@ func TestNewIndexManager(T *testing.T) {
 
 		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -461,7 +462,7 @@ func TestNewIndexManager(T *testing.T) {
 
 		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -472,7 +473,7 @@ func TestNewIndexManager(T *testing.T) {
 		t.Parallel()
 		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: "http://127.0.0.1:1", Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: 100 * time.Millisecond},
+			&Config{BaseURL: "http://127.0.0.1:1", Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(100 * time.Millisecond)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -507,7 +508,7 @@ func TestNewIndexManager(T *testing.T) {
 		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
-			Timeout:   -time.Second,
+			Timeout:   config.Duration(-time.Second),
 		}, "test", cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
 	})
@@ -524,7 +525,7 @@ func TestNewIndexManager(T *testing.T) {
 
 		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, APIKey: "secret", Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, APIKey: "secret", Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -561,7 +562,7 @@ func TestNewIndexManager_StubsCollectionCreation(T *testing.T) {
 
 	idx, err := NewIndexManager[doc](
 		T.Context(),
-		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 		"stub",
 		cbnoop.NewCircuitBreaker(),
 	)
@@ -665,7 +666,7 @@ func TestUpsert(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -728,7 +729,7 @@ func TestDelete(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -808,7 +809,7 @@ func TestWipe(T *testing.T) {
 
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -824,7 +825,7 @@ func TestWipe(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -885,7 +886,7 @@ func TestQuery(T *testing.T) {
 
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -950,7 +951,7 @@ func TestQuery(T *testing.T) {
 
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -1015,7 +1016,7 @@ func TestQuery(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -1128,7 +1129,7 @@ func runWithContainerBackedQdrant(tb testing.TB, fn func(cfg *Config)) {
 				BaseURL:   "http://" + net.JoinHostPort(host, port.Port()),
 				Dimension: 3,
 				Metric:    vectorsearch.DistanceCosine,
-				Timeout:   30 * time.Second,
+				Timeout:   config.Duration(30 * time.Second),
 			})
 		},
 	)
@@ -1143,13 +1144,13 @@ func TestConfig_WithDefaults(T *testing.T) {
 		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3}.WithDefaults()
 
 		test.EqOp(t, DefaultMetric, cfg.Metric)
-		test.EqOp(t, DefaultTimeout, cfg.Timeout)
+		test.EqOp(t, DefaultTimeout, cfg.Timeout.Duration())
 	})
 
 	T.Run("keeps what is set", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3, Metric: vectorsearch.DistanceDotProduct, Timeout: time.Second}
+		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3, Metric: vectorsearch.DistanceDotProduct, Timeout: config.Duration(time.Second)}
 
 		test.EqOp(t, cfg, cfg.WithDefaults())
 	})

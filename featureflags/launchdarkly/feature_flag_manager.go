@@ -146,7 +146,7 @@ func NewFeatureFlagManager(cfg *Config, httpClient *http.Client, circuitBreaker 
 	client, err := ld.MakeCustomClient(
 		resolved.SDKKey.Reveal(),
 		ldConfig,
-		resolved.InitTimeout,
+		resolved.InitTimeout.Duration(),
 	)
 	if err != nil {
 		// The SDK hands back a live client alongside a failed or timed-out
