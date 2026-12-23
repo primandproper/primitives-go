@@ -50,6 +50,11 @@ func NewUpgrader(opts ...Option) *Upgrader {
 }
 
 // UpgradeToEventStream upgrades an HTTP connection to a unidirectional SSE event stream.
+//
+// The stream writes to w for as long as it is open, so the handler that upgraded
+// it must Close it before returning, including when it returns because Done
+// fired. Close waits for any Send in progress; without it, a Send can still be
+// writing to w after net/http has recycled w's buffer for another connection.
 func (u *Upgrader) UpgradeToEventStream(w http.ResponseWriter, r *http.Request) (eventstream.EventStream, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -83,6 +88,20 @@ func (u *Upgrader) UpgradeToEventStream(w http.ResponseWriter, r *http.Request) 
 	}, nil
 }
 
+// errStreamClosed is what Send returns once the stream has been closed, or once
+// the request it was upgraded from has ended.
+var errStreamClosed = errors.New("stream closed")
+
+// sseStream writes events to the http.ResponseWriter it was upgraded from.
+//
+// That writer belongs to net/http, which reclaims it the moment the handler
+// returns: the buffered writer behind it goes back into a sync.Pool and can be
+// handed to another connection. So the handler must Close the stream before it
+// returns. Close takes the same lock Send writes under and marks the stream
+// closed, which means that once Close has returned no Send is touching the
+// writer and none will. A handler that returns on Done without closing leaves a
+// Send that was already past its check free to write into another client's
+// response.
 type sseStream struct {
 	o11y    observability.Observer
 	w       http.ResponseWriter
@@ -90,6 +109,7 @@ type sseStream struct {
 	cancel  context.CancelFunc
 	done    <-chan struct{}
 	mu      sync.Mutex
+	closed  bool
 }
 
 // Send writes an event to the SSE stream in standard SSE format.
@@ -102,9 +122,17 @@ func (s *sseStream) Send(ctx context.Context, event *eventstream.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// The flag is what makes Close a barrier: it is set under this lock, so a
+	// Send that gets here after Close has returned sees it. Done alone is not
+	// enough, because the request's context ending tells a Send the client has
+	// gone but says nothing about whether the handler has returned.
+	if s.closed {
+		return errStreamClosed
+	}
+
 	select {
 	case <-s.done:
-		return errors.New("stream closed")
+		return errStreamClosed
 	default:
 	}
 
@@ -141,8 +169,16 @@ func (s *sseStream) Done() <-chan struct{} {
 	return s.done
 }
 
-// Close terminates the SSE stream.
+// Close terminates the SSE stream. It waits for a Send already in progress to
+// return, and every Send after it returns an error without writing, so once it
+// has returned the handler may return and let net/http reclaim the writer.
+// Closing more than once is harmless.
 func (s *sseStream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.closed = true
 	s.cancel()
+
 	return nil
 }

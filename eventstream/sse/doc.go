@@ -114,5 +114,30 @@ the present moment.
 Close cancels the stream's context so Done fires and the handler unblocks. It
 writes nothing to the client, which learns of the close when the response body
 ends.
+
+# The handler must Close the stream before it returns
+
+A stream writes to the handler's http.ResponseWriter, and net/http reclaims that
+writer as soon as the handler returns: its buffer goes back into a pool and can
+be handed to the next connection. Done firing does not mean every Send has
+finished — a Send that checked the stream a moment before the client went away
+is still writing — so a handler that returns on Done alone can leave that Send
+writing into a recycled buffer, which is one client's bytes in another client's
+response, or a crash.
+
+Close is the barrier. It waits for a Send already in progress to return, and
+every Send after it returns an error without writing, so a handler that closes
+the stream before returning hands net/http a writer nothing is touching:
+
+	stream, err := upgrader.UpgradeToEventStream(w, r)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+
+	<-stream.Done()
+
+Close waits on Send, so a Send blocked on a slow client holds the handler open
+until that write finishes or fails.
 */
 package sse

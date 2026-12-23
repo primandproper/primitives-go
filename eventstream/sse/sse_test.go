@@ -3,10 +3,13 @@ package sse
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -571,6 +574,140 @@ func TestSSEStream_Close(T *testing.T) {
 		test.NoError(t, stream.Close())
 		test.NoError(t, stream.Close())
 	})
+
+	T.Run("a send after close writes nothing", func(t *testing.T) {
+		t.Parallel()
+
+		w := &recordingResponseWriter{header: http.Header{}}
+		s := newStreamOver(w)
+
+		must.NoError(t, s.Close())
+
+		err := s.Send(t.Context(), &eventstream.Event{Type: "late", Payload: json.RawMessage(`{}`)})
+		must.ErrorIs(t, err, errStreamClosed)
+
+		test.EqOp(t, "", w.written())
+		test.EqOp(t, int64(0), w.flushes.Load())
+	})
+
+	// Close is the barrier that lets a handler return safely, so it has to wait
+	// for a Send that is already writing: returning while one is still in the
+	// writer is the race it exists to close.
+	T.Run("waits for an in-flight send to return", func(t *testing.T) {
+		t.Parallel()
+
+		w := &blockingResponseWriter{
+			header:  http.Header{},
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		s := newStreamOver(w)
+
+		sendErr := make(chan error, 1)
+		go func() {
+			sendErr <- s.Send(context.Background(), &eventstream.Event{Type: "slow", Payload: json.RawMessage(`{}`)})
+		}()
+
+		// The Send is now inside the writer, holding the stream's lock.
+		<-w.entered
+
+		closed := make(chan struct{})
+		go func() {
+			test.NoError(t, s.Close())
+			close(closed)
+		}()
+
+		select {
+		case <-closed:
+			t.Fatal("Close returned while a Send was still writing")
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(w.release)
+
+		select {
+		case <-closed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return after the in-flight Send finished")
+		}
+
+		// Flush is the last thing Send does to the writer, so having seen it by
+		// the time Close returns means Send had finished with the writer first.
+		test.EqOp(t, int64(1), w.flushes.Load())
+		test.NoError(t, <-sendErr)
+
+		// And the stream stays closed to anything after it.
+		test.ErrorIs(t, s.Send(context.Background(), &eventstream.Event{Type: "late"}), errStreamClosed)
+	})
+}
+
+// newStreamOver builds an sseStream directly over a flushable writer, with a
+// real cancel func so Close can be exercised without a server.
+func newStreamOver(w interface {
+	http.ResponseWriter
+	http.Flusher
+},
+) *sseStream {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &sseStream{
+		w:       w,
+		flusher: w,
+		cancel:  cancel,
+		done:    ctx.Done(),
+		o11y:    observability.NewRecordingObserver(),
+	}
+}
+
+// recordingResponseWriter is a flushable ResponseWriter that keeps what it was
+// sent and counts its flushes.
+type recordingResponseWriter struct {
+	header  http.Header
+	body    bytes.Buffer
+	mu      sync.Mutex
+	flushes atomic.Int64
+}
+
+func (w *recordingResponseWriter) Header() http.Header { return w.header }
+func (w *recordingResponseWriter) WriteHeader(int)     {}
+func (w *recordingResponseWriter) Flush()              { w.flushes.Add(1) }
+
+func (w *recordingResponseWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.body.Write(b)
+}
+
+func (w *recordingResponseWriter) written() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.body.String()
+}
+
+// blockingResponseWriter is a flushable ResponseWriter whose first Write signals
+// entered and then blocks until release is closed, so a test can hold a Send in
+// the middle of writing.
+type blockingResponseWriter struct {
+	header  http.Header
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	flushes atomic.Int64
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+func (w *blockingResponseWriter) WriteHeader(int)     {}
+func (w *blockingResponseWriter) Flush()              { w.flushes.Add(1) }
+
+func (w *blockingResponseWriter) Write(b []byte) (int, error) {
+	w.once.Do(func() {
+		close(w.entered)
+		<-w.release
+	})
+
+	return len(b), nil
 }
 
 // nonFlushableResponseWriter is a minimal ResponseWriter that does NOT implement
