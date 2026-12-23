@@ -211,8 +211,8 @@ func (l *Logger) attachRequestToLog(req *http.Request) zerolog.Logger {
 	if ri.Path != "" {
 		l2 = l2.With().Str("path", ri.Path).Logger()
 	}
-	if ri.Query != "" {
-		l2 = l2.With().Str(keys.URLQueryKey, ri.Query).Logger()
+	if len(ri.QueryKeys) > 0 {
+		l2 = l2.With().Strs(keys.URLQueryKeysKey, ri.QueryKeys).Logger()
 	}
 	if ri.RequestID != "" {
 		l2 = l2.With().Str(keys.RequestIDKey, ri.RequestID).Logger()

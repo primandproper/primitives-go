@@ -1,13 +1,16 @@
 package httpclient
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/primandproper/primitives-go/v3/charset"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/retry"
 )
 
@@ -186,4 +189,33 @@ func (e *StatusError) Error() string {
 // inner one cannot come to different conclusions about the same response.
 func (e *StatusError) Is(target error) bool {
 	return target == retry.ErrUnretryable && terminalStatus(e.StatusCode)
+}
+
+// redactURLError returns err with the URL of the *url.Error in it cut down to
+// scheme, host and path, the way StatusError keeps only the path.
+//
+// http.Client strips a password from the URL it puts in the error and keeps the
+// query, which is where a vendor's api_key or a signed URL's signature travels,
+// and this error is bound for a log line. The *url.Error is copied rather than
+// edited, so a Doer that hands back a shared error value is not changed under
+// it, and the copy keeps Op and the cause: errors.As still finds a *url.Error,
+// errors.Is still reaches what it wraps, and Timeout still answers.
+func redactURLError(req *http.Request, err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+
+	redacted := *urlErr
+
+	// The URL in the error is the one that failed, which after a redirect is
+	// not the one the caller asked for. Only when it does not parse does the
+	// request's own URL stand in.
+	if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		redacted.URL = logging.RedactedURL(parsed)
+	} else {
+		redacted.URL = logging.RedactedURL(req.URL)
+	}
+
+	return &redacted
 }

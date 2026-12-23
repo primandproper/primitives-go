@@ -64,8 +64,10 @@ const (
 	ResponseHeadersKey = "response.headers"
 	// ReasonKey is the standard key for referring to a reason for a change.
 	ReasonKey = "reason"
-	// URLQueryKey is the standard key for referring to a URL query.
-	URLQueryKey = "url.query"
+	// URLQueryKeysKey is the standard key for a URL query's sorted parameter
+	// names. There is no key for the query's values, on purpose: they are
+	// where credentials travel.
+	URLQueryKeysKey = "url.query_keys"
 	// SearchQueryKey is the standard key for referring to a search query parameter value.
 	SearchQueryKey = "search_query"
 	// UserAgentOSKey is the standard key for referring to a user agent's OS.

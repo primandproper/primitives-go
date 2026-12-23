@@ -1,6 +1,7 @@
 package tracing
 
 import (
+	"bufio"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,9 +14,9 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// assertHeadersRedacted verifies that the given span carries a redacted attribute for
-// each sensitive header, a real value for the benign header, and never leaks a secret.
-func assertHeadersRedacted(t *testing.T, ros sdktrace.ReadOnlySpan, prefix, benignKey, benignValue string, secrets ...string) {
+// recordedAttributes returns the attributes of an ended SDK span as strings,
+// keyed by name.
+func recordedAttributes(t *testing.T, ros sdktrace.ReadOnlySpan) map[string]string {
 	t.Helper()
 
 	attrs := map[string]string{}
@@ -24,15 +25,12 @@ func assertHeadersRedacted(t *testing.T, ros sdktrace.ReadOnlySpan, prefix, beni
 		attrs[string(spanAttrs[i].Key)] = spanAttrs[i].Value.String()
 	}
 
-	authKey := fmt.Sprintf("%s.%s", prefix, "Authorization")
-	cookieKey := fmt.Sprintf("%s.%s", prefix, http.CanonicalHeaderKey("cookie"))
-	apiKey := fmt.Sprintf("%s.%s", prefix, http.CanonicalHeaderKey("x-api-key"))
+	return attrs
+}
 
-	test.EqOp(t, redactedHeaderValue, attrs[authKey])
-	test.EqOp(t, redactedHeaderValue, attrs[cookieKey])
-	test.EqOp(t, redactedHeaderValue, attrs[apiKey])
-
-	test.StrContains(t, attrs[fmt.Sprintf("%s.%s", prefix, benignKey)], benignValue)
+// assertNoneContain fails if any attribute value contains any of the secrets.
+func assertNoneContain(t *testing.T, attrs map[string]string, secrets ...string) {
+	t.Helper()
 
 	for _, secret := range secrets {
 		for k, v := range attrs {
@@ -43,10 +41,14 @@ func assertHeadersRedacted(t *testing.T, ros sdktrace.ReadOnlySpan, prefix, beni
 	}
 }
 
-func TestAttachRequestToSpan_redactsSensitiveHeaders(T *testing.T) {
+func headerKey(prefix, name string) string {
+	return fmt.Sprintf("%s.%s", prefix, http.CanonicalHeaderKey(name))
+}
+
+func TestAttachRequestToSpan_redactsHeaders(T *testing.T) {
 	T.Parallel()
 
-	T.Run("sensitive request headers are redacted, benign headers retained", func(t *testing.T) {
+	T.Run("only allowlisted request headers keep their values", func(t *testing.T) {
 		t.Parallel()
 
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
@@ -57,23 +59,95 @@ func TestAttachRequestToSpan_redactsSensitiveHeaders(T *testing.T) {
 		req.Header.Set("Authorization", "Bearer super-secret-token")
 		req.Header.Set("Cookie", "session=super-secret-cookie")
 		req.Header.Set("X-Api-Key", "super-secret-key")
-		req.Header.Set("X-Trace-Context", "visible-value")
+		req.Header.Set("X-Vendor-Signature", "super-secret-signature")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/cbor")
 
 		AttachRequestToSpan(span, req)
 		span.End()
 
 		ros, ok := span.(sdktrace.ReadOnlySpan)
 		must.True(t, ok)
+		attrs := recordedAttributes(t, ros)
 
-		assertHeadersRedacted(t, ros, keys.RequestHeadersKey, "X-Trace-Context", "visible-value",
-			"super-secret-token", "super-secret-cookie", "super-secret-key")
+		// A header nobody listed is recorded as present, and only as present:
+		// the denylist this replaced would have shipped X-Vendor-Signature.
+		for _, name := range []string{"Authorization", "Cookie", "X-Api-Key", "X-Vendor-Signature"} {
+			test.EqOp(t, redactedHeaderValue, attrs[headerKey(keys.RequestHeadersKey, name)])
+		}
+
+		test.StrContains(t, attrs[headerKey(keys.RequestHeadersKey, "Content-Type")], "application/json")
+		test.StrContains(t, attrs[headerKey(keys.RequestHeadersKey, "Accept")], "application/cbor")
+
+		assertNoneContain(t, attrs, "super-secret-token", "super-secret-cookie", "super-secret-key", "super-secret-signature")
 	})
 }
 
-func TestAttachResponseToSpan_redactsSensitiveHeaders(T *testing.T) {
+func TestAttachRequestToSpan_url(T *testing.T) {
 	T.Parallel()
 
-	T.Run("sensitive response headers are redacted, benign headers retained", func(t *testing.T) {
+	T.Run("records scheme, host and path, and neither the userinfo nor the query", func(t *testing.T) {
+		t.Parallel()
+
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+		_, span := tp.Tracer("test").Start(t.Context(), "test")
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://user:pw@host/p?token=SECRET", http.NoBody)
+		must.NoError(t, err)
+		req.Header.Set("X-Api-Key", "header-value")
+
+		AttachRequestToSpan(span, req)
+		span.End()
+
+		ros, ok := span.(sdktrace.ReadOnlySpan)
+		must.True(t, ok)
+		attrs := recordedAttributes(t, ros)
+
+		test.EqOp(t, "https://host/p", attrs[keys.RequestURIKey])
+		assertNoneContain(t, attrs, "pw", "SECRET", "header-value")
+	})
+
+	T.Run("a server request's URL is its path", func(t *testing.T) {
+		t.Parallel()
+
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+		_, span := tp.Tracer("test").Start(t.Context(), "test")
+
+		req, err := http.ReadRequest(bufio.NewReader(strings.NewReader("GET /auth/callback?code=SECRET&state=xyz HTTP/1.1\r\nHost: example.com\r\n\r\n")))
+		must.NoError(t, err)
+
+		AttachRequestToSpan(span, req)
+		span.End()
+
+		ros, ok := span.(sdktrace.ReadOnlySpan)
+		must.True(t, ok)
+		attrs := recordedAttributes(t, ros)
+
+		test.EqOp(t, "/auth/callback", attrs[keys.RequestURIKey])
+		assertNoneContain(t, attrs, "SECRET", "xyz")
+	})
+
+	T.Run("a request without a URL records none", func(t *testing.T) {
+		t.Parallel()
+
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+		_, span := tp.Tracer("test").Start(t.Context(), "test")
+
+		AttachRequestToSpan(span, &http.Request{Method: http.MethodGet, Header: http.Header{}})
+		span.End()
+
+		ros, ok := span.(sdktrace.ReadOnlySpan)
+		must.True(t, ok)
+
+		_, recorded := recordedAttributes(t, ros)[keys.RequestURIKey]
+		test.False(t, recorded)
+	})
+}
+
+func TestAttachResponseToSpan_redactsHeaders(T *testing.T) {
+	T.Parallel()
+
+	T.Run("only allowlisted response headers keep their values", func(t *testing.T) {
 		t.Parallel()
 
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
@@ -84,29 +158,20 @@ func TestAttachResponseToSpan_redactsSensitiveHeaders(T *testing.T) {
 			Header:     http.Header{},
 		}
 		res.Header.Set("Set-Cookie", "session=super-secret-cookie")
-		res.Header.Set("X-Content-Type-Options", "nosniff")
+		res.Header.Set("Location", "https://example.com/next?token=super-secret-token")
+		res.Header.Set("Content-Type", "text/plain")
 
 		AttachResponseToSpan(span, res)
 		span.End()
 
 		ros, ok := span.(sdktrace.ReadOnlySpan)
 		must.True(t, ok)
+		attrs := recordedAttributes(t, ros)
 
-		attrs := map[string]string{}
-		for _, kv := range ros.Attributes() {
-			attrs[string(kv.Key)] = kv.Value.String()
-		}
+		test.EqOp(t, redactedHeaderValue, attrs[headerKey(keys.ResponseHeadersKey, "Set-Cookie")])
+		test.EqOp(t, redactedHeaderValue, attrs[headerKey(keys.ResponseHeadersKey, "Location")])
+		test.StrContains(t, attrs[headerKey(keys.ResponseHeadersKey, "Content-Type")], "text/plain")
 
-		setCookieKey := fmt.Sprintf("%s.%s", keys.ResponseHeadersKey, http.CanonicalHeaderKey("set-cookie"))
-		test.EqOp(t, redactedHeaderValue, attrs[setCookieKey])
-
-		benignKey := fmt.Sprintf("%s.%s", keys.ResponseHeadersKey, http.CanonicalHeaderKey("x-content-type-options"))
-		test.StrContains(t, attrs[benignKey], "nosniff")
-
-		for k, v := range attrs {
-			if strings.Contains(v, "super-secret-cookie") {
-				t.Fatalf("secret leaked into span attribute %q: %q", k, v)
-			}
-		}
+		assertNoneContain(t, attrs, "super-secret-cookie", "super-secret-token")
 	})
 }

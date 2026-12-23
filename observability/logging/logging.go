@@ -60,6 +60,11 @@ func (l Level) Valid() bool {
 // NOTICE: someone, naive and green, may be enticed to add a method to this interface akin to:
 // WithQueryFilter(*types.QueryFilter) Logger
 // This is a fool's errand, it would introduce a disallowed import cycle.
+//
+// WithRequest, and WithResponse through the response's request, attach what
+// ExtractRequestInfo extracts: the method, the path, the request ID and the
+// query's parameter names under keys.URLQueryKeysKey. Never the query's
+// values, which are where credentials travel in a URL.
 type Logger interface {
 	Info(string)
 	Debug(string)
