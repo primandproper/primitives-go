@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/cache"
 	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
 	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -1409,4 +1410,169 @@ func TestManager_Do_Disconnect(T *testing.T) {
 		_, err = m.store.Get(t.Context(), m.storeKey(testKey))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
+}
+
+// TestManager_Do_LockReleaseFailure covers a lock that was acquired, held for
+// its critical section, and then failed to release. The scoped adapter joins
+// that error onto whatever fn returned, so it arrives after the outcome was
+// already settled: the claim written, or a record found. Only a failure to
+// reach that point is an outage. A release error after it must not turn into
+// FailOpen running the work unguarded, nor into FailClosed refusing a request
+// whose claim is already in the store, either of which strands the claim and
+// lets the work run again once it expires.
+func TestManager_Do_LockReleaseFailure(T *testing.T) {
+	T.Parallel()
+
+	for _, policy := range []StoreFailurePolicy{FailClosed, FailOpen} {
+		name := map[StoreFailurePolicy]string{FailClosed: "fail closed", FailOpen: "fail open"}[policy]
+
+		T.Run(name, func(T *testing.T) {
+			T.Parallel()
+
+			T.Run("a claim written before the lock failed to release still guards the work", func(t *testing.T) {
+				t.Parallel()
+
+				locker, _ := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, claimAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				fn := newCountingFn("charged")
+				res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.False(t, res.Replayed)
+				test.EqOp(t, int64(1), fn.Calls())
+
+				// Committed under the claim, not run unguarded beside it.
+				record, err := m.store.Get(t.Context(), m.storeKey(testKey))
+				must.NoError(t, err)
+				test.EqOp(t, StateCompleted, record.State)
+
+				res, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.True(t, res.Replayed)
+				test.EqOp(t, int64(1), fn.Calls())
+			})
+
+			T.Run("a completed record seen under the lock is replayed", func(t *testing.T) {
+				t.Parallel()
+
+				locker, failing := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, claimAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				// Lands after the pre-lock read missed, so only the re-read sees it.
+				failing.before = func(n int) {
+					if n == claimAcquisition {
+						seed(t, m, testKey, completed(testFingerprint, "first"), time.Hour)
+					}
+				}
+
+				fn := newCountingFn("duplicate")
+				res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.True(t, res.Replayed)
+				test.EqOp(t, "first", res.Value.Name)
+				test.EqOp(t, int64(0), fn.Calls())
+			})
+
+			T.Run("an in-flight claim seen under the lock is refused", func(t *testing.T) {
+				t.Parallel()
+
+				locker, failing := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, claimAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				failing.before = func(n int) {
+					if n == claimAcquisition {
+						seed(t, m, testKey, inFlight(testFingerprint), time.Hour)
+					}
+				}
+
+				fn := newCountingFn("duplicate")
+				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				test.ErrorIs(t, err, ErrInFlight)
+				test.EqOp(t, int64(0), fn.Calls())
+			})
+
+			T.Run("a mismatched record seen under the lock is reported", func(t *testing.T) {
+				t.Parallel()
+
+				locker, failing := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, claimAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				failing.before = func(n int) {
+					if n == claimAcquisition {
+						seed(t, m, testKey, completed("other", "first"), time.Hour)
+					}
+				}
+
+				fn := newCountingFn("duplicate")
+				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				test.ErrorIs(t, err, ErrFingerprintMismatch)
+				test.EqOp(t, int64(0), fn.Calls())
+			})
+
+			// The record landed; only the lock's release did not. Counting it as
+			// a record failure would page someone about a replay that works.
+			T.Run("a result recorded before the lock failed to release is not a record failure", func(t *testing.T) {
+				t.Parallel()
+
+				locker, _ := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, finishAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				failures := &countingCounter{}
+				m.recordFailureCounter = failures
+
+				fn := newCountingFn("charged")
+				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.EqOp(t, int64(0), failures.Total())
+
+				res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.True(t, res.Replayed)
+				test.EqOp(t, int64(1), fn.Calls())
+			})
+
+			T.Run("a claim released before the lock failed to release is gone", func(t *testing.T) {
+				t.Parallel()
+
+				locker, _ := newReleaseFailingLocker(t, distributedlock.ErrLockNotHeld, finishAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				workErr := platformerrors.New("work failed")
+				fn := newCountingFn("never")
+				fn.err = workErr
+
+				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				test.ErrorIs(t, err, workErr)
+
+				_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+				test.ErrorIs(t, err, cache.ErrNotFound)
+			})
+
+			// Not ErrLockNotHeld this time: a backend that could not be reached
+			// to release is the same settled outcome, and the lock frees itself
+			// on its own TTL.
+			T.Run("a lock that never releases cleanly changes no outcome", func(t *testing.T) {
+				t.Parallel()
+
+				locker, _ := newReleaseFailingLocker(t, cache.ErrUnavailable, claimAcquisition, finishAcquisition)
+				m, err := NewManager(newStore(t), locker, WithStoreFailurePolicy(policy))
+				must.NoError(t, err)
+
+				fn := newCountingFn("charged")
+				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+
+				res, err := m.Do(t.Context(), testKey, testFingerprint, fn.run)
+				must.NoError(t, err)
+				test.True(t, res.Replayed)
+				test.EqOp(t, int64(1), fn.Calls())
+			})
+		})
+	}
 }

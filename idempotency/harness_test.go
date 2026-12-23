@@ -404,3 +404,107 @@ func downStore(err error) *cachemock.CacheMock[Record[payload]] {
 		DeleteFunc: func(context.Context, string) error { return err },
 	}
 }
+
+// Acquisitions of the lock within one call to Do, in order. The claim is
+// always the first; the second is the commit after recordable work, or the
+// release after failed or unrecordable work.
+const (
+	claimAcquisition  = 1
+	finishAcquisition = 2
+)
+
+// releaseFailingLocker is a real lock whose Release fails on chosen
+// acquisitions, wrapped in the real scoped adapter, so the error reaches the
+// Manager exactly as it would from redis: joined onto whatever fn returned,
+// after fn has already run. The underlying lock is still released, so a test
+// is not left waiting on it.
+//
+// before, if set, runs at every acquisition before the lock is handed back,
+// which is how a test lands a record between Do's pre-lock read and its
+// re-read under the lock.
+type releaseFailingLocker struct {
+	inner  distributedlock.Locker
+	err    error
+	failOn map[int]bool
+	before func(n int)
+
+	mu           sync.Mutex
+	acquisitions int
+}
+
+var _ distributedlock.Locker = (*releaseFailingLocker)(nil)
+
+// newReleaseFailingLocker returns the locker to give a Manager, and the
+// underlying one so a test can re-arm it between calls.
+func newReleaseFailingLocker(
+	tb testing.TB,
+	err error,
+	failOn ...int,
+) (distributedlock.ScopedLocker, *releaseFailingLocker) {
+	tb.Helper()
+
+	inner, lockerErr := dlmemory.NewLocker()
+	must.NoError(tb, lockerErr)
+
+	failing := &releaseFailingLocker{inner: inner, err: err}
+	failing.arm(failOn...)
+
+	scoped, scopedErr := distributedlock.NewScopedLocker(failing)
+	must.NoError(tb, scopedErr)
+
+	return scoped, failing
+}
+
+// arm resets the acquisition count and chooses which acquisitions from here on
+// fail to release.
+func (l *releaseFailingLocker) arm(failOn ...int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.acquisitions = 0
+	l.failOn = map[int]bool{}
+
+	for _, n := range failOn {
+		l.failOn[n] = true
+	}
+}
+
+func (l *releaseFailingLocker) Acquire(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	held, err := l.inner.Acquire(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+
+	l.mu.Lock()
+	l.acquisitions++
+	n := l.acquisitions
+	fail := l.failOn[n]
+	l.mu.Unlock()
+
+	if l.before != nil {
+		l.before(n)
+	}
+
+	return &releaseFailingLock{Lock: held, fail: fail, err: l.err}, nil
+}
+
+func (l *releaseFailingLocker) Ping(ctx context.Context) error { return l.inner.Ping(ctx) }
+func (l *releaseFailingLocker) Close() error                   { return l.inner.Close() }
+
+type releaseFailingLock struct {
+	distributedlock.Lock
+	err  error
+	fail bool
+}
+
+func (l *releaseFailingLock) Release(ctx context.Context) error {
+	if err := l.Lock.Release(ctx); err != nil {
+		return err
+	}
+
+	if l.fail {
+		return l.err
+	}
+
+	return nil
+}

@@ -293,7 +293,8 @@ func (m *Manager[T]) replay(
 //
 // A claim that could not be written carries ErrStoreUnavailable, like a read
 // that could not be made: to a caller branching on the sentinel, the two are
-// the same outage.
+// the same outage. A lock that would not release afterwards is not an outage
+// and returns no error; see withLock.
 func (m *Manager[T]) claim(
 	ctx context.Context,
 	op observability.Operation,
@@ -303,7 +304,7 @@ func (m *Manager[T]) claim(
 ) (claimID string, existing *Record[T], err error) {
 	var writeErr error
 
-	lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	lockErr := m.withLock(ctx, op, key, "claiming", func(ctx context.Context) error {
 		record, found, loadErr := m.load(ctx, op, storeKey)
 		if loadErr != nil {
 			return loadErr
@@ -345,6 +346,63 @@ func (m *Manager[T]) claim(
 	}
 
 	return claimID, existing, nil
+}
+
+// withLock runs fn under key's lock, and reports a failure only if the outcome
+// fn exists to reach was not reached.
+//
+// A ScopedLocker reports two different things through one error: that the
+// lock could not be taken, and that it could not be let go. The first means fn
+// never ran or ran without the lock, so nothing is known about the key — an
+// outage, which the store failure policy decides. The second arrives after fn
+// returned: the scoped adapter joins a failed Release onto fn's result. By then
+// the claim is written, or a record was found, or the result is stored, and
+// that outcome is true whatever happened to the lock afterwards.
+//
+// Treating the second as the first was a duplicate-effect bug. Under FailOpen
+// it ran the work unguarded beside a claim it had just written, or for a key
+// it had just seen completed; under FailClosed it refused a request whose
+// claim was already in the store. Either way the claim was stranded until
+// InFlightTTL, and after that a retry found nothing and ran the work again.
+//
+// So once fn has returned nil, a lock error is logged and dropped, and the
+// caller carries on with what fn established. What is left over is the lock
+// itself, which frees on its own: a redis or memory lock expires on its TTL,
+// and the postgres one ends with its transaction. Anyone waiting on it blocks
+// in WithLock until then and re-reads the record once they have it, so a
+// leftover lock delays them and cannot let the work run twice.
+//
+// ErrLockNotHeld is the one release error that says more: the lock expired
+// while fn ran, so the critical section may not have been exclusive, and a
+// second caller may have claimed alongside this one. Refusing now would not
+// undo that. The ownership check at commit is what catches it, counted on
+// idempotency_claims_lost, and the scoped adapter counts the release itself on
+// scoped_lock_release_failures.
+func (m *Manager[T]) withLock(
+	ctx context.Context,
+	op observability.Operation,
+	key Key,
+	action string,
+	fn func(ctx context.Context) error,
+) error {
+	settled := false
+
+	lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+		if err := fn(ctx); err != nil {
+			return err
+		}
+
+		settled = true
+
+		return nil
+	})
+	if lockErr != nil && settled {
+		op.Acknowledge(lockErr, "releasing the idempotency lock after %s; carrying on with the outcome already reached", action)
+
+		return nil
+	}
+
+	return lockErr
 }
 
 // invoke runs fn, releasing the claim if fn panics.
@@ -409,7 +467,7 @@ func (m *Manager[T]) commit(
 	// the expiry of our own InFlightTTL: the check can pass, the claim can lapse
 	// and be retaken by another caller, and the write then lands on top of the
 	// new owner's record — handing them our result for work they are still doing.
-	if lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	if lockErr := m.withLock(ctx, op, key, "completing", func(ctx context.Context) error {
 		if !m.stillOurs(ctx, op, storeKey, claimID, "completing") {
 			return nil
 		}
@@ -451,7 +509,7 @@ func (m *Manager[T]) release(ctx context.Context, op observability.Operation, ke
 	// Under the same lock as commit, and for the same reason: an unlocked
 	// check-then-delete can delete a claim that stopped being ours between the
 	// two steps, which lets a second caller's in-flight work be re-entered.
-	if lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	if lockErr := m.withLock(ctx, op, key, "releasing", func(ctx context.Context) error {
 		if !m.stillOurs(ctx, op, storeKey, claimID, "releasing") {
 			return nil
 		}

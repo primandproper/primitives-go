@@ -40,25 +40,41 @@ type modelRecord struct {
 // the client disconnect the commit and release have to survive: without the
 // detached context, a cancelled call leaves its claim behind and the model's
 // "nothing in flight" fails.
+//
+// The lock may also fail to release, after the claim, after the commit or
+// release, or both, under either store failure policy. The model does not
+// change for it: a release failure arrives once the outcome is settled, so it
+// must not alter what the call returns, whether the work ran, or what the
+// store is left holding.
 type managerMachine struct {
-	sut   *Manager[payload]
-	model managerModel
+	sut     *Manager[payload]
+	failing *releaseFailingLocker
+	model   managerModel
 }
 
 var (
 	propertyKeyGen         = rapid.SampledFrom([]Key{"k1", "k2", "k3"})
 	propertyFingerprintGen = rapid.SampledFrom([]Fingerprint{"fp-a", "fp-b"})
 	propertyNameGen        = rapid.StringMatching(`[a-z]{1,4}`)
+	// propertyReleaseFailureGen picks which of a call's lock acquisitions fail
+	// to release.
+	propertyReleaseFailureGen = rapid.SampledFrom([][]int{
+		nil,
+		{claimAcquisition},
+		{finishAcquisition},
+		{claimAcquisition, finishAcquisition},
+	})
 )
 
-// Do makes one call: its work succeeds or fails, and the client may or may not
-// disconnect while it runs.
+// Do makes one call: its work succeeds or fails, the client may or may not
+// disconnect while it runs, and the lock may fail to release.
 func (m *managerMachine) Do(t *rapid.T) {
 	key := propertyKeyGen.Draw(t, "key")
 	fingerprint := propertyFingerprintGen.Draw(t, "fingerprint")
 	name := propertyNameGen.Draw(t, "name")
 	succeeds := rapid.Bool().Draw(t, "succeeds")
 	disconnects := rapid.Bool().Draw(t, "disconnects")
+	m.failing.arm(propertyReleaseFailureGen.Draw(t, "releaseFailsOn")...)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -132,13 +148,17 @@ func TestProperty_Manager_MatchesModel(t *testing.T) {
 		locker, err := dlmemory.NewLocker()
 		must.NoError(rt, err)
 
-		scoped, err := distributedlock.NewScopedLocker(locker)
+		failing := &releaseFailingLocker{inner: locker, err: distributedlock.ErrLockNotHeld}
+
+		scoped, err := distributedlock.NewScopedLocker(failing)
 		must.NoError(rt, err)
 
-		sut, err := NewManager(&ctxStore{Cache: inner}, &ctxLocker{inner: scoped})
+		policy := rapid.SampledFrom([]StoreFailurePolicy{FailClosed, FailOpen}).Draw(rt, "policy")
+
+		sut, err := NewManager(&ctxStore{Cache: inner}, &ctxLocker{inner: scoped}, WithStoreFailurePolicy(policy))
 		must.NoError(rt, err)
 
-		machine := &managerMachine{sut: sut, model: managerModel{Completed: map[Key]modelRecord{}}}
+		machine := &managerMachine{sut: sut, failing: failing, model: managerModel{Completed: map[Key]modelRecord{}}}
 
 		rt.Repeat(map[string]func(*rapid.T){
 			"Do": machine.Do,
