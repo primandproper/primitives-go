@@ -30,15 +30,18 @@ var (
 	// ErrAlreadyRedeemed indicates a one-time credential was presented twice.
 	// It wraps ErrNotFound.
 	//
-	// Consuming methods return the record alongside this error, deliberately.
+	// Store.RedeemAuthorizationCode and Store.RotateRefreshToken return the
+	// record alongside this error, deliberately.
 	// The record names the token family, and revoking that family is the whole
 	// point of detecting the replay: without it, rotation rejects the copy the
 	// attacker holds and leaves the copy the victim holds working, so nobody
 	// finds out.
 	ErrAlreadyRedeemed = platformerrors.Wrap(ErrNotFound, "oauth2 credential already redeemed")
 
-	// ErrFamilyRevoked indicates a write into, or a read from, a token family
-	// that has been revoked. It wraps ErrExpired, and so ErrNotFound.
+	// ErrFamilyRevoked indicates a write into a token family that has been
+	// revoked, or a composite presented a credential from one. It wraps
+	// ErrExpired, and so ErrNotFound. A plain read of a token in a revoked
+	// family is ErrExpired, as an expired or revoked token is.
 	//
 	// It is what makes a revocation a fact rather than an event. Revoking a
 	// family marks the tokens it holds at that moment, and on its own that

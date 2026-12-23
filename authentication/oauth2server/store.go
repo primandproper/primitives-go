@@ -5,16 +5,17 @@ import (
 	"time"
 )
 
-// Store is where an authorization server's four kinds of state live:
-// registered clients, authorization codes, access tokens, and refresh tokens.
+// Store is where an authorization server's five kinds of state live:
+// registered clients, authorization codes, access tokens, refresh tokens, and
+// the token families that have been revoked.
 //
-// It is one interface rather than four because the operations that matter
+// It is one interface rather than five because the operations that matter
 // span them. Redeeming a code consumes it and mints a token pair; rotating a
 // refresh token consumes it and mints its successors; detecting a replay
-// revokes a family that includes access tokens; ending a registration has to
-// reach whatever it issued. Four interfaces would leave a caller holding four
-// handles that have to be to the same database for any of that to be atomic,
-// and nothing would say so.
+// revokes a family that includes access tokens, and every create checks that
+// revocation; ending a registration has to reach whatever it issued. Five
+// interfaces would leave a caller holding five handles that have to be to the
+// same database for any of that to be atomic, and nothing would say so.
 //
 // # Why the composites are shaped the way they are
 //

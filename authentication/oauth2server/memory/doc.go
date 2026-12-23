@@ -22,7 +22,8 @@ that is every client there is, so a deploy invalidates the entire client
 population and each one has to discover and re-register before its next login
 works.
 
-oauth2server/database is the answer to both, and it is the same interface.
+A SQL store — platform-go's authentication/oauth2serverstore — is the answer
+to both, and it is the same interface.
 
 # What it does do
 
@@ -32,9 +33,8 @@ is no instant at which a credential is spent and its successors not yet stored,
 and a revoked family is remembered in a map of its own until its deadline. It
 passes the same oauth2servertest suite the database store does, including the
 case where two goroutines redeem one authorization code and exactly one of them
-wins. That
-is why it is a usable test double rather than a shape that compiles: a suite
-that schedules against this store inherits whatever it gets wrong, so it is held
-to the same contract as the real thing.
+wins. That is why it is a usable test double rather than a shape that
+compiles: a suite that schedules against this store inherits whatever it gets
+wrong, so it is held to the same contract as the real thing.
 */
 package memory
