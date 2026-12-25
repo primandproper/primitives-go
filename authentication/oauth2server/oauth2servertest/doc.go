@@ -3,20 +3,22 @@
 //
 // A store whose entire job is one-time use and expiry needs a single suite
 // proving its implementations agree, because the cases that separate them are
-// exactly the ones a map gets for free and a table does not. Consuming an
-// authorization code is a read and a write in the map store and a guarded
-// UPDATE in the database one; nothing but a shared suite says those two mean
-// the same thing. The two cases that matter most — a code redeemed twice
-// concurrently, and a record that expires between the read and the write — are
-// unremarkable under a mutex and are where a hand-written SQL store goes wrong.
+// exactly the ones a map gets for free and a table does not. Redeeming an
+// authorization code is a read and three writes under one lock in the map
+// store and a transaction in a database one; nothing but a shared suite says
+// those two mean the same thing. The cases that matter most — a code redeemed
+// twice concurrently, a record that expires between the read and the write, a
+// redemption whose second write fails, and a replay's revocation racing the
+// winner's insert — are unremarkable under a mutex and are where a hand-written
+// SQL store goes wrong.
 //
 // # Using it
 //
 //	func TestStore_Conformance(t *testing.T) {
 //		t.Parallel()
 //
-//		oauth2servertest.Run(t, func(tb testing.TB) oauth2server.Store {
-//			s := memory.NewStore()
+//		oauth2servertest.Run(t, func(tb testing.TB, c clock.Clock) oauth2server.Store {
+//			s := memory.NewStore(memory.WithClock(c))
 //			tb.Cleanup(func() { must.NoError(tb, s.Close()) })
 //
 //			return s

@@ -16,24 +16,34 @@
 // resource owner who is already signed in. The optional two arrive through
 // WithServerOptions.
 //
-// # Why there is no Provider field
+// # Why Provider names one store
 //
-// There was one, selecting between memory and a SQL table and defaulting to the
-// table. It has moved to oauth2dbcfg, along with the Database block it gated.
+// Config has a Provider field, and ProviderMemory is the only value this package
+// builds. The choice between memory and a SQL table, with the Database block it
+// gates, lives in oauth2dbcfg — platform-go's
+// authentication/oauth2serverstore/config — which embeds this Config and builds
+// the table itself.
 //
-// The rule behind the move is the one authorizationcfg and webauthncfg record
-// too: the provider string exists because a second implementation exists, so it
-// belongs with the implementation that created the choice. Take the tables away
-// and there is one store left to build, which is nothing to select between.
+// The rule behind that split is the one authorizationcfg and webauthncfg record
+// too: the provider string exists because a second implementation exists, so the
+// selecting belongs with the implementation that created the choice. Take the
+// tables away and there is one store left to build, which is nothing to select
+// between.
 //
-// The move was forced rather than chosen. authentication/oauth2server is a
-// protocol implementation — grants, codes, tokens, discovery — and leaves for
-// primitives-go; authentication/oauth2server/database owns the client and token
-// tables and stays. A config that dispatched on a provider string named both, so
-// it could travel with neither.
+// The field is declared here anyway, and that is not a contradiction of the rule
+// but a consequence of the embedding. caarlos0/env does not complain about a
+// variable nothing reads, so with no Provider on this half a deployment carrying
+// PROVIDER=database into a wiring site that reaches this package's NewStore got
+// the memory store and a clean startup. With the field here, that NewStore reads
+// the variable and refuses any value but memory with ErrUnknownProvider, naming
+// where a SQL store is built — a refusal rather than a quiet fallback. Validation
+// accepts every name, because oauth2dbcfg's validator runs this one first and a
+// rule rejecting "database" here would fail every SQL deployment before its own
+// dispatch ran.
 //
-// What did not move is SweepInterval, because both stores sweep. Its home is the
-// question of which package reads it, not which one is the default.
+// What stays on this half regardless is SweepInterval, because both stores
+// sweep. Its home is the question of which package reads it, not which one is
+// the default.
 //
 // # Why NewServer takes a store
 //

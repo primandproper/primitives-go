@@ -30,12 +30,49 @@ var (
 	// ErrAlreadyRedeemed indicates a one-time credential was presented twice.
 	// It wraps ErrNotFound.
 	//
-	// Consuming methods return the record alongside this error, deliberately.
+	// Store.RedeemAuthorizationCode and Store.RotateRefreshToken return the
+	// record alongside this error, deliberately.
 	// The record names the token family, and revoking that family is the whole
 	// point of detecting the replay: without it, rotation rejects the copy the
 	// attacker holds and leaves the copy the victim holds working, so nobody
 	// finds out.
 	ErrAlreadyRedeemed = platformerrors.Wrap(ErrNotFound, "oauth2 credential already redeemed")
+
+	// ErrFamilyRevoked indicates a write into a token family that has been
+	// revoked, or a composite presented a credential from one. It wraps
+	// ErrExpired, and so ErrNotFound. A plain read of a token in a revoked
+	// family is ErrExpired, as an expired or revoked token is.
+	//
+	// It is what makes a revocation a fact rather than an event. Revoking a
+	// family marks the tokens it holds at that moment, and on its own that
+	// leaves a gap: a rotation that consumed its token just before the
+	// revocation and writes its successors just after puts a live pair into a
+	// family reuse detection reported ending. Every create therefore refuses a
+	// revoked family, and this is the refusal.
+	//
+	// It is deliberately not ErrAlreadyRedeemed. Nothing was replayed — the
+	// family is over — so a caller answering it must not revoke anything
+	// further.
+	ErrFamilyRevoked = platformerrors.Wrap(ErrExpired, "oauth2 token family revoked")
+
+	// ErrCredentialForfeited is what an issue function hands to
+	// Store.RedeemAuthorizationCode or Store.RotateRefreshToken to have the
+	// presented credential consumed and nothing else written. Wrap it to say
+	// why.
+	//
+	// Every other error an issue function returns leaves the credential
+	// unredeemed, which is what makes a retry after a 5xx work. This one is
+	// for the opposite case: a request that is not entitled to the credential
+	// it presented — another client's code, the wrong PKCE verifier — spends it
+	// anyway, so whoever holds it cannot probe the remaining parameters until
+	// they match.
+	ErrCredentialForfeited = platformerrors.New("oauth2 credential forfeited")
+
+	// ErrSessionExpired indicates a refresh token rotation past the bound
+	// WithMaxSessionLifetime sets. It wraps ErrExpired, and the token endpoint
+	// answers it with invalid_grant: the client's recovery is a fresh
+	// authorization, the same as for any other dead refresh token.
+	ErrSessionExpired = platformerrors.Wrap(ErrExpired, "oauth2 session has reached its maximum lifetime")
 
 	// ErrRecordExists indicates a create was given an identifier already in
 	// use.
@@ -79,8 +116,21 @@ var (
 	// hash reached a Store.
 	ErrEmptyIdentifier = platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "empty oauth2 identifier")
 
-	// ErrNilRecord indicates a nil record reached a Store's create method.
+	// ErrNilRecord indicates a nil record reached a Store's create method, or
+	// an issue function handed a composite a nil token.
 	ErrNilRecord = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil oauth2 record")
+
+	// ErrNilIssueFunc indicates Store.RedeemAuthorizationCode or
+	// Store.RotateRefreshToken was called without the function that mints the
+	// successors. A composite with nothing to write is a consume, and the
+	// interface deliberately no longer has one.
+	ErrNilIssueFunc = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil oauth2 issue function")
+
+	// ErrZeroDeadline indicates Store.RevokeFamily was called without saying
+	// how long the revocation has to be remembered. There is no default the
+	// store could pick: the answer is the family's last possible token expiry,
+	// which only the server's lifetimes decide.
+	ErrZeroDeadline = platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "zero oauth2 revocation deadline")
 
 	// ErrNilResourceMetadata indicates NewVerifier was called without a
 	// ResourceMetadata. It is where the resource identifier lives, so a

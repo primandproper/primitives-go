@@ -21,7 +21,6 @@ type authorizeRequest struct {
 
 	redirectURI   string
 	state         string
-	nonce         string
 	codeChallenge string
 
 	scopes    []string
@@ -213,7 +212,6 @@ func (s *Server) resolveAuthorizeRequest(ctx context.Context, req *http.Request)
 		client:        client,
 		redirectURI:   redirectURI,
 		state:         req.Form.Get(paramState),
-		nonce:         req.Form.Get(paramNonce),
 		codeChallenge: req.Form.Get(paramCodeChallenge),
 		scopes:        splitScopes(req.Form.Get(paramScope)),
 		resources:     req.Form[paramResource],
@@ -300,7 +298,6 @@ func (s *Server) issueCode(
 		FamilyID:      family,
 		RedirectURI:   authorized.redirectURI,
 		CodeChallenge: authorized.codeChallenge,
-		Nonce:         authorized.nonce,
 		Subject:       subject,
 		Scopes:        authorized.scopes,
 		Resources:     authorized.resources,

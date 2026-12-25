@@ -199,11 +199,6 @@ type AuthorizationCode struct {
 	// PKCE is mandatory.
 	CodeChallenge string
 
-	// Nonce is echoed into the token record for an OpenID-shaped caller that
-	// wants it. This package does not issue ID tokens and does not interpret
-	// it.
-	Nonce string
-
 	Subject Subject
 
 	Scopes []string
@@ -323,9 +318,20 @@ type RefreshToken struct {
 	// use: a second exchange is a replay.
 	RedeemedAt time.Time
 
-	// RevokedAt is when this token was revoked, whether individually through
-	// /revoke or as part of its family.
+	// RevokedAt is when this token was revoked. A refresh token is only ever
+	// revoked with its family — by /revoke, by reuse detection, or by its
+	// client's registration ending.
 	RevokedAt time.Time
+
+	// FamilyIssuedAt is when the family this token belongs to was first
+	// issued: the redemption of the authorization code that started it.
+	//
+	// It is copied unchanged onto every successor, which is what lets
+	// WithMaxSessionLifetime bound a family however often it rotates. Each
+	// token's own ExpiresAt slides forward with every rotation; this does not.
+	// A record carrying none — written by hand, or before the field existed —
+	// is treated as having started at its own IssuedAt.
+	FamilyIssuedAt time.Time
 
 	Hash     string
 	ClientID string

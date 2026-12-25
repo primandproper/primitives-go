@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
@@ -448,23 +447,94 @@ func TestServer_Authenticate(T *testing.T) {
 	T.Run("rejects an expired token", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t)
+		// The clock moved past the lifetime rather than waited out.
+		h, clk := newTimedHarness(t)
+		tokens := h.exchange(h.registerConfidential())
 
-		// Written straight to the store, because the alternative is waiting out
-		// an access token lifetime.
-		value, digest := "expired-token", oauth2server.Hash("expired-token")
-		now := time.Now().UTC()
+		clk.advance(oauth2server.DefaultAccessTokenTTL)
 
-		must.NoError(t, h.store.CreateAccessToken(t.Context(), &oauth2server.AccessToken{
-			IssuedAt:  now.Add(-time.Hour),
-			ExpiresAt: now.Add(-time.Minute),
-			Hash:      digest,
-			ClientID:  "client",
-			Subject:   oauth2server.Subject{ID: "user"},
-		}))
-
-		token, err := h.server.Authenticate(t.Context(), value)
+		token, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, token)
+	})
+
+	T.Run("rejects a token whose client registration has been deleted", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+
+		must.NoError(t, h.server.DeleteClient(t.Context(), reg.ClientID))
+
+		// Not left to expire on its own: a client nobody can authenticate as
+		// any more is not holding a session.
+		token, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+		test.Nil(t, token)
+	})
+}
+
+// Deleting a registration has to reach what it issued, or a client nobody can
+// authenticate as any more keeps every session it was given.
+func TestServer_DeleteClient(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a deleted client's tokens, codes, and refreshes all stop working", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+		pending := h.codeFrom(h.authorize(authorizeParams(reg.ClientID), login()))
+
+		other := h.registerConfidential()
+		spared := h.exchange(other)
+
+		must.NoError(t, h.server.DeleteClient(t.Context(), reg.ClientID))
+
+		_, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		// /token cannot even authenticate the client now, which is the 401 an
+		// unknown client gets.
+		test.EqOp(t, http.StatusUnauthorized, h.redeem(reg, pending).status)
+
+		// And the family is over in the store, not merely unreachable through
+		// a client that cannot authenticate: a registration re-created under
+		// the same identifier does not bring it back.
+		_, err = h.store.GetRefreshToken(t.Context(), oauth2server.Hash(tokens.RefreshToken))
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+		// One client's deletion is not another's sign-out.
+		_, err = h.server.Authenticate(t.Context(), spared.AccessToken)
+		test.NoError(t, err)
+
+		// Deleting it again is not an error: the caller wanted it gone.
+		test.NoError(t, h.server.DeleteClient(t.Context(), reg.ClientID))
+	})
+
+	T.Run("an empty identifier is refused", func(t *testing.T) {
+		t.Parallel()
+
+		test.ErrorIs(t, newHarness(t).server.DeleteClient(t.Context(), ""), oauth2server.ErrEmptyIdentifier)
+	})
+
+	T.Run("a resource server's Verifier refuses a deleted client's token", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, oauth2server.WithResources(testResource))
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+
+		verifier := newVerifier(t, h, testResource)
+
+		_, err := verifier.Verify(t.Context(), tokens.AccessToken)
+		must.NoError(t, err)
+
+		must.NoError(t, h.server.DeleteClient(t.Context(), reg.ClientID))
+
+		_, err = verifier.Verify(t.Context(), tokens.AccessToken)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 	})
 }

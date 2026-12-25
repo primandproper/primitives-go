@@ -58,6 +58,9 @@ type Server struct {
 	refreshTTL      time.Duration
 	registrationTTL time.Duration
 
+	// maxSessionLifetime bounds a token family's whole life. Zero is no bound.
+	maxSessionLifetime time.Duration
+
 	detectRefreshReuse  bool
 	dynamicRegistration bool
 }
@@ -113,6 +116,7 @@ func NewServer(issuer string, store Store, authenticator SubjectAuthenticator, o
 		accessTTL:            o.accessTTL,
 		refreshTTL:           o.refreshTTL,
 		registrationTTL:      o.registrationTTL,
+		maxSessionLifetime:   o.maxSessionLifetime,
 		detectRefreshReuse:   o.detectRefreshReuse,
 		dynamicRegistration:  o.dynamicRegistration,
 	}
@@ -303,41 +307,86 @@ func (s *Server) now() time.Time {
 	return s.clock.Now().UTC().Truncate(time.Microsecond)
 }
 
-// issueTokenPair mints an access token and a refresh token in one family and
-// records both.
+// DeleteClient ends a registration and every session it was issued.
 //
-// The order matters and is the opposite of the obvious one: the access token is
-// written first, so that a failure between the two writes leaves a usable
-// access token and no refresh token — a session that ends in fifteen minutes.
-// Writing the refresh token first would leave the reverse on failure: a client
-// holding a refresh token for a session it was never given, which it would use,
-// producing a second family for one authorization.
-func (s *Server) issueTokenPair(
-	ctx context.Context,
-	clientID, familyID string,
-	subject Subject,
-	scopes, audience, resources []string,
-) (*TokenResponse, error) {
-	now := s.now()
+// It is the operation a deployment reaches for when a client has to go — an
+// administrator revoking an integration, a registration found to be abusive —
+// and it is one Store call rather than a delete followed by a revocation,
+// because the store owes that the two happen together: a client deleted and its
+// tokens left alive is a client nobody can authenticate as any more, holding
+// sessions that keep working until they expire. Its unredeemed authorization
+// codes go with it.
+//
+// A client that was never registered, or is already gone, is not an error.
+func (s *Server) DeleteClient(ctx context.Context, clientID string) error {
+	ctx, op := s.o11y.Begin(ctx)
+	defer op.End()
+
+	if clientID == "" {
+		return ErrEmptyIdentifier
+	}
+
+	op.Set(clientIDKey, clientID)
+
+	if err := s.store.DeleteClient(ctx, clientID); err != nil {
+		return op.Error(err, "deleting client registration")
+	}
+
+	op.Logger().WithValue(clientIDKey, clientID).Info("client registration deleted")
+
+	return nil
+}
+
+// tokenPair is what one grant mints: the two records the store writes, and the
+// response the client is sent once it has.
+type tokenPair struct {
+	access   *AccessToken
+	refresh  *RefreshToken
+	response *TokenResponse
+}
+
+// pairSpec is everything a minted pair carries that is decided by the grant
+// rather than by the server's lifetimes.
+type pairSpec struct {
+	// familyStarted is when the family was first issued. It is copied onto
+	// the refresh token, and it is what WithMaxSessionLifetime measures from.
+	familyStarted time.Time
+
+	subject Subject
+
+	clientID string
+	familyID string
+
+	scopes    []string
+	audience  []string
+	resources []string
+}
+
+// mintTokenPair builds an access token and a refresh token in one family,
+// without writing either.
+//
+// Writing is the store's, inside the same operation that consumes the
+// credential being exchanged — see Store. That is why this returns records
+// rather than storing them: under the old consume-then-create sequence, the
+// order of the two writes was this function's to choose and either order left
+// something wrong on a failure between them. Inside a composite there is no
+// between.
+//
+// Under WithMaxSessionLifetime neither token outlives the family's bound, so a
+// session ends when the bound says rather than up to a refresh lifetime later,
+// and so that the bound is also the family's last possible token expiry — the
+// instant a revocation of it has to be remembered until.
+func (s *Server) mintTokenPair(ctx context.Context, now time.Time, spec *pairSpec) (*tokenPair, error) {
+	accessExpiry, refreshExpiry := now.Add(s.accessTTL), now.Add(s.refreshTTL)
+
+	if s.maxSessionLifetime > 0 {
+		end := spec.familyStarted.Add(s.maxSessionLifetime)
+		accessExpiry, refreshExpiry = minTime(accessExpiry, end), minTime(refreshExpiry, end)
+	}
 
 	accessValue, accessHash, err := mintCredential(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	access := &AccessToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(s.accessTTL),
-		Hash:      accessHash,
-		ClientID:  clientID,
-		FamilyID:  familyID,
-		Subject:   subject,
-		Scopes:    scopes,
-		Audience:  audience,
-	}
-
-	if err = s.store.CreateAccessToken(ctx, access); err != nil {
-		return nil, platformerrors.Wrap(err, "storing access token")
 	}
 
 	refreshValue, refreshHash, err := mintCredential(ctx)
@@ -345,31 +394,61 @@ func (s *Server) issueTokenPair(
 		return nil, err
 	}
 
-	refresh := &RefreshToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(s.refreshTTL),
-		Hash:      refreshHash,
-		ClientID:  clientID,
-		FamilyID:  familyID,
-		Subject:   subject,
-		Scopes:    scopes,
-		Audience:  audience,
-		Resources: resources,
-	}
-
-	if err = s.store.CreateRefreshToken(ctx, refresh); err != nil {
-		return nil, platformerrors.Wrap(err, "storing refresh token")
-	}
-
-	s.tokensIssued.Add(ctx, 1)
-
-	return &TokenResponse{
-		AccessToken:  accessValue,
-		TokenType:    TokenTypeBearer,
-		ExpiresIn:    int64(s.accessTTL.Seconds()),
-		RefreshToken: refreshValue,
-		Scope:        joinScopes(scopes),
+	return &tokenPair{
+		access: &AccessToken{
+			IssuedAt:  now,
+			ExpiresAt: accessExpiry,
+			Hash:      accessHash,
+			ClientID:  spec.clientID,
+			FamilyID:  spec.familyID,
+			Subject:   spec.subject,
+			Scopes:    spec.scopes,
+			Audience:  spec.audience,
+		},
+		refresh: &RefreshToken{
+			IssuedAt:       now,
+			ExpiresAt:      refreshExpiry,
+			FamilyIssuedAt: spec.familyStarted,
+			Hash:           refreshHash,
+			ClientID:       spec.clientID,
+			FamilyID:       spec.familyID,
+			Subject:        spec.subject,
+			Scopes:         spec.scopes,
+			Audience:       spec.audience,
+			Resources:      spec.resources,
+		},
+		response: &TokenResponse{
+			AccessToken:  accessValue,
+			TokenType:    TokenTypeBearer,
+			ExpiresIn:    int64(accessExpiry.Sub(now).Seconds()),
+			RefreshToken: refreshValue,
+			Scope:        joinScopes(spec.scopes),
+		},
 	}, nil
+}
+
+// revocationDeadline is how long the store has to remember that a family was
+// revoked: until the last token the family could hold has expired.
+//
+// Under WithMaxSessionLifetime that is the family's start plus the bound,
+// because mintTokenPair cuts every token short at it. Without one it is a
+// refresh lifetime from now, which is the longest any token minted up to this
+// instant can last.
+func (s *Server) revocationDeadline(familyStarted time.Time) time.Time {
+	if s.maxSessionLifetime > 0 && !familyStarted.IsZero() {
+		return familyStarted.Add(s.maxSessionLifetime)
+	}
+
+	return s.now().Add(s.refreshTTL)
+}
+
+// minTime returns the earlier of two instants.
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+
+	return a
 }
 
 // TokenResponse is the RFC 6749 §5.1 successful token response.

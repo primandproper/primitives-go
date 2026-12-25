@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	stderrors "errors"
 	"maps"
 	"sync"
 	"time"
@@ -19,9 +20,10 @@ var _ oauth2server.Store = (*Store)(nil)
 // Store keeps every authorization server record in maps behind one mutex.
 //
 // One mutex rather than one per map, because the operations that matter span
-// maps: revoking a family touches both token maps, and consuming a code has to
-// be atomic against everything else. Four locks would make that a lock-ordering
-// problem in a type whose entire job is to be the simple one.
+// maps: a redemption consumes a code and writes two tokens, revoking a family
+// touches both token maps and the record of revoked families, and every one of
+// those has to be atomic against everything else. Five locks would make that a
+// lock-ordering problem in a type whose entire job is to be the simple one.
 type Store struct {
 	clock clock.Clock
 	o11y  observability.Observer
@@ -30,7 +32,13 @@ type Store struct {
 	codes   map[string]*oauth2server.AuthorizationCode
 	access  map[string]*oauth2server.AccessToken
 	refresh map[string]*oauth2server.RefreshToken
-	mu      sync.Mutex
+
+	// revoked records each revoked family against the instant the record may
+	// be forgotten. It is what refuses a write into a family after the
+	// revocation has already marked every token the family held.
+	revoked map[string]time.Time
+
+	mu sync.Mutex
 }
 
 // NewStore builds an in-memory Store.
@@ -40,7 +48,7 @@ type Store struct {
 // authorization code issued by one replica cannot be redeemed at the other —
 // so a login fails whenever the load balancer does its job. A restart loses
 // every registered client, which under dynamic registration is every client
-// there is. Deployments want oauth2server/database.
+// there is. Deployments want a SQL-backed store.
 func NewStore(opts ...Option) *Store {
 	o := newOptions(opts)
 
@@ -51,6 +59,7 @@ func NewStore(opts ...Option) *Store {
 		codes:   map[string]*oauth2server.AuthorizationCode{},
 		access:  map[string]*oauth2server.AccessToken{},
 		refresh: map[string]*oauth2server.RefreshToken{},
+		revoked: map[string]time.Time{},
 	}
 
 	if o.sweepCtx != nil {
@@ -101,16 +110,15 @@ func (s *Store) GetClient(ctx context.Context, clientID string) (*oauth2server.C
 		return nil, oauth2server.ErrNotFound
 	}
 
-	// A zero ExpiresAt is a registration that does not lapse, which is not the
-	// same as one that lapsed at the zero time.
-	if !client.ExpiresAt.IsZero() && !s.now().Before(client.ExpiresAt) {
+	if lapsed(client, s.now()) {
 		return nil, oauth2server.ErrExpired
 	}
 
 	return client.Clone(), nil
 }
 
-// DeleteClient removes a registration. Absent is not an error.
+// DeleteClient removes a registration and revokes every family it issued.
+// Absent is not an error.
 func (s *Store) DeleteClient(ctx context.Context, clientID string) error {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
@@ -122,7 +130,7 @@ func (s *Store) DeleteClient(ctx context.Context, clientID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.clients, clientID)
+	s.endClient(clientID, s.now())
 
 	return nil
 }
@@ -146,28 +154,41 @@ func (s *Store) CreateAuthorizationCode(ctx context.Context, code *oauth2server.
 		return oauth2server.ErrRecordExists
 	}
 
+	if s.familyRevoked(code.FamilyID, s.now()) {
+		return oauth2server.ErrFamilyRevoked
+	}
+
 	s.codes[code.Hash] = code.Clone()
 
 	return nil
 }
 
-// ConsumeAuthorizationCode marks a code redeemed and returns it.
+// RedeemAuthorizationCode consumes a code and stores the pair issued for it.
 //
-// The whole method runs under the mutex, which is what makes two concurrent
-// redemptions of one code resolve to exactly one success — the case the
-// conformance suite exists to hold every implementation to.
-func (s *Store) ConsumeAuthorizationCode(ctx context.Context, hash string) (*oauth2server.AuthorizationCode, error) {
+// The whole method runs under the mutex, issue included, which is what makes
+// two concurrent redemptions of one code resolve to exactly one success and
+// what leaves no instant at which the code is spent and its pair not yet
+// written — the cases the conformance suite exists to hold every
+// implementation to.
+func (s *Store) RedeemAuthorizationCode(
+	ctx context.Context,
+	codeHash string,
+	issue func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.AuthorizationCode, error) {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
 
-	if hash == "" {
+	if codeHash == "" {
 		return nil, oauth2server.ErrEmptyIdentifier
+	}
+	if issue == nil {
+		return nil, oauth2server.ErrNilIssueFunc
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	code, ok := s.codes[hash]
+	code, ok := s.codes[codeHash]
 	if !ok {
 		return nil, oauth2server.ErrNotFound
 	}
@@ -180,37 +201,34 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, hash string) (*oau
 		return code.Clone(), oauth2server.ErrAlreadyRedeemed
 	}
 
-	if !s.now().Before(code.ExpiresAt) {
+	now := s.now()
+
+	if !now.Before(code.ExpiresAt) {
 		return nil, oauth2server.ErrExpired
 	}
 
-	code.RedeemedAt = s.now()
+	if s.familyRevoked(code.FamilyID, now) {
+		return nil, oauth2server.ErrFamilyRevoked
+	}
+
+	access, refresh, err := issue(code.Clone())
+	if err != nil {
+		if stderrors.Is(err, oauth2server.ErrCredentialForfeited) {
+			code.RedeemedAt = now
+		}
+
+		return nil, err
+	}
+
+	if err = s.admit(access, refresh, now); err != nil {
+		return nil, err
+	}
+
+	code.RedeemedAt = now
+	s.access[access.Hash] = access.Clone()
+	s.refresh[refresh.Hash] = refresh.Clone()
 
 	return code.Clone(), nil
-}
-
-// CreateAccessToken records an issued access token.
-func (s *Store) CreateAccessToken(ctx context.Context, token *oauth2server.AccessToken) error {
-	_, op := s.o11y.Begin(ctx)
-	defer op.End()
-
-	if token == nil {
-		return oauth2server.ErrNilRecord
-	}
-	if token.Hash == "" {
-		return oauth2server.ErrEmptyIdentifier
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, ok := s.access[token.Hash]; ok {
-		return oauth2server.ErrRecordExists
-	}
-
-	s.access[token.Hash] = token.Clone()
-
-	return nil
 }
 
 // GetAccessToken reads an access token.
@@ -230,7 +248,15 @@ func (s *Store) GetAccessToken(ctx context.Context, hash string) (*oauth2server.
 		return nil, oauth2server.ErrNotFound
 	}
 
-	if !token.Active(s.now()) {
+	now := s.now()
+
+	if !token.Active(now) || s.familyRevoked(token.FamilyID, now) {
+		return nil, oauth2server.ErrExpired
+	}
+
+	// The registration has to still be there. A token outliving its client is
+	// a session held by something nobody can authenticate as any more.
+	if client, registered := s.clients[token.ClientID]; !registered || lapsed(client, now) {
 		return nil, oauth2server.ErrExpired
 	}
 
@@ -256,43 +282,27 @@ func (s *Store) RevokeAccessToken(ctx context.Context, hash string) error {
 	return nil
 }
 
-// CreateRefreshToken records an issued refresh token.
-func (s *Store) CreateRefreshToken(ctx context.Context, token *oauth2server.RefreshToken) error {
+// RotateRefreshToken consumes a refresh token and stores its successors, under
+// the mutex for the reasons RedeemAuthorizationCode gives.
+func (s *Store) RotateRefreshToken(
+	ctx context.Context,
+	tokenHash string,
+	issue func(*oauth2server.RefreshToken) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.RefreshToken, error) {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
 
-	if token == nil {
-		return oauth2server.ErrNilRecord
-	}
-	if token.Hash == "" {
-		return oauth2server.ErrEmptyIdentifier
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, ok := s.refresh[token.Hash]; ok {
-		return oauth2server.ErrRecordExists
-	}
-
-	s.refresh[token.Hash] = token.Clone()
-
-	return nil
-}
-
-// ConsumeRefreshToken marks a refresh token redeemed and returns it.
-func (s *Store) ConsumeRefreshToken(ctx context.Context, hash string) (*oauth2server.RefreshToken, error) {
-	_, op := s.o11y.Begin(ctx)
-	defer op.End()
-
-	if hash == "" {
+	if tokenHash == "" {
 		return nil, oauth2server.ErrEmptyIdentifier
 	}
+	if issue == nil {
+		return nil, oauth2server.ErrNilIssueFunc
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	token, ok := s.refresh[hash]
+	token, ok := s.refresh[tokenHash]
 	if !ok {
 		return nil, oauth2server.ErrNotFound
 	}
@@ -301,14 +311,35 @@ func (s *Store) ConsumeRefreshToken(ctx context.Context, hash string) (*oauth2se
 		return token.Clone(), oauth2server.ErrAlreadyRedeemed
 	}
 
+	now := s.now()
+
 	// A revoked token is reported as expired rather than as a replay. It was
 	// never exchanged, so revoking its family a second time would tell the
 	// caller a reuse happened when what happened is that somebody signed out.
-	if !token.RevokedAt.IsZero() || !s.now().Before(token.ExpiresAt) {
+	if !token.RevokedAt.IsZero() || !now.Before(token.ExpiresAt) {
 		return nil, oauth2server.ErrExpired
 	}
 
-	token.RedeemedAt = s.now()
+	if s.familyRevoked(token.FamilyID, now) {
+		return nil, oauth2server.ErrFamilyRevoked
+	}
+
+	access, refresh, err := issue(token.Clone())
+	if err != nil {
+		if stderrors.Is(err, oauth2server.ErrCredentialForfeited) {
+			token.RedeemedAt = now
+		}
+
+		return nil, err
+	}
+
+	if err = s.admit(access, refresh, now); err != nil {
+		return nil, err
+	}
+
+	token.RedeemedAt = now
+	s.access[access.Hash] = access.Clone()
+	s.refresh[refresh.Hash] = refresh.Clone()
 
 	return token.Clone(), nil
 }
@@ -330,67 +361,42 @@ func (s *Store) GetRefreshToken(ctx context.Context, hash string) (*oauth2server
 		return nil, oauth2server.ErrNotFound
 	}
 
+	now := s.now()
+
 	// Redeemed is deliberately not a reason to withhold it — see the interface.
-	if !token.RevokedAt.IsZero() || !s.now().Before(token.ExpiresAt) {
+	if !token.RevokedAt.IsZero() || !now.Before(token.ExpiresAt) || s.familyRevoked(token.FamilyID, now) {
 		return nil, oauth2server.ErrExpired
 	}
 
 	return token.Clone(), nil
 }
 
-// RevokeRefreshToken marks one refresh token revoked. Absent is not an error.
-func (s *Store) RevokeRefreshToken(ctx context.Context, hash string) error {
-	_, op := s.o11y.Begin(ctx)
-	defer op.End()
-
-	if hash == "" {
-		return oauth2server.ErrEmptyIdentifier
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if token, ok := s.refresh[hash]; ok && token.RevokedAt.IsZero() {
-		token.RevokedAt = s.now()
-	}
-
-	return nil
-}
-
-// RevokeFamily revokes every access and refresh token in a family.
-func (s *Store) RevokeFamily(ctx context.Context, familyID string) (int64, error) {
+// RevokeFamily revokes every access and refresh token in a family and records
+// the family as revoked until the instant given.
+func (s *Store) RevokeFamily(ctx context.Context, familyID string, until time.Time) (int64, error) {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
 
 	if familyID == "" {
 		return 0, oauth2server.ErrEmptyIdentifier
 	}
+	if until.IsZero() {
+		return 0, oauth2server.ErrZeroDeadline
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := s.now()
+	s.recordRevoked(familyID, until)
 
-	var revoked int64
-
-	for _, token := range s.access {
-		if token.FamilyID == familyID && token.RevokedAt.IsZero() {
-			token.RevokedAt = now
-			revoked++
-		}
-	}
-
-	for _, token := range s.refresh {
-		if token.FamilyID == familyID && token.RevokedAt.IsZero() {
-			token.RevokedAt = now
-			revoked++
-		}
-	}
-
-	return revoked, nil
+	return s.revokeTokens(func(family, _ string) bool { return family == familyID }, s.now()), nil
 }
 
 // Sweep removes records whose deadlines have passed.
+//
+// A lapsed registration goes the way DeleteClient takes one, revoking what it
+// issued before it is removed, so a lapse is not a quieter way out than a
+// deletion.
 //
 // Revoked-but-unexpired tokens are deliberately kept: a resource server holding
 // one is entitled to be told "no" rather than to have its request treated as
@@ -412,6 +418,13 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 		now   = s.now()
 		swept int64
 	)
+
+	for id, client := range s.clients {
+		if lapsed(client, now) {
+			s.endClient(id, now)
+			swept++
+		}
+	}
 
 	maps.DeleteFunc(s.codes, func(_ string, c *oauth2server.AuthorizationCode) bool {
 		dead := !now.Before(c.ExpiresAt)
@@ -440,8 +453,8 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 		return dead
 	})
 
-	maps.DeleteFunc(s.clients, func(_ string, c *oauth2server.Client) bool {
-		dead := !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt)
+	maps.DeleteFunc(s.revoked, func(_ string, until time.Time) bool {
+		dead := !now.Before(until)
 		if dead {
 			swept++
 		}
@@ -455,8 +468,130 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 // Close releases nothing. The maps go when the Store does.
 func (s *Store) Close() error { return nil }
 
+// admit checks the pair an issue function returned before any of it is
+// written, so that a refusal leaves nothing behind. Callers hold the mutex.
+func (s *Store) admit(access *oauth2server.AccessToken, refresh *oauth2server.RefreshToken, now time.Time) error {
+	if access == nil || refresh == nil {
+		return oauth2server.ErrNilRecord
+	}
+
+	if access.Hash == "" || refresh.Hash == "" || access.FamilyID == "" || refresh.FamilyID == "" {
+		return oauth2server.ErrEmptyIdentifier
+	}
+
+	if _, taken := s.access[access.Hash]; taken {
+		return oauth2server.ErrRecordExists
+	}
+
+	if _, taken := s.refresh[refresh.Hash]; taken {
+		return oauth2server.ErrRecordExists
+	}
+
+	if s.familyRevoked(access.FamilyID, now) || s.familyRevoked(refresh.FamilyID, now) {
+		return oauth2server.ErrFamilyRevoked
+	}
+
+	return nil
+}
+
+// familyRevoked reports whether a family is recorded as revoked at now.
+// Callers hold the mutex.
+func (s *Store) familyRevoked(familyID string, now time.Time) bool {
+	if familyID == "" {
+		return false
+	}
+
+	until, ok := s.revoked[familyID]
+
+	return ok && now.Before(until)
+}
+
+// recordRevoked records a family as revoked until the later of until and
+// whatever was already recorded. Callers hold the mutex.
+func (s *Store) recordRevoked(familyID string, until time.Time) {
+	if familyID == "" {
+		return
+	}
+
+	if existing, ok := s.revoked[familyID]; !ok || until.After(existing) {
+		s.revoked[familyID] = until
+	}
+}
+
+// revokeTokens marks every live token matching by revoked, reporting how many
+// it marked. by is handed each token's family and client. Callers hold the
+// mutex.
+func (s *Store) revokeTokens(by func(familyID, clientID string) bool, now time.Time) int64 {
+	var revoked int64
+
+	for _, token := range s.access {
+		if by(token.FamilyID, token.ClientID) && token.RevokedAt.IsZero() {
+			token.RevokedAt = now
+			revoked++
+		}
+	}
+
+	for _, token := range s.refresh {
+		if by(token.FamilyID, token.ClientID) && token.RevokedAt.IsZero() {
+			token.RevokedAt = now
+			revoked++
+		}
+	}
+
+	return revoked
+}
+
+// endClient removes a registration and revokes every family it issued, for
+// DeleteClient and for a sweep reaching a lapsed one. Callers hold the mutex.
+//
+// Each family is recorded as revoked until the last expiry among the records
+// this store holds for it, which is the last instant anything the family holds
+// could be presented: the client is gone, so nothing new can be minted into it.
+func (s *Store) endClient(clientID string, now time.Time) {
+	delete(s.clients, clientID)
+
+	until := map[string]time.Time{}
+
+	extend := func(familyID string, expiresAt time.Time) {
+		if existing, ok := until[familyID]; !ok || expiresAt.After(existing) {
+			until[familyID] = expiresAt
+		}
+	}
+
+	for _, code := range s.codes {
+		if code.ClientID == clientID {
+			extend(code.FamilyID, code.ExpiresAt)
+		}
+	}
+
+	for _, token := range s.access {
+		if token.ClientID == clientID {
+			extend(token.FamilyID, token.ExpiresAt)
+		}
+	}
+
+	for _, token := range s.refresh {
+		if token.ClientID == clientID {
+			extend(token.FamilyID, token.ExpiresAt)
+		}
+	}
+
+	for familyID, deadline := range until {
+		s.recordRevoked(familyID, deadline)
+	}
+
+	s.revokeTokens(func(_, owner string) bool { return owner == clientID }, now)
+}
+
+// lapsed reports whether a registration is past its ExpiresAt. A zero
+// ExpiresAt is a registration that does not lapse, which is not the same as one
+// that lapsed at the zero time.
+func lapsed(client *oauth2server.Client, now time.Time) bool {
+	return !client.ExpiresAt.IsZero() && !now.Before(client.ExpiresAt)
+}
+
 // now reads the clock at the resolution every stamped time uses, so that a
-// record written here and one written by the database store compare the same
+// record written here and one written by a database store compare the same
 // way.
 func (s *Store) now() time.Time {
 	return s.clock.Now().UTC().Truncate(time.Microsecond)

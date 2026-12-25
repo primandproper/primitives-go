@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"net/http"
 	"slices"
+	"time"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -150,54 +151,109 @@ func (s *Server) grantAuthorizationCode(
 			"code_verifier is required and must be 43 to 128 unreserved characters", ErrPKCERequired)
 	}
 
-	// Consumed before anything about it is checked, and that ordering is the
-	// point: the code is spent by the first request that presents it, whether
-	// or not that request turns out to be entitled to it. Checking first would
-	// leave a code redeemable after a failed attempt, so an attacker who holds
-	// one could probe the other parameters until they matched.
-	code, err := s.store.ConsumeAuthorizationCode(ctx, Hash(value))
+	redirectURI := req.Form.Get(paramRedirectURI)
+
+	// What the issue function decided, read once the store has answered. They
+	// are reset on every call, because a store that retries its transaction
+	// calls the function again and only the last call's answer was committed.
+	var (
+		refusal *protocolError
+		pair    *tokenPair
+	)
+
+	code, err := s.store.RedeemAuthorizationCode(ctx, Hash(value),
+		func(code *AuthorizationCode) (*AccessToken, *RefreshToken, error) {
+			refusal, pair = nil, nil
+
+			// Checked inside the redemption, and a failed check forfeits the
+			// code: it is spent by the first request that presents it, whether
+			// or not that request turns out to be entitled to it. Leaving it
+			// redeemable after a failed attempt would let whoever holds one
+			// probe the other parameters until they matched.
+			if refusal = checkCode(code, client, redirectURI, verifier); refusal != nil {
+				return nil, nil, platformerrors.Wrap(ErrCredentialForfeited, refusal.description)
+			}
+
+			// The family came with the code, minted at /authorize so that a
+			// replay of this code can name what it issued. A code carrying none
+			// was written by something other than this server — a hand-built
+			// record, or a row from before the column existed — and gets one
+			// now: an empty family is not a family, and issuing a pair under it
+			// would put every such token in one group that RevokeFamily then
+			// refuses to touch.
+			family := code.FamilyID
+			if family == "" {
+				family = newFamilyID()
+			}
+
+			now := s.now()
+
+			minted, mintErr := s.mintTokenPair(ctx, now, &pairSpec{
+				familyStarted: now,
+				subject:       code.Subject,
+				clientID:      client.ID,
+				familyID:      family,
+				scopes:        code.Scopes,
+				audience:      audienceFor(code.Resources),
+				resources:     code.Resources,
+			})
+			if mintErr != nil {
+				return nil, nil, mintErr
+			}
+
+			pair = minted
+
+			return minted.access, minted.refresh, nil
+		})
+
+	if refusal != nil {
+		return nil, refusal
+	}
+
 	if err != nil {
 		return nil, s.codeRedemptionError(ctx, op, code, err)
 	}
 
+	if pair == nil {
+		return nil, errNothingIssued()
+	}
+
+	s.tokensIssued.Add(ctx, 1)
+	op.Set(familyIDKey, pair.access.FamilyID).Set(scopeKey, pair.response.Scope)
+
+	return pair.response, nil
+}
+
+// errNothingIssued is the answer to a store that reported a composite succeeded
+// without having called its issue function — a broken implementation, and one
+// the client cannot be handed tokens from, because there are none.
+func errNothingIssued() *protocolError {
+	return newProtocolError(http.StatusInternalServerError, ErrorCodeServerError,
+		"could not issue tokens", platformerrors.Wrap(ErrNilRecord, "store reported success without issuing"))
+}
+
+// checkCode runs the checks a redeemed code has to survive, against the record
+// the store handed the issue function.
+func checkCode(code *AuthorizationCode, client *Client, redirectURI, verifier string) *protocolError {
 	if code.ClientID != client.ID {
-		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
+		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
 			"authorization code was issued to a different client", ErrCodeClientMismatch)
 	}
 
 	// Re-checked here, not merely at /authorize. The redirect_uri the code was
 	// issued against is part of what the code is bound to, and a token request
 	// naming a different one is a request to complete somebody else's flow.
-	if redirectURI := req.Form.Get(paramRedirectURI); redirectURI != code.RedirectURI {
-		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
+	if redirectURI != code.RedirectURI {
+		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
 			"redirect_uri does not match the authorization request", ErrRedirectURIMismatch)
 	}
 
 	if !VerifyPKCE(verifier, code.CodeChallenge) {
-		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
+		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
 			"code_verifier does not match the code_challenge", ErrPKCEVerificationFailed)
 	}
 
-	// The family came with the code, minted at /authorize so that a replay of
-	// this code can name what it issued. A code carrying none was written by
-	// something other than this server — a hand-built record, or a row from
-	// before the column existed — and gets one now: an empty family is not a
-	// family, and issuing a pair under it would put every such token in one
-	// group that RevokeFamily then refuses to touch.
-	family := code.FamilyID
-	if family == "" {
-		family = newFamilyID()
-	}
-
-	op.Set(familyIDKey, family).Set(scopeKey, joinScopes(code.Scopes))
-
-	response, err := s.issueTokenPair(ctx, client.ID, family,
-		code.Subject, code.Scopes, audienceFor(code.Resources), code.Resources)
-	if err != nil {
-		return nil, newProtocolError(http.StatusInternalServerError, ErrorCodeServerError, "could not issue tokens", err)
-	}
-
-	return response, nil
+	return nil
 }
 
 // codeRedemptionError renders a failed code consumption, revoking whatever the
@@ -246,42 +302,105 @@ func (s *Server) grantRefreshToken(
 			"refresh_token is required", platformerrors.ErrEmptyInputParameter)
 	}
 
-	previous, err := s.store.ConsumeRefreshToken(ctx, Hash(value))
+	requested := splitScopes(req.Form.Get(paramScope))
+
+	// What the issue function decided, reset on every call for the reason
+	// grantAuthorizationCode gives.
+	var (
+		refusal *protocolError
+		moved   *RefreshToken
+		pair    *tokenPair
+	)
+
+	previous, err := s.store.RotateRefreshToken(ctx, Hash(value),
+		func(previous *RefreshToken) (*AccessToken, *RefreshToken, error) {
+			refusal, moved, pair = nil, nil, nil
+
+			if previous.ClientID != client.ID {
+				// Presented by a client other than the one it was issued to,
+				// which means the token has moved. It is forfeited here and its
+				// family revoked once the store has answered, for the same
+				// reason a replay revokes one: whoever has it should not.
+				moved = previous
+				refusal = newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
+					"refresh token was issued to a different client", ErrCodeClientMismatch)
+
+				return nil, nil, platformerrors.Wrap(ErrCredentialForfeited, refusal.description)
+			}
+
+			now := s.now()
+
+			// A family started before FamilyIssuedAt existed starts its bound
+			// now, at this rotation, rather than never.
+			started := previous.FamilyIssuedAt
+			if started.IsZero() {
+				started = previous.IssuedAt
+			}
+
+			// Checked here as well as by the token's own expiry, which
+			// mintTokenPair already cuts short at the bound: a bound configured,
+			// or shortened, after the token was minted still applies to it.
+			if s.maxSessionLifetime > 0 && !now.Before(started.Add(s.maxSessionLifetime)) {
+				refusal = newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
+					"the session has reached its maximum lifetime", ErrSessionExpired)
+
+				return nil, nil, refusal
+			}
+
+			// RFC 6749 §6: a refresh request may narrow the scope but never
+			// widen it. Refused without spending the token — asking for too
+			// much is a mistake the client can correct, and a spent token would
+			// make its corrected retry a replay that ends the session.
+			scopes := previous.Scopes
+			if len(requested) > 0 {
+				if !subsetOf(requested, previous.Scopes) {
+					refusal = newProtocolError(http.StatusBadRequest, ErrorCodeInvalidScope,
+						"refresh cannot widen the granted scope", ErrInvalidScope)
+
+					return nil, nil, refusal
+				}
+
+				scopes = requested
+			}
+
+			minted, mintErr := s.mintTokenPair(ctx, now, &pairSpec{
+				familyStarted: started,
+				subject:       previous.Subject,
+				clientID:      client.ID,
+				familyID:      previous.FamilyID,
+				scopes:        scopes,
+				audience:      previous.Audience,
+				resources:     previous.Resources,
+			})
+			if mintErr != nil {
+				return nil, nil, mintErr
+			}
+
+			pair = minted
+
+			return minted.access, minted.refresh, nil
+		})
+
+	if moved != nil {
+		s.revokeFamily(ctx, op, moved.FamilyID, moved.FamilyIssuedAt, "refresh token presented by another client")
+	}
+
+	if refusal != nil {
+		return nil, refusal
+	}
+
 	if err != nil {
 		return nil, s.refreshRotationError(ctx, op, previous, err)
 	}
 
-	if previous.ClientID != client.ID {
-		// Presented by a client other than the one it was issued to, which
-		// means the token has moved. The family goes, for the same reason a
-		// replay does: whoever has it should not.
-		s.revokeFamily(ctx, op, previous.FamilyID, "refresh token presented by another client")
-
-		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
-			"refresh token was issued to a different client", ErrCodeClientMismatch)
+	if pair == nil {
+		return nil, errNothingIssued()
 	}
 
-	scopes := previous.Scopes
+	s.tokensIssued.Add(ctx, 1)
+	op.Set(familyIDKey, pair.access.FamilyID).Set(scopeKey, pair.response.Scope)
 
-	// RFC 6749 §6: a refresh request may narrow the scope but never widen it.
-	if requested := splitScopes(req.Form.Get(paramScope)); len(requested) > 0 {
-		if !subsetOf(requested, previous.Scopes) {
-			return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidScope,
-				"refresh cannot widen the granted scope", ErrInvalidScope)
-		}
-
-		scopes = requested
-	}
-
-	op.Set(familyIDKey, previous.FamilyID).Set(scopeKey, joinScopes(scopes))
-
-	response, err := s.issueTokenPair(ctx, client.ID, previous.FamilyID,
-		previous.Subject, scopes, previous.Audience, previous.Resources)
-	if err != nil {
-		return nil, newProtocolError(http.StatusInternalServerError, ErrorCodeServerError, "could not issue tokens", err)
-	}
-
-	return response, nil
+	return pair.response, nil
 }
 
 // refreshRotationError renders a failed rotation, revoking the family when the
@@ -301,7 +420,7 @@ func (s *Server) refreshRotationError(
 		s.reuseDetected.Add(ctx, 1)
 
 		if s.detectRefreshReuse && previous != nil {
-			s.revokeFamily(ctx, op, previous.FamilyID, "refresh token reuse detected")
+			s.revokeFamily(ctx, op, previous.FamilyID, previous.FamilyIssuedAt, "refresh token reuse detected")
 		}
 
 		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidGrant,
@@ -326,12 +445,22 @@ func (s *Server) refreshRotationError(
 // would retry. The count is zero both for a family that was already gone and
 // for a store that could not be written, which is what /revoke's observer has
 // to tell a real revocation from a no-op.
-func (s *Server) revokeFamily(ctx context.Context, op observability.Operation, familyID, reason string) int64 {
+//
+// familyStarted is when the family was first issued, or the zero time when the
+// caller does not know; it decides how long the store remembers the
+// revocation. See revocationDeadline.
+func (s *Server) revokeFamily(
+	ctx context.Context,
+	op observability.Operation,
+	familyID string,
+	familyStarted time.Time,
+	reason string,
+) int64 {
 	if familyID == "" {
 		return 0
 	}
 
-	revoked, err := s.store.RevokeFamily(ctx, familyID)
+	revoked, err := s.store.RevokeFamily(ctx, familyID, s.revocationDeadline(familyStarted))
 	if err != nil {
 		op.Acknowledge(err, "revoking token family after %s", reason)
 
@@ -375,7 +504,9 @@ func (s *Server) handleCodeReplay(ctx context.Context, op observability.Operatio
 	op.Set(clientIDKey, code.ClientID)
 	op.Logger().WithValue(clientIDKey, code.ClientID).Info("authorization code replayed")
 
-	s.revokeFamily(ctx, op, code.FamilyID, "authorization code replay detected")
+	// The family a code mints starts at the redemption that minted it, which
+	// is the instant the store stamped on the code.
+	s.revokeFamily(ctx, op, code.FamilyID, code.RedeemedAt, "authorization code replay detected")
 }
 
 // audienceFor renders the audience an access token carries for a set of

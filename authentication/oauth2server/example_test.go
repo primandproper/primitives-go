@@ -37,8 +37,9 @@ func ExampleNewServer() {
 			}, nil
 		})
 
-	// memory for this example; a deployment wants oauth2server/database, or two
-	// replicas cannot complete each other's logins.
+	// memory for this example; a deployment wants a SQL store (platform-go's
+	// authentication/oauth2serverstore), or two replicas cannot complete each
+	// other's logins.
 	srv, err := oauth2server.NewServer("https://auth.example", memory.NewStore(), authenticator,
 		oauth2server.WithScopes("recipes:read", "recipes:write"),
 		oauth2server.WithResources("https://api.example/"))

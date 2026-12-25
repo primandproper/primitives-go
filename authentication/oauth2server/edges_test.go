@@ -26,7 +26,11 @@ type recordlessStore struct {
 	oauth2server.Store
 }
 
-func (s *recordlessStore) ConsumeAuthorizationCode(context.Context, string) (*oauth2server.AuthorizationCode, error) {
+func (s *recordlessStore) RedeemAuthorizationCode(
+	context.Context,
+	string,
+	func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.AuthorizationCode, error) {
 	return nil, oauth2server.ErrAlreadyRedeemed
 }
 
@@ -37,7 +41,11 @@ type familylessStore struct {
 	oauth2server.Store
 }
 
-func (s *familylessStore) ConsumeRefreshToken(context.Context, string) (*oauth2server.RefreshToken, error) {
+func (s *familylessStore) RotateRefreshToken(
+	context.Context,
+	string,
+	func(*oauth2server.RefreshToken) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.RefreshToken, error) {
 	return &oauth2server.RefreshToken{}, oauth2server.ErrAlreadyRedeemed
 }
 
@@ -48,16 +56,74 @@ type familylessCodeStore struct {
 	oauth2server.Store
 }
 
-func (s *familylessCodeStore) ConsumeAuthorizationCode(
+func (s *familylessCodeStore) RedeemAuthorizationCode(
 	ctx context.Context,
-	hash string,
+	codeHash string,
+	issue func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
 ) (*oauth2server.AuthorizationCode, error) {
-	code, err := s.Store.ConsumeAuthorizationCode(ctx, hash)
+	code, err := s.Store.RedeemAuthorizationCode(ctx, codeHash,
+		func(code *oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error) {
+			code.FamilyID = ""
+
+			return issue(code)
+		})
 	if code != nil {
 		code.FamilyID = ""
 	}
 
 	return code, err
+}
+
+// issuelessStore reports every composite a success without ever calling the
+// issue function it was handed — a broken implementation, and one the server
+// must not dereference its way through.
+type issuelessStore struct {
+	oauth2server.Store
+}
+
+func (s *issuelessStore) RedeemAuthorizationCode(
+	context.Context,
+	string,
+	func(*oauth2server.AuthorizationCode) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.AuthorizationCode, error) {
+	return &oauth2server.AuthorizationCode{}, nil
+}
+
+func (s *issuelessStore) RotateRefreshToken(
+	context.Context,
+	string,
+	func(*oauth2server.RefreshToken) (*oauth2server.AccessToken, *oauth2server.RefreshToken, error),
+) (*oauth2server.RefreshToken, error) {
+	return &oauth2server.RefreshToken{}, nil
+}
+
+func TestServer_StoreThatIssuesNothing(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a redemption reported without issuing is a server error", func(t *testing.T) {
+		t.Parallel()
+
+		h := newStoreHarness(t, &issuelessStore{Store: memory.NewStore()})
+		reg := h.registerConfidential()
+
+		out := h.redeem(reg, "whatever")
+		test.EqOp(t, http.StatusInternalServerError, out.status)
+		test.EqOp(t, "", out.AccessToken)
+	})
+
+	T.Run("a rotation reported without issuing is a server error", func(t *testing.T) {
+		t.Parallel()
+
+		h := newStoreHarness(t, &issuelessStore{Store: memory.NewStore()})
+		reg := h.registerConfidential()
+
+		out := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {"whatever"},
+		})
+		test.EqOp(t, http.StatusInternalServerError, out.status)
+		test.EqOp(t, "", out.AccessToken)
+	})
 }
 
 func TestServer_ReplayWithoutARecord(T *testing.T) {

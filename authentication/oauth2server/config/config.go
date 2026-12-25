@@ -111,6 +111,19 @@ type Config struct {
 	// RefreshTokenTTL is how long a refresh token is exchangeable.
 	RefreshTokenTTL config.Duration `env:"REFRESH_TOKEN_TTL" json:"refreshTokenTTL,omitempty" yaml:"refreshTokenTTL,omitempty"`
 
+	// MaxSessionLifetime bounds how long a session — a refresh token family —
+	// may last from its first issuance, however often it rotates. Zero, the
+	// default, is no bound; a negative value is refused by validation.
+	//
+	// Without one, a client that keeps refreshing keeps its session forever,
+	// because every rotation starts a fresh RefreshTokenTTL. So does whoever
+	// stole its refresh token, for as long as they rotate first. See
+	// oauth2server.WithMaxSessionLifetime.
+	//
+	// A plain duration rather than a pointer, unlike ClientRegistrationTTL:
+	// here unset and zero are the same answer.
+	MaxSessionLifetime config.Duration `env:"MAX_SESSION_LIFETIME" json:"maxSessionLifetime,omitempty" yaml:"maxSessionLifetime,omitempty"`
+
 	// DisableDynamicRegistration stops this server serving RFC 7591 dynamic
 	// client registration: /register is not routed, and the discovery document
 	// leaves registration_endpoint out rather than naming an endpoint that
@@ -183,6 +196,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&resolved.AuthorizationCodeTTL, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.AccessTokenTTL, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.RefreshTokenTTL, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.MaxSessionLifetime, validation.Min(time.Duration(0))),
 		// Min reads through the pointer and has nothing to say about a nil or
 		// a zero, so the rule refuses exactly the negatives the option would
 		// otherwise have folded into zero.
@@ -274,6 +288,7 @@ func (cfg *Config) serverOptions(o *options) []oauth2server.Option {
 		oauth2server.WithAuthorizationCodeTTL(cfg.AuthorizationCodeTTL.Duration()),
 		oauth2server.WithAccessTokenTTL(cfg.AccessTokenTTL.Duration()),
 		oauth2server.WithRefreshTokenTTL(cfg.RefreshTokenTTL.Duration()),
+		oauth2server.WithMaxSessionLifetime(cfg.MaxSessionLifetime.Duration()),
 		oauth2server.WithClientRegistrationTTL(pointer.Dereference(cfg.ClientRegistrationTTL).Duration()),
 		oauth2server.WithRefreshReuseDetection(!cfg.DisableRefreshReuseDetection),
 		oauth2server.WithDynamicRegistration(!cfg.DisableDynamicRegistration),

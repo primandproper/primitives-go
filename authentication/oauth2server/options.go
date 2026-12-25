@@ -80,6 +80,8 @@ type (
 		refreshTTL      time.Duration
 		registrationTTL time.Duration
 
+		maxSessionLifetime time.Duration
+
 		detectRefreshReuse  bool
 		dynamicRegistration bool
 	}
@@ -142,6 +144,26 @@ func WithRefreshTokenTTL(ttl time.Duration) Option {
 		if ttl > 0 {
 			o.refreshTTL = ttl
 		}
+	}
+}
+
+// WithMaxSessionLifetime bounds how long a refresh token family may live from
+// its first issuance, however often it rotates. Zero means no bound, which is
+// the default; a negative value is the same as zero.
+//
+// Without it a family never has to end. Each rotation mints a refresh token
+// with a fresh WithRefreshTokenTTL ahead of it, so a client that keeps
+// refreshing keeps its session forever — and so does whoever stole its token,
+// for as long as they rotate before the victim does.
+//
+// The bound is measured from RefreshToken.FamilyIssuedAt, which the code
+// redemption stamps and every rotation copies forward. A rotation at or past it
+// is refused with invalid_grant, and the tokens minted before it are cut short
+// to end with it, so the session ends when the bound says rather than up to a
+// refresh lifetime later. The client's recovery is a fresh authorization.
+func WithMaxSessionLifetime(d time.Duration) Option {
+	return func(o *serverOptions) {
+		o.maxSessionLifetime = max(0, d)
 	}
 }
 
