@@ -35,6 +35,35 @@ recognized by the SQLSTATE Postgres raises for a duplicate object, so errors/htt
 and errors/grpc render it as a conflict rather than a 500. The driver's error
 stays underneath it.
 
-Nothing on a span or in a log here carries a password.
+# Errors and the server log
+
+The one statement that does spell the password out is the CREATE USER the DO
+block runs under EXECUTE, and Postgres quotes a statement run that way in the
+context of any error raised from it — in PgError.Where, and on the CONTEXT line
+of the server log. So no error leaves that EXECUTE as raised. The block reads
+pg_roles first and raises "already exists" itself, before the EXECUTE runs. It
+re-raises whatever the EXECUTE does raise with only its SQLSTATE and message.
+The handler names query_canceled and assert_failure alongside OTHERS, because
+OTHERS matches neither, and a statement_timeout or a client cancel landing in
+the CREATE USER is a query_canceled. A statement_timeout still reaches the
+caller as SQLSTATE 57014, and a client cancel as context.Canceled. The one thing no handler can trap is a FATAL that ends the
+session mid-statement, such as pg_terminate_backend, and its server log entry
+can still carry the statement. CreateUser also clears Where and InternalQuery
+on any *pgconn.PgError it returns, since an error tracker or a JSON dump
+serializes every field.
+
+What remains in the log is the statement text: with log_min_error_statement at
+its default, a failed CreateUser logs the DO block on a STATEMENT line. That
+text is constant and carries no password. Bind parameters are a different
+matter: a server with log_statement set to all logs the parameters of every
+statement, the password among them. CreateUser therefore first sets, for its own
+transaction, log_parameter_max_length and log_parameter_max_length_on_error to
+0 and log_min_error_statement to panic. Those are superuser settings unless SET
+on them has been granted, and where the provisioning role may not change them
+the attempt is skipped and the server's logging applies as configured: such a
+role on a server logging every statement with its parameters still writes the
+password to that log, and no SQL a client sends can prevent it.
+
+Nothing on a span or in an error here carries a password.
 */
 package tableaccess

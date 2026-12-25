@@ -3,9 +3,11 @@ package tableaccess
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/database/dialect"
@@ -86,6 +88,36 @@ func quoteLiteral(s string) string {
 	return `'` + s + `'`
 }
 
+// grantWildcardEscaper escapes the characters MySQL reads as pattern syntax in
+// the database name of a database-level GRANT: `_` (any one character), `%`
+// (any run of them), and `\` itself, the escape that makes either literal and
+// that would otherwise swallow the character after it.
+var grantWildcardEscaper = strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`)
+
+// grantDatabasePattern renders dbName for the ON clause of a database-level
+// GRANT, `GRANT ... ON <here>.* TO ...`.
+//
+// There, and only there, MySQL reads the name as a LIKE-style pattern, and
+// quoting it as an identifier does not change that: the manual's own escape
+// example is backtick-quoted. So a grant on tenant_1 written as `tenant_1` is a
+// grant on tenantA1, tenant11 and whatever else the pattern matches. Escaping
+// the wildcards inside the quotes makes the grant name the one database. A
+// server with partial_revokes on reads an escaped wildcard as the literal
+// character too, so the escaped form is right with it on or off.
+//
+// A table-level GRANT reads its database name literally, so this is not for
+// GrantUserAccessToTable, which quotes the name as an ordinary identifier.
+func grantDatabasePattern(dbName string) string {
+	return dialect.MySQL.QuoteIdentifier(grantWildcardEscaper.Replace(dbName))
+}
+
+// cleanupTimeout bounds the statements that clear CreateUser's session state.
+// They run whatever became of the caller's context, because a deadline that
+// expired between two statements is exactly when the session still holds the
+// password; the bound is what stops a server that has stopped answering from
+// holding the call open forever instead.
+const cleanupTimeout = 5 * time.Second
+
 // The statements CreateUser sends, in order. Every one of them is a constant:
 // the name and the password arrive as bind parameters on the first and are
 // referred to by variable thereafter, so neither is ever spelled out in
@@ -146,9 +178,11 @@ func (m *Manager) duplicateUserError(ctx context.Context, username string, cause
 // variables and assembling the statement server-side means every statement that
 // goes over the wire is a constant.
 //
-// Session variables outlive a statement, which is why this pins one connection
-// for the whole sequence and clears them before handing it back to the pool.
-// MySQL has no transactional DDL to lean on the way the Postgres twin does.
+// Session variables and prepared statements outlive a statement, which is why
+// this pins one connection for the whole sequence and cleans both up before
+// handing it back to the pool — see releaseCreateUserConn for how that holds
+// when the caller's context is cancelled part way. MySQL has no transactional
+// DDL to lean on the way the Postgres twin does.
 //
 // A username already in use comes back wrapping database.ErrUserAlreadyExists,
 // which errors/http and errors/grpc map to a conflict rather than a 500. The
@@ -162,17 +196,10 @@ func (m *Manager) CreateUser(ctx context.Context, username, password string) (er
 		return op.Error(err, "acquiring connection for create user")
 	}
 
-	defer func() {
-		// However this ended, the connection goes back to the pool holding no
-		// credential — a session variable outlives the statement that set it, and
-		// the next caller to get this connection can read it.
-		if _, clearErr := conn.ExecContext(ctx, clearCreateUserArgs); clearErr != nil {
-			err = errors.Join(err, op.Error(clearErr, "clearing create user arguments"))
-		}
+	var prepared bool
 
-		if closeErr := conn.Close(); closeErr != nil {
-			err = errors.Join(err, op.Error(closeErr, "releasing create user connection"))
-		}
+	defer func() {
+		err = errors.Join(err, releaseCreateUserConn(ctx, op, conn, prepared))
 	}()
 
 	if _, err = conn.ExecContext(ctx, bindCreateUserArgs, username, password); err != nil {
@@ -187,17 +214,66 @@ func (m *Manager) CreateUser(ctx context.Context, username, password string) (er
 		return op.Error(err, "preparing create user statement")
 	}
 
-	// Registered only now that there is something to deallocate: MySQL errors on
-	// a handler it never issued, which would turn every earlier failure into two.
-	defer func() {
-		if _, deallocErr := conn.ExecContext(ctx, deallocateCreateUser); deallocErr != nil {
-			err = errors.Join(err, op.Error(deallocErr, "deallocating create user statement"))
-		}
-	}()
+	// Set only now that there is something to deallocate: MySQL errors on a
+	// handler it never issued, which would turn every earlier failure into two.
+	prepared = true
 
 	if _, err = conn.ExecContext(ctx, executeCreateUser); err != nil {
 		return op.Error(m.duplicateUserError(ctx, username, err), "creating user")
 	}
+
+	return nil
+}
+
+// releaseCreateUserConn hands CreateUser's connection back holding no
+// credential, however the call ended. A session variable outlives the statement
+// that set it, and so does a prepared statement — this one with the password
+// inlined in it — so the next caller to borrow the connection could read the one
+// and run the other.
+//
+// The cleanup runs on a context detached from the caller's, under a deadline of
+// its own. The caller's context is no use here: once it is cancelled, every
+// statement on it fails at once without reaching the server, while the
+// connection itself is healthy and would go back to the pool as full as it was.
+//
+// A cleanup that does not succeed discards the connection instead of returning
+// it, and the credential goes with it. That outcome is safe, so it is recorded
+// rather than returned: CreateUser may well have created the user by then, and
+// an error here would send its caller off to retry into a name collision.
+func releaseCreateUserConn(ctx context.Context, op observability.Operation, conn *sql.Conn, prepared bool) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	var cleanupErr error
+
+	if prepared {
+		if _, err := conn.ExecContext(cleanupCtx, deallocateCreateUser); err != nil {
+			cleanupErr = errors.Join(cleanupErr, errors.Wrap(err, "deallocating create user statement"))
+		}
+	}
+
+	if _, err := conn.ExecContext(cleanupCtx, clearCreateUserArgs); err != nil {
+		cleanupErr = errors.Join(cleanupErr, errors.Wrap(err, "clearing create user arguments"))
+	}
+
+	if cleanupErr == nil {
+		if err := conn.Close(); err != nil {
+			return op.Error(err, "releasing create user connection")
+		}
+
+		return nil
+	}
+
+	// Raw hands over the driver connection and, when the function answers
+	// ErrBadConn, closes it rather than returning it to the pool. ErrConnDone
+	// means database/sql has already done that, because the failure above was
+	// the driver reporting the connection broken.
+	if err := conn.Raw(func(any) error { return driver.ErrBadConn }); err != nil &&
+		!stderrors.Is(err, driver.ErrBadConn) && !stderrors.Is(err, sql.ErrConnDone) {
+		return op.Error(errors.Join(cleanupErr, err), "discarding create user connection after a failed cleanup")
+	}
+
+	op.Acknowledge(cleanupErr, "cleaning up create user session, connection discarded")
 
 	return nil
 }
@@ -224,10 +300,11 @@ func (m *Manager) CreateDatabase(ctx context.Context, dbName, owner string) erro
 		return op.Error(err, "creating database")
 	}
 
-	// MySQL has no OWNER concept; grant all privileges instead.
+	// MySQL has no OWNER concept; grant all privileges instead. The name is
+	// escaped as well as quoted, because in this one position it is a pattern.
 	if _, err := m.db.ExecContext(ctx, fmt.Sprintf(
 		"GRANT ALL PRIVILEGES ON %s.* TO %s@'%%'",
-		dialect.MySQL.QuoteIdentifier(dbName),
+		grantDatabasePattern(dbName),
 		quoteLiteral(owner),
 	)); err != nil {
 		return op.Error(err, "granting database privileges to owner")
@@ -267,6 +344,16 @@ func (m *Manager) DatabaseExists(ctx context.Context, dbName string) (bool, erro
 	return exists, nil
 }
 
+// UserCanAccessDatabase reports whether username holds a database-level
+// privilege that covers dbName.
+//
+// A database-level grant is stored as the pattern it was written as, so the
+// catalog row for CreateDatabase's grant on tenant_1 reads tenant\_1, and an
+// equality test against the name would miss it. The name is matched against
+// each stored pattern with LIKE instead, whose wildcards and backslash escape
+// are the ones the grant tables use: that finds the escaped grants
+// CreateDatabase writes, and it finds an unescaped wildcard grant made some
+// other way for each database the wildcard really does reach.
 func (m *Manager) UserCanAccessDatabase(ctx context.Context, username, dbName string) (bool, error) {
 	ctx, op := m.o11y.Begin(ctx,
 		observability.WithValue(usernameKey, username),
@@ -277,7 +364,7 @@ func (m *Manager) UserCanAccessDatabase(ctx context.Context, username, dbName st
 	var count int
 
 	err := m.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = CONCAT('''', ?, '''@''%''') AND TABLE_SCHEMA = ?`,
+		`SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = CONCAT('''', ?, '''@''%''') AND ? LIKE TABLE_SCHEMA`,
 		username, dbName,
 	).Scan(&count)
 	if err != nil {
