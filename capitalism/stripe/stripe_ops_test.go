@@ -1,7 +1,6 @@
 package stripe
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,19 +13,15 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
 	"github.com/primandproper/primitives-go/v3/config"
-	"github.com/primandproper/primitives-go/v3/encoding"
 	"github.com/primandproper/primitives-go/v3/observability"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 	"github.com/primandproper/primitives-go/v3/random"
-	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/client"
-	"github.com/stripe/stripe-go/v81/webhook"
+	"github.com/stripe/stripe-go/v87"
 )
 
 type capturedRequest struct {
@@ -64,21 +59,24 @@ func newTestManager(t *testing.T, respond func(path string) (int, string)) (*Pay
 	}))
 	t.Cleanup(ts.Close)
 
-	backend := stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: new(ts.URL)})
-	sc := &client.API{}
-	sc.Init("sk_test_123", &stripe.Backends{API: backend, Connect: backend, Uploads: backend})
-
 	instruments, err := newInstruments(metricsnoop.NewMetricsProvider())
 	must.NoError(t, err)
 
 	pm := &PaymentManager{
-		client:         sc,
-		encoderDecoder: encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON),
-		o11y:           observability.NewObserver(implementationName, loggingnoop.NewLogger(), tracingnoop.NewTracerProvider()),
-		instruments:    instruments,
+		client:      newTestAPIClient(ts.URL),
+		o11y:        observability.NewObserver(implementationName, loggingnoop.NewLogger(), tracingnoop.NewTracerProvider()),
+		instruments: instruments,
 	}
 
 	return pm, &captured
+}
+
+// newTestAPIClient is a stripe-go client that sends every request to baseURL and logs nothing.
+func newTestAPIClient(baseURL string) *stripe.Client {
+	return stripe.NewClient("sk_test_123", stripe.WithBackends(stripe.NewBackendsWithConfig(&stripe.BackendConfig{
+		URL:           new(baseURL),
+		LeveledLogger: &stripe.LeveledLogger{Level: stripe.LevelNull},
+	})))
 }
 
 func TestStripePaymentManager_CreatePaymentIntent(T *testing.T) {
@@ -246,25 +244,7 @@ func TestStripePaymentManager_CreateSubscription(T *testing.T) {
 func TestStripePaymentManager_HandleEventWebhook_ReturnsEvent(T *testing.T) {
 	T.Parallel()
 
-	signedRequest := func(t *testing.T, pm *PaymentManager, secret string, event *stripe.Event) *http.Request {
-		t.Helper()
-
-		ctx := t.Context()
-		// Signed with stripe-go's own test helper, which is what makes this a cross-check:
-		// the header comes from the SDK and the verification comes from webhooks/inbound, so
-		// the two agreeing is evidence the extracted scheme is the same scheme.
-		signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
-			Payload:   pm.encoderDecoder.MustEncode(ctx, event),
-			Secret:    secret,
-			Timestamp: time.Now(),
-		})
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.test/webhook", bytes.NewReader(signed.Payload))
-		must.NoError(t, err)
-		req.Header.Set(inbound.StripeSignatureHeader, signed.Header)
-
-		return req
-	}
+	signedRequest := signedWebhookRequest
 
 	newManager := func(t *testing.T) (*PaymentManager, string) {
 		t.Helper()
@@ -304,7 +284,7 @@ func TestStripePaymentManager_HandleEventWebhook_ReturnsEvent(T *testing.T) {
 	T.Run("maps every subscription status Stripe reports", func(t *testing.T) {
 		t.Parallel()
 
-		// Every status stripe-go v81 declares, paired with what this module calls it. It is
+		// Every status stripe-go v87 declares, paired with what this module calls it. It is
 		// spelled out rather than derived from the mapping table so that the table and the
 		// expectation cannot drift together into agreeing on the wrong thing.
 		for _, tc := range []struct {

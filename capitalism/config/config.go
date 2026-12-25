@@ -135,7 +135,7 @@ func NewPaymentManager(ctx context.Context, cfg *Config, opts ...Option) (capita
 
 	switch provider {
 	case StripeProvider:
-		m, managerErr := stripe.NewPaymentManager(cfg.Stripe, stripe.WithLogger(logger), stripe.WithTracerProvider(tracerProvider), stripe.WithMetricsProvider(metricsProvider))
+		m, managerErr := stripe.NewPaymentManager(cfg.Stripe, o.stripeOptions()...)
 		if managerErr != nil {
 			return nil, managerErr
 		}
@@ -164,7 +164,6 @@ func NewPaymentManager(ctx context.Context, cfg *Config, opts ...Option) (capita
 // nil would find a reporter that panics on first use.
 func NewUsageReporter(ctx context.Context, cfg *Config, opts ...Option) (capitalism.UsageReporter, error) {
 	o := newOptions(opts)
-	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
 	provider, err := prepare(ctx, cfg)
 	if err != nil {
@@ -173,7 +172,7 @@ func NewUsageReporter(ctx context.Context, cfg *Config, opts ...Option) (capital
 
 	switch provider {
 	case StripeProvider:
-		r, reporterErr := stripe.NewUsageReporter(cfg.Stripe, stripe.WithLogger(logger), stripe.WithTracerProvider(tracerProvider), stripe.WithMetricsProvider(metricsProvider))
+		r, reporterErr := stripe.NewUsageReporter(cfg.Stripe, o.stripeOptions()...)
 		if reporterErr != nil {
 			return nil, reporterErr
 		}
