@@ -48,8 +48,8 @@ type Config struct {
 	InFlightTTL config.Duration `env:"IN_FLIGHT_TTL" json:"inFlightTTL,omitempty" yaml:"inFlightTTL,omitempty"`
 	// MaxKeyLength is the longest client key accepted.
 	MaxKeyLength int `env:"MAX_KEY_LENGTH" json:"maxKeyLength,omitempty" yaml:"maxKeyLength,omitempty"`
-	// FailOpen runs the work when the record store cannot be read, instead of
-	// refusing the request. It trades the guarantee for availability and is
+	// FailOpen runs the work when the record store or the locker cannot be
+	// reached, instead of refusing the request. It trades the guarantee for availability and is
 	// wrong wherever a duplicate effect costs money — see
 	// idempotency.StoreFailurePolicy.
 	FailOpen bool `env:"FAIL_OPEN" json:"failOpen,omitempty" yaml:"failOpen,omitempty"`

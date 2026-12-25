@@ -90,13 +90,63 @@ for the work it guards.
 
 # Store failure policy
 
-When the store cannot be read, the two available answers fail in opposite
-directions, so the choice belongs to the caller. FailClosed (the default)
-refuses the request: a brief outage becomes downtime rather than duplicate
+When the store or the locker cannot be reached, the two available answers fail
+in opposite directions, so the choice belongs to the caller. FailClosed (the
+default) refuses the request with an error satisfying
+errors.Is(err, ErrStoreUnavailable), whether it was the read or the claim's
+write that failed: a brief outage becomes downtime rather than duplicate
 charges. FailOpen runs the work anyway, trading the guarantee for availability.
 
 For anything that moves money, FailClosed is the answer. For a store whose
 outage is more expensive than a duplicate, FailOpen exists.
+
+Under FailOpen an outage usually takes out the claim as well as the read — a
+redis that cannot answer Get cannot answer Set either — so the work runs
+unguarded: no claim is held, no result is recorded, and the result is returned
+as if it had been. A request whose own context is already done is refused
+rather than run unguarded; that is a disconnect, not an outage.
+
+An outage, for either policy, is failing to learn the key's state or to
+establish the claim: the record cannot be read, the claim cannot be written, or
+the lock cannot be taken. It is never a lock that was taken and then could not
+be let go. See the next section.
+
+# When the lock will not let go
+
+The scoped lock reports a failed release through the same error as a failed
+acquisition, joined onto the result of the work done under it. By then that
+work is done: the claim is written, or a completed, in-flight or mismatched
+record was found, or the result is stored. Do carries on with that outcome and
+logs the release failure; it does not run the work for a key it has just seen
+answered, and it does not refuse a request whose claim is already in the store.
+Either would strand the claim until InFlightTTL, after which a retry finds no
+record and runs the work a second time.
+
+What a failed release leaves behind is the lock, not the claim, and the lock
+frees itself: a redis or memory lock expires on its TTL, and the postgres lock
+ends with its transaction. Until then other callers for the key wait in the
+lock rather than proceed, and each re-reads the record once it has the lock, so
+the delay cannot become a second execution.
+
+The release failure that does say something is the lock having expired before
+it was released: the critical section may not have been exclusive, and a
+second caller may have claimed alongside this one. The ownership check at
+commit is what catches that, on idempotency_claims_lost. The scoped adapter
+counts every failed release on scoped_lock_release_failures.
+
+A claim is stranded only when the commit or the release after the work cannot
+reach the store at all, or the process dies mid-work. It then refuses retries
+with ErrInFlight until InFlightTTL lapses, and a retry after that runs the
+work again — the at-most-once gap that idempotency_record_failures counts.
+
+# Client disconnects
+
+A client that times out mid-request cancels its request context, and the work
+usually finishes anyway. The commit, and the release that follows failed work,
+therefore run on a context detached from the request's cancellation and
+bounded by a short timeout of their own. The record lands, and the retry
+replays it rather than being refused for InFlightTTL and then running the work
+a second time.
 
 # Choosing TTLs
 
@@ -119,14 +169,24 @@ is the conservative answer.
 
 # What T must be
 
-The store is a cache.Cache, and the redis provider serializes with gob. So T
-must be a concrete struct with exported fields. An interface-typed field needs
-its concrete types registered with gob; `any` does not work at all.
+The store is a cache.Cache, and the redis provider serializes with
+cache.NewDefaultCodec, which is CBOR. So T must be a concrete struct with
+exported fields. CBOR will not carry an interface-typed field; a T that has one
+needs the redis provider built with cache.NewGobCodec and the field's concrete
+types registered with gob.
 
-Every record carries a Version. A record written by a different version is
-ignored rather than misread, so changing the shape of T is a deploy concern
-rather than an outage: in-flight keys from the old shape read as misses. Bump
-recordVersion when T changes shape.
+CBOR is forgiving in a way that matters here: it ignores fields it does not
+know and zero-fills the ones it cannot find. A record written before a field of
+T was renamed therefore decodes without error, with that field zeroed, and
+would replay as a plausible but wrong answer for as long as the TTL lasts.
+
+Every record carries a Version for exactly that reason. A record written under
+a different version reads as a miss rather than being misread, so changing the
+shape of T is a deploy concern rather than an outage: keys from the old shape
+run their work again. The version is the caller's to bump, with
+WithRecordVersion, whenever T changes in a way the zero value would not answer
+correctly — a field renamed, retyped, or given a new meaning. A new field whose
+zero value is right for old records needs no bump.
 
 A hard decode failure cannot be told apart from a connection failure through
 the cache interface, so it follows the store failure policy rather than being

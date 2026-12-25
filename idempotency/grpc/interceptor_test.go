@@ -155,6 +155,38 @@ func TestInterceptor_Replay(T *testing.T) {
 		test.EqOp(t, "bad amount", status.Convert(err).Message())
 	})
 
+	// The details are often the useful half of a rejection: which field was
+	// wrong, and why. A replay that kept the code and dropped them answered the
+	// retry with less than the original call did.
+	T.Run("replays a client-fault error with its details", func(t *testing.T) {
+		t.Parallel()
+
+		withDetails, err := status.New(codes.InvalidArgument, "bad amount").
+			WithDetails(str("amount must be positive"), wrapperspb.Int64(-5))
+		must.NoError(t, err)
+
+		handler := newCountingHandler(nil)
+		handler.err = withDetails.Err()
+		interceptor := newTestInterceptor(t)
+		ctx := keyed(t.Context(), testKey)
+
+		_, err = interceptor(ctx, str("req"), info(), handler.handle)
+		test.EqOp(t, codes.InvalidArgument, status.Code(err))
+
+		_, err = interceptor(ctx, str("req"), info(), handler.handle)
+		test.EqOp(t, int64(1), handler.Calls())
+
+		replayed := status.Convert(err)
+		test.EqOp(t, codes.InvalidArgument, replayed.Code())
+		test.EqOp(t, "bad amount", replayed.Message())
+		test.True(t, proto.Equal(withDetails.Proto(), replayed.Proto()))
+
+		details := replayed.Details()
+		must.SliceLen(t, 2, details)
+		test.EqOp(t, "amount must be positive", details[0].(*wrapperspb.StringValue).Value)
+		test.EqOp(t, int64(-5), details[1].(*wrapperspb.Int64Value).Value)
+	})
+
 	// A server-fault code usually means the work never landed, so pinning it
 	// for the whole TTL would leave the caller unable to ever succeed.
 	T.Run("does not record a server-fault error", func(t *testing.T) {
@@ -477,6 +509,36 @@ func TestRecord(T *testing.T) {
 
 func TestReplay(T *testing.T) {
 	T.Parallel()
+
+	T.Run("reports a corrupt status detail", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := replay(&Response{
+			StatusCode:    uint32(codes.InvalidArgument),
+			StatusMessage: "bad amount",
+			StatusDetails: [][]byte{{0xff, 0xff, 0xff}},
+		})
+		test.Error(t, err)
+		test.NotEq(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Details push a rejection past the cap the same way a reply does. The
+	// code and message are what make it a stable answer, so they are kept.
+	T.Run("drops details that outgrow the cap but keeps the status", func(t *testing.T) {
+		t.Parallel()
+
+		withDetails, err := status.New(codes.InvalidArgument, "bad amount").
+			WithDetails(str(strings.Repeat("x", 64)))
+		must.NoError(t, err)
+
+		recorded, err := record(nil, withDetails.Err(), 16)
+		must.NoError(t, err)
+		test.SliceEmpty(t, recorded.StatusDetails)
+
+		_, err = replay(recorded)
+		test.EqOp(t, codes.InvalidArgument, status.Code(err))
+		test.EqOp(t, "bad amount", status.Convert(err).Message())
+	})
 
 	// A reply whose type this binary cannot find cannot be rebuilt. That
 	// happens when a record outlives the deploy that wrote it.

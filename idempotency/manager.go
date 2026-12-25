@@ -36,10 +36,11 @@ func NewManager[T any](
 	}
 
 	o := &managerOptions{
-		clock:        clock.NewClock(),
-		ttl:          DefaultTTL,
-		inFlightTTL:  DefaultInFlightTTL,
-		maxKeyLength: DefaultMaxKeyLength,
+		clock:         clock.NewClock(),
+		ttl:           DefaultTTL,
+		inFlightTTL:   DefaultInFlightTTL,
+		maxKeyLength:  DefaultMaxKeyLength,
+		recordVersion: DefaultRecordVersion,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -57,6 +58,7 @@ func NewManager[T any](
 		ttl:                o.ttl,
 		inFlightTTL:        o.inFlightTTL,
 		maxKeyLength:       o.maxKeyLength,
+		recordVersion:      o.recordVersion,
 		storeFailurePolicy: o.storeFailurePolicy,
 		recordable:         func(*T) bool { return true },
 	}
@@ -124,6 +126,13 @@ func NewManager[T any](
 //
 // An error from fn is returned as-is and nothing is recorded, so the next
 // attempt runs the work again. A panic does the same and keeps unwinding.
+//
+// Once fn has run, ctx's cancellation no longer reaches the store or the
+// locker. A client that disconnects mid-work cancels the request context, but
+// the work has had its effect by then, and the commit — or the release, if it
+// failed — runs on a detached context bounded by a short timeout of its own.
+// Running it on ctx would fail, strand the claim for InFlightTTL, and then let
+// the retry run the work again.
 func (m *Manager[T]) Do(
 	ctx context.Context,
 	key Key,
@@ -171,7 +180,13 @@ func (m *Manager[T]) Do(
 
 	claimID, existing, err := m.claim(ctx, op, key, storeKey, fingerprint)
 	if err != nil {
-		return nil, op.Error(err, "claiming idempotency key")
+		if !m.failsOpen(ctx) {
+			return nil, op.Error(err, "claiming idempotency key")
+		}
+
+		op.Acknowledge(err, "claiming idempotency key, failing open")
+
+		return m.unguarded(ctx, op, fn)
 	}
 	if existing != nil {
 		// Someone landed a record between the read above and the lock.
@@ -194,6 +209,36 @@ func (m *Manager[T]) Do(
 	}
 
 	m.commit(ctx, op, key, storeKey, claimID, fingerprint, value, ttl)
+	m.count(ctx, outcomeExecuted)
+
+	return &Result[T]{Value: value}, nil
+}
+
+// failsOpen reports whether a guard that could not be taken should let the
+// work run anyway.
+//
+// A done ctx is never an outage. It is the caller having gone away, and the
+// error that came back is the store or the locker refusing a cancelled
+// context — running the work unguarded for a request nobody is waiting on is
+// the one outcome no policy asked for.
+func (m *Manager[T]) failsOpen(ctx context.Context) bool {
+	return m.storeFailurePolicy == FailOpen && ctx.Err() == nil
+}
+
+// unguarded runs fn with no claim and records nothing. It is FailOpen's answer
+// to a claim that could not be taken: there is no claim to complete, and a
+// store that just refused the claim is not one worth writing a result into.
+func (m *Manager[T]) unguarded(
+	ctx context.Context,
+	op observability.Operation,
+	fn func(ctx context.Context) (*T, error),
+) (*Result[T], error) {
+	value, err := fn(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	op.Set(recordedKey, false)
 	m.count(ctx, outcomeExecuted)
 
 	return &Result[T]{Value: value}, nil
@@ -245,6 +290,11 @@ func (m *Manager[T]) replay(
 // The lock covers a re-read and a write and nothing else. The re-read is what
 // makes it correct: two callers that both missed the pre-lock read would
 // otherwise both claim, and the second would overwrite the first.
+//
+// A claim that could not be written carries ErrStoreUnavailable, like a read
+// that could not be made: to a caller branching on the sentinel, the two are
+// the same outage. A lock that would not release afterwards is not an outage
+// and returns no error; see withLock.
 func (m *Manager[T]) claim(
 	ctx context.Context,
 	op observability.Operation,
@@ -252,7 +302,9 @@ func (m *Manager[T]) claim(
 	storeKey string,
 	fingerprint Fingerprint,
 ) (claimID string, existing *Record[T], err error) {
-	lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	var writeErr error
+
+	lockErr := m.withLock(ctx, op, key, "claiming", func(ctx context.Context) error {
 		record, found, loadErr := m.load(ctx, op, storeKey)
 		if loadErr != nil {
 			return loadErr
@@ -268,9 +320,11 @@ func (m *Manager[T]) claim(
 			CreatedAt:   m.clock.Now().UTC(),
 			Fingerprint: fingerprint,
 			ClaimID:     id,
-			Version:     recordVersion,
+			Version:     m.recordVersion,
 			State:       StateInFlight,
 		}, cache.WithExpiry(m.inFlightTTL)); setErr != nil {
+			writeErr = setErr
+
 			return setErr
 		}
 
@@ -279,10 +333,76 @@ func (m *Manager[T]) claim(
 		return nil
 	})
 	if lockErr != nil {
+		if writeErr != nil {
+			m.storeErrorCounter.Add(ctx, 1)
+
+			return "", nil, platformerrors.Wrap(
+				platformerrors.Join(ErrStoreUnavailable, lockErr),
+				"writing idempotency claim",
+			)
+		}
+
 		return "", nil, lockErr
 	}
 
 	return claimID, existing, nil
+}
+
+// withLock runs fn under key's lock, and reports a failure only if the outcome
+// fn exists to reach was not reached.
+//
+// A ScopedLocker reports two different things through one error: that the
+// lock could not be taken, and that it could not be let go. The first means fn
+// never ran or ran without the lock, so nothing is known about the key — an
+// outage, which the store failure policy decides. The second arrives after fn
+// returned: the scoped adapter joins a failed Release onto fn's result. By then
+// the claim is written, or a record was found, or the result is stored, and
+// that outcome is true whatever happened to the lock afterwards.
+//
+// Treating the second as the first was a duplicate-effect bug. Under FailOpen
+// it ran the work unguarded beside a claim it had just written, or for a key
+// it had just seen completed; under FailClosed it refused a request whose
+// claim was already in the store. Either way the claim was stranded until
+// InFlightTTL, and after that a retry found nothing and ran the work again.
+//
+// So once fn has returned nil, a lock error is logged and dropped, and the
+// caller carries on with what fn established. What is left over is the lock
+// itself, which frees on its own: a redis or memory lock expires on its TTL,
+// and the postgres one ends with its transaction. Anyone waiting on it blocks
+// in WithLock until then and re-reads the record once they have it, so a
+// leftover lock delays them and cannot let the work run twice.
+//
+// ErrLockNotHeld is the one release error that says more: the lock expired
+// while fn ran, so the critical section may not have been exclusive, and a
+// second caller may have claimed alongside this one. Refusing now would not
+// undo that. The ownership check at commit is what catches it, counted on
+// idempotency_claims_lost, and the scoped adapter counts the release itself on
+// scoped_lock_release_failures.
+func (m *Manager[T]) withLock(
+	ctx context.Context,
+	op observability.Operation,
+	key Key,
+	action string,
+	fn func(ctx context.Context) error,
+) error {
+	settled := false
+
+	lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+		if err := fn(ctx); err != nil {
+			return err
+		}
+
+		settled = true
+
+		return nil
+	})
+	if lockErr != nil && settled {
+		op.Acknowledge(lockErr, "releasing the idempotency lock after %s; carrying on with the outcome already reached", action)
+
+		return nil
+	}
+
+	return lockErr
 }
 
 // invoke runs fn, releasing the claim if fn panics.
@@ -311,12 +431,25 @@ func (m *Manager[T]) invoke(
 	return value, err
 }
 
+// detach returns a context that keeps ctx's values — its span, its logger —
+// but not its cancellation, bounded by detachedTimeout instead.
+//
+// It is what commit and release run on. Both happen after the work, which is
+// exactly when a disconnected client's request context is already cancelled,
+// and both take the lock, which the redis and postgres lockers refuse to do on
+// a cancelled context.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
+}
+
 // commit records a finished result, but only if the claim is still ours.
 //
 // A failure here is counted and logged, never returned: the work already
 // happened and the caller is entitled to its result. What the caller loses is
 // the replay, so the next attempt runs the work again — which is exactly what
 // idempotency_record_failures is for.
+//
+// It runs detached from ctx's cancellation; see detach.
 func (m *Manager[T]) commit(
 	ctx context.Context,
 	op observability.Operation,
@@ -326,12 +459,15 @@ func (m *Manager[T]) commit(
 	value *T,
 	ttl time.Duration,
 ) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+
 	// Under the same lock the claim was taken with. "Only its owner may complete
 	// a claim" is a read followed by a write, and unlocked those two steps race
 	// the expiry of our own InFlightTTL: the check can pass, the claim can lapse
 	// and be retaken by another caller, and the write then lands on top of the
 	// new owner's record — handing them our result for work they are still doing.
-	if lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	if lockErr := m.withLock(ctx, op, key, "completing", func(ctx context.Context) error {
 		if !m.stillOurs(ctx, op, storeKey, claimID, "completing") {
 			return nil
 		}
@@ -341,7 +477,7 @@ func (m *Manager[T]) commit(
 			Value:       value,
 			Fingerprint: fingerprint,
 			ClaimID:     claimID,
-			Version:     recordVersion,
+			Version:     m.recordVersion,
 			State:       StateCompleted,
 		}, cache.WithExpiry(ttl)); err != nil {
 			return err
@@ -361,11 +497,19 @@ func (m *Manager[T]) commit(
 // Best-effort by design: if it fails, the claim simply expires on its own
 // InFlightTTL and callers see ErrInFlight until then. Surfacing the failure
 // would replace a delay with an error for work that already completed.
+//
+// It runs detached from ctx's cancellation; see detach. A release that failed
+// on a cancelled request context was the commonest way for a claim to outlive
+// its call: a client that timed out and retried was refused for the whole
+// InFlightTTL.
 func (m *Manager[T]) release(ctx context.Context, op observability.Operation, key Key, storeKey, claimID string) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+
 	// Under the same lock as commit, and for the same reason: an unlocked
 	// check-then-delete can delete a claim that stopped being ours between the
 	// two steps, which lets a second caller's in-flight work be re-entered.
-	if lockErr := m.locker.WithLock(ctx, m.lockKey(key), func(ctx context.Context) error {
+	if lockErr := m.withLock(ctx, op, key, "releasing", func(ctx context.Context) error {
 		if !m.stillOurs(ctx, op, storeKey, claimID, "releasing") {
 			return nil
 		}
@@ -450,7 +594,7 @@ func (m *Manager[T]) load(
 		return nil, false, nil
 	}
 
-	if record.Version != recordVersion {
+	if record.Version != m.recordVersion {
 		m.staleRecordCounter.Add(ctx, 1)
 		op.Logger().
 			WithValue(recordVersionKey, record.Version).

@@ -287,7 +287,7 @@ func completed(fingerprint Fingerprint, name string) *Record[payload] {
 		Value:       &payload{Name: name},
 		Fingerprint: fingerprint,
 		ClaimID:     "seeded",
-		Version:     recordVersion,
+		Version:     DefaultRecordVersion,
 		State:       StateCompleted,
 	}
 }
@@ -298,10 +298,213 @@ func inFlight(fingerprint Fingerprint) *Record[payload] {
 		CreatedAt:   time.Now().UTC(),
 		Fingerprint: fingerprint,
 		ClaimID:     "seeded",
-		Version:     recordVersion,
+		Version:     DefaultRecordVersion,
 		State:       StateInFlight,
 	}
 }
 
 // Close satisfies cache.Cache.
 func (s *countingStore) Close() error { return nil }
+
+// ctxLocker wraps a real scoped locker and refuses a done context, as the redis
+// and postgres lockers do. The memory locker ignores its context, which is how
+// a request cancelled mid-work used to lose its record without a test noticing.
+//
+// It records the context of every acquisition, so a test can check what the
+// commit and release were handed.
+type ctxLocker struct {
+	inner distributedlock.ScopedLocker
+
+	contexts []context.Context
+
+	mu sync.Mutex
+}
+
+var _ distributedlock.ScopedLocker = (*ctxLocker)(nil)
+
+func newCtxLocker(tb testing.TB) *ctxLocker {
+	tb.Helper()
+
+	return &ctxLocker{inner: newLocker(tb)}
+}
+
+func (l *ctxLocker) WithLock(ctx context.Context, key string, fn func(context.Context) error) error {
+	l.mu.Lock()
+	l.contexts = append(l.contexts, ctx)
+	l.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return l.inner.WithLock(ctx, key, fn)
+}
+
+func (l *ctxLocker) TryWithLock(ctx context.Context, key string, fn func(context.Context) error) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	return l.inner.TryWithLock(ctx, key, fn)
+}
+
+// Contexts returns every context an acquisition was handed, in order.
+func (l *ctxLocker) Contexts() []context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return append([]context.Context(nil), l.contexts...)
+}
+
+// ctxStore wraps a real store and refuses a done context, as a network-backed
+// store does. Like ctxLocker, it exists because the memory cache ignores its
+// context.
+type ctxStore struct {
+	cache.Cache[Record[payload]]
+}
+
+func newCtxStore(tb testing.TB) *ctxStore {
+	tb.Helper()
+
+	return &ctxStore{Cache: newStore(tb)}
+}
+
+func (s *ctxStore) Get(ctx context.Context, key string) (*Record[payload], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return s.Cache.Get(ctx, key)
+}
+
+func (s *ctxStore) Set(ctx context.Context, key string, value *Record[payload], opts ...cache.WriteOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return s.Cache.Set(ctx, key, value, opts...)
+}
+
+func (s *ctxStore) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return s.Cache.Delete(ctx, key)
+}
+
+// downStore is a store whose every call fails with err, the shape of a redis
+// that cannot be reached at all.
+func downStore(err error) *cachemock.CacheMock[Record[payload]] {
+	return &cachemock.CacheMock[Record[payload]]{
+		GetFunc: func(context.Context, string) (*Record[payload], error) { return nil, err },
+		SetFunc: func(context.Context, string, *Record[payload], ...cache.WriteOption) error {
+			return err
+		},
+		DeleteFunc: func(context.Context, string) error { return err },
+	}
+}
+
+// Acquisitions of the lock within one call to Do, in order. The claim is
+// always the first; the second is the commit after recordable work, or the
+// release after failed or unrecordable work.
+const (
+	claimAcquisition  = 1
+	finishAcquisition = 2
+)
+
+// releaseFailingLocker is a real lock whose Release fails on chosen
+// acquisitions, wrapped in the real scoped adapter, so the error reaches the
+// Manager exactly as it would from redis: joined onto whatever fn returned,
+// after fn has already run. The underlying lock is still released, so a test
+// is not left waiting on it.
+//
+// before, if set, runs at every acquisition before the lock is handed back,
+// which is how a test lands a record between Do's pre-lock read and its
+// re-read under the lock.
+type releaseFailingLocker struct {
+	inner  distributedlock.Locker
+	err    error
+	failOn map[int]bool
+	before func(n int)
+
+	mu           sync.Mutex
+	acquisitions int
+}
+
+var _ distributedlock.Locker = (*releaseFailingLocker)(nil)
+
+// newReleaseFailingLocker returns the locker to give a Manager, and the
+// underlying one so a test can re-arm it between calls.
+func newReleaseFailingLocker(
+	tb testing.TB,
+	err error,
+	failOn ...int,
+) (distributedlock.ScopedLocker, *releaseFailingLocker) {
+	tb.Helper()
+
+	inner, lockerErr := dlmemory.NewLocker()
+	must.NoError(tb, lockerErr)
+
+	failing := &releaseFailingLocker{inner: inner, err: err}
+	failing.arm(failOn...)
+
+	scoped, scopedErr := distributedlock.NewScopedLocker(failing)
+	must.NoError(tb, scopedErr)
+
+	return scoped, failing
+}
+
+// arm resets the acquisition count and chooses which acquisitions from here on
+// fail to release.
+func (l *releaseFailingLocker) arm(failOn ...int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.acquisitions = 0
+	l.failOn = map[int]bool{}
+
+	for _, n := range failOn {
+		l.failOn[n] = true
+	}
+}
+
+func (l *releaseFailingLocker) Acquire(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	held, err := l.inner.Acquire(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+
+	l.mu.Lock()
+	l.acquisitions++
+	n := l.acquisitions
+	fail := l.failOn[n]
+	l.mu.Unlock()
+
+	if l.before != nil {
+		l.before(n)
+	}
+
+	return &releaseFailingLock{Lock: held, fail: fail, err: l.err}, nil
+}
+
+func (l *releaseFailingLocker) Ping(ctx context.Context) error { return l.inner.Ping(ctx) }
+func (l *releaseFailingLocker) Close() error                   { return l.inner.Close() }
+
+type releaseFailingLock struct {
+	distributedlock.Lock
+	err  error
+	fail bool
+}
+
+func (l *releaseFailingLock) Release(ctx context.Context) error {
+	if err := l.Lock.Release(ctx); err != nil {
+		return err
+	}
+
+	if l.fail {
+		return l.err
+	}
+
+	return nil
+}

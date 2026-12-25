@@ -31,6 +31,18 @@ func (w *plainWriter) Header() http.Header         { return w.header }
 func (w *plainWriter) WriteHeader(status int)      { w.status = status }
 func (w *plainWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
 
+// statusLog records every status it is sent, where plainWriter keeps only the
+// last, so a test can see what reached the client and in what order.
+type statusLog struct {
+	*plainWriter
+	statuses []int
+}
+
+func (w *statusLog) WriteHeader(status int) {
+	w.statuses = append(w.statuses, status)
+	w.plainWriter.WriteHeader(status)
+}
+
 type flusherWriter struct {
 	*plainWriter
 	flushed bool
@@ -125,6 +137,44 @@ func TestRecorder(T *testing.T) {
 
 		test.EqOp(t, http.StatusCreated, rec.response(nil).StatusCode)
 		test.EqOp(t, http.StatusCreated, base.status)
+	})
+
+	// A 1xx is informational: net/http sends it and the handler goes on to
+	// send the real status. Latching on it recorded 103 and swallowed the 201.
+	T.Run("passes an informational status through without latching on it", func(t *testing.T) {
+		t.Parallel()
+
+		base := &statusLog{plainWriter: newPlainWriter()}
+		wrapped, rec := newRecorder(base, 1024)
+
+		wrapped.Header().Set("Link", "</style.css>; rel=preload")
+		wrapped.WriteHeader(http.StatusEarlyHints)
+		wrapped.Header().Set("Content-Type", "application/json")
+		wrapped.WriteHeader(http.StatusCreated)
+		_, err := wrapped.Write([]byte("{}"))
+		must.NoError(t, err)
+
+		test.Eq(t, []int{http.StatusEarlyHints, http.StatusCreated}, base.statuses)
+
+		got := rec.response([]string{"Content-Type"})
+		test.EqOp(t, http.StatusCreated, got.StatusCode)
+		test.EqOp(t, "application/json", got.Header.Get("Content-Type"))
+		test.EqOp(t, "{}", string(got.Body))
+	})
+
+	// 101 is the one 1xx net/http treats as final: the connection is handed
+	// over and nothing follows it.
+	T.Run("latches on 101 Switching Protocols", func(t *testing.T) {
+		t.Parallel()
+
+		base := &statusLog{plainWriter: newPlainWriter()}
+		wrapped, rec := newRecorder(base, 1024)
+
+		wrapped.WriteHeader(http.StatusSwitchingProtocols)
+		wrapped.WriteHeader(http.StatusOK)
+
+		test.Eq(t, []int{http.StatusSwitchingProtocols}, base.statuses)
+		test.EqOp(t, http.StatusSwitchingProtocols, rec.response(nil).StatusCode)
 	})
 
 	T.Run("records a body exactly at the cap", func(t *testing.T) {
