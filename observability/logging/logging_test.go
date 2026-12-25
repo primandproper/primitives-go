@@ -3,6 +3,7 @@ package logging
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/shoenig/test"
@@ -190,8 +191,37 @@ func TestExtractRequestInfo(T *testing.T) {
 		info := ExtractRequestInfo(req, func(r *http.Request) string { return "req-123" })
 		test.EqOp(t, http.MethodGet, info.Method)
 		test.EqOp(t, "/path", info.Path)
-		test.EqOp(t, "foo=bar", info.Query)
+		test.Eq(t, []string{"foo"}, info.QueryKeys)
 		test.EqOp(t, "req-123", info.RequestID)
+	})
+
+	T.Run("records the query's parameter names, sorted, and none of its values", func(t *testing.T) {
+		t.Parallel()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/cb?state=xyz&code=SECRET&state=again", http.NoBody)
+		must.NoError(t, err)
+
+		info := ExtractRequestInfo(req, nil)
+		test.Eq(t, []string{"code", "state"}, info.QueryKeys)
+	})
+
+	T.Run("a malformed pair is dropped rather than recorded", func(t *testing.T) {
+		t.Parallel()
+
+		req := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/cb", RawQuery: "ok=1&bad%zz=SECRET&semi=1;x=2"}}
+
+		info := ExtractRequestInfo(req, nil)
+		test.Eq(t, []string{"ok"}, info.QueryKeys)
+	})
+
+	T.Run("no query records no keys", func(t *testing.T) {
+		t.Parallel()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/path", http.NoBody)
+		must.NoError(t, err)
+
+		info := ExtractRequestInfo(req, nil)
+		test.SliceEmpty(t, info.QueryKeys)
 	})
 
 	T.Run("with nil request", func(t *testing.T) {
@@ -200,7 +230,7 @@ func TestExtractRequestInfo(T *testing.T) {
 		info := ExtractRequestInfo(nil, nil)
 		test.EqOp(t, "", info.Method)
 		test.EqOp(t, "", info.Path)
-		test.EqOp(t, "", info.Query)
+		test.SliceEmpty(t, info.QueryKeys)
 		test.EqOp(t, "", info.RequestID)
 	})
 
@@ -212,7 +242,7 @@ func TestExtractRequestInfo(T *testing.T) {
 		info := ExtractRequestInfo(req, nil)
 		test.EqOp(t, http.MethodPost, info.Method)
 		test.EqOp(t, "", info.Path)
-		test.EqOp(t, "", info.Query)
+		test.SliceEmpty(t, info.QueryKeys)
 	})
 
 	T.Run("with nil requestIDFunc", func(t *testing.T) {
@@ -224,6 +254,34 @@ func TestExtractRequestInfo(T *testing.T) {
 		info := ExtractRequestInfo(req, nil)
 		test.EqOp(t, http.MethodGet, info.Method)
 		test.EqOp(t, "", info.RequestID)
+	})
+}
+
+func TestRedactedURL(T *testing.T) {
+	T.Parallel()
+
+	T.Run("keeps scheme, host and path, drops userinfo, query and fragment", func(t *testing.T) {
+		t.Parallel()
+
+		u, err := url.Parse("https://user:pw@example.com:8443/a%2Fb/c?token=SECRET#frag")
+		must.NoError(t, err)
+
+		test.EqOp(t, "https://example.com:8443/a%2Fb/c", RedactedURL(u))
+	})
+
+	T.Run("a server request's URL is its path", func(t *testing.T) {
+		t.Parallel()
+
+		u, err := url.ParseRequestURI("/auth/callback?code=SECRET")
+		must.NoError(t, err)
+
+		test.EqOp(t, "/auth/callback", RedactedURL(u))
+	})
+
+	T.Run("nil", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, "", RedactedURL(nil))
 	})
 }
 

@@ -145,7 +145,7 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 	if err != nil {
 		// The error a client returns is a *url.Error already naming the method
 		// and the URL, so restating either here would only say it twice.
-		return out, platformerrors.Wrap(err, "sending the request")
+		return out, platformerrors.Wrap(redactURLError(req, err), "sending the request")
 	}
 
 	defer func() {

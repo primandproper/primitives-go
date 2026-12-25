@@ -221,8 +221,8 @@ func (l *Logger) attachRequestToLog(req *http.Request) *zap.Logger {
 	if ri.Path != "" {
 		l2 = l2.With(zap.String("path", ri.Path))
 	}
-	if ri.Query != "" {
-		l2 = l2.With(zap.String(keys.URLQueryKey, ri.Query))
+	if len(ri.QueryKeys) > 0 {
+		l2 = l2.With(zap.Strings(keys.URLQueryKeysKey, ri.QueryKeys))
 	}
 	if ri.RequestID != "" {
 		l2 = l2.With(zap.String(keys.RequestIDKey, ri.RequestID))

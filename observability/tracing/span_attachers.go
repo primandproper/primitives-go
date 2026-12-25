@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/mssola/useragent"
 	"go.opentelemetry.io/otel/attribute"
@@ -90,21 +91,36 @@ func AttachSessionContextDataToSpan(span trace.Span, sessionCtxData SessionConte
 	}
 }
 
-// redactedHeaderValue replaces the value of a sensitive header attached to a span.
+// redactedHeaderValue replaces the value of any header attached to a span that
+// is not in recordedHeaders, so the span still says the header was sent.
 const redactedHeaderValue = "[REDACTED]"
 
-// sensitiveHeaders holds the canonicalized names of headers whose values must never
-// be attached to a span, to avoid leaking credentials into the trace backend.
-var sensitiveHeaders = map[string]struct{}{
-	"Authorization":       {},
-	"Proxy-Authorization": {},
-	"Cookie":              {},
-	"Set-Cookie":          {},
-	"Api-Key":             {},
-	"X-Api-Key":           {},
-	"X-Auth-Token":        {},
-	"X-Authentication":    {},
-	"X-Csrf-Token":        {},
+// recordedHeaders holds the canonicalized names of the headers whose values may
+// be attached to a span. Every other header is recorded as present and nothing
+// more.
+//
+// It is an allowlist because a denylist fails open: it protects the
+// credentials somebody thought to name, and ships every vendor's
+// X-Whatever-Signature and every proxy's session header nobody did. These are
+// the headers that describe a message's shape rather than who sent it. Referer
+// and Location are left out because each carries a URL, and a URL's query is
+// where a token travels.
+var recordedHeaders = map[string]struct{}{
+	"Accept":           {},
+	"Accept-Encoding":  {},
+	"Accept-Language":  {},
+	"Cache-Control":    {},
+	"Content-Encoding": {},
+	"Content-Language": {},
+	"Content-Length":   {},
+	"Content-Type":     {},
+	"Date":             {},
+	"Etag":             {},
+	"Expires":          {},
+	"Last-Modified":    {},
+	"Retry-After":      {},
+	"User-Agent":       {},
+	"Vary":             {},
 }
 
 // recording reports whether span will keep anything attached to it.
@@ -123,8 +139,8 @@ func recording(span trace.Span) bool {
 	return span != nil && span.IsRecording()
 }
 
-// attachHeadersToSpan attaches HTTP headers to a span, redacting the values of any
-// sensitive headers (credentials, cookies, API keys) while still recording their presence.
+// attachHeadersToSpan attaches HTTP headers to a span, recording the values of
+// the headers in recordedHeaders and only the presence of every other one.
 func attachHeadersToSpan(span trace.Span, prefix string, header http.Header) {
 	if !recording(span) {
 		return
@@ -132,7 +148,7 @@ func attachHeadersToSpan(span trace.Span, prefix string, header http.Header) {
 
 	for k, v := range header {
 		key := fmt.Sprintf("%s.%s", prefix, k)
-		if _, sensitive := sensitiveHeaders[http.CanonicalHeaderKey(k)]; sensitive {
+		if _, recorded := recordedHeaders[http.CanonicalHeaderKey(k)]; !recorded {
 			AttachToSpan(span, key, redactedHeaderValue)
 			continue
 		}
@@ -142,9 +158,16 @@ func attachHeadersToSpan(span trace.Span, prefix string, header http.Header) {
 }
 
 // AttachRequestToSpan attaches a given HTTP request to a span.
+//
+// The URL is recorded as its scheme, host and path (logging.RedactedURL): the
+// userinfo and the query are left out, because they are where a password, an
+// authorization code or an API key travels, and a trace backend is retained and
+// widely read. Headers are recorded as attachHeadersToSpan describes.
 func AttachRequestToSpan(span trace.Span, req *http.Request) {
 	if req != nil && recording(span) {
-		AttachToSpan(span, keys.RequestURIKey, req.URL.String())
+		if req.URL != nil {
+			AttachToSpan(span, keys.RequestURIKey, logging.RedactedURL(req.URL))
+		}
 		AttachToSpan(span, keys.RequestMethodKey, req.Method)
 		AttachUserAgentDataToSpan(span, req)
 
