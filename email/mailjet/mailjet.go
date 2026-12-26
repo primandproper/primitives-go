@@ -105,6 +105,10 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
+	if err := details.Validate(); err != nil {
+		return op.Error(err, "validating email")
+	}
+
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	if e.circuitBreaker.CannotProceed() {
@@ -130,7 +134,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 		},
 	}
 
-	if details.ReplyToAddress != "" {
+	if details.HasReplyTo() {
 		messagesInfo[0].ReplyTo = &mailjet.RecipientV31{
 			Email: details.ReplyToAddress,
 			Name:  details.ReplyToName,

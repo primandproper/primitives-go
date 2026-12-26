@@ -34,6 +34,14 @@ noop is not a fallback. An unset or misspelled provider is
 outbound mail that silently goes nowhere is discovered by the people who never
 received it. Discarding mail has to be asked for by name.
 
+# Validation
+
+Every vendor's SendEmail begins with OutboundEmailMessage.Validate, and a message
+that fails it is returned as ErrInvalidMessage before the circuit breaker is
+consulted or any request is made. An address has to be one bare address, because
+several vendors read a comma-separated list wherever they read an address, and a
+subject or name may not contain a line break. noop validates nothing.
+
 # Addresses
 
 FormatAddress is the one place this module escapes a display name into an

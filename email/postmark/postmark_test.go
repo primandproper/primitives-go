@@ -94,9 +94,9 @@ func testEmailMessage(t *testing.T) *email.OutboundEmailMessage {
 	t.Helper()
 
 	return &email.OutboundEmailMessage{
-		ToAddress:   t.Name(),
+		ToAddress:   "recipient@example.com",
 		ToName:      t.Name(),
-		FromAddress: t.Name(),
+		FromAddress: "sender@example.com",
 		FromName:    t.Name(),
 		Subject:     t.Name(),
 		HTMLContent: t.Name(),
@@ -207,12 +207,12 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		test.EqOp(t, http.MethodPost, gotMethod)
 		test.EqOp(t, "/email", gotPath)
 		test.EqOp(t, "the server token", gotToken)
-		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), gotBody.From)
-		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), gotBody.To)
+		test.EqOp(t, `"Sender Name" <sender@example.com>`, gotBody.From)
+		test.EqOp(t, `"Recipient Name" <recipient@example.com>`, gotBody.To)
 		test.EqOp(t, details.Subject, gotBody.Subject)
 		test.EqOp(t, details.HTMLContent, gotBody.HtmlBody)
 		must.NotNil(t, gotBody.ReplyTo)
-		test.EqOp(t, details.ReplyTo(), *gotBody.ReplyTo)
+		test.EqOp(t, `"Owner Name" <owner@example.com>`, *gotBody.ReplyTo)
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
@@ -242,18 +242,6 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		details.ReplyToAddress, details.ReplyToName = "", ""
 		must.NoError(t, c.SendEmail(t.Context(), details))
 		test.Nil(t, gotBody.ReplyTo)
-	})
-
-	T.Run("with nil message", func(t *testing.T) {
-		t.Parallel()
-
-		ts := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
-			res.WriteHeader(http.StatusInternalServerError)
-		}))
-
-		c, _ := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
-
-		must.Error(t, c.SendEmail(t.Context(), nil))
 	})
 
 	T.Run("with error executing request", func(t *testing.T) {

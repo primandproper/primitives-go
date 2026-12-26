@@ -105,40 +105,53 @@ func NewMailgunEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 	return e, nil
 }
 
-// isInvalidMessage accepts, for circuitbreaking.Report, the SDK's refusal to send
-// an incomplete message. Mailgun was never asked.
-func isInvalidMessage(err error) bool {
-	return platformerrors.Is(err, mailgun.ErrInvalidMessage)
-}
-
 // SendEmail sends an email.
 func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
+	if err := details.Validate(); err != nil {
+		return op.Error(err, "validating email")
+	}
+
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
+
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return op.Error(err, "formatting from address")
+	}
+
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return op.Error(err, "formatting reply-to address")
+	}
 
 	if e.circuitBreaker.CannotProceed() {
 		return circuitbreaking.ErrCircuitBroken
 	}
 
 	msg := mailgun.NewMessage(
-		email.FormatAddress(details.FromName, details.FromAddress),
+		from,
 		details.Subject,
 		"",
-		email.FormatAddress(details.ToName, details.ToAddress),
+		to,
 	)
 	msg.SetHTML(details.HTMLContent)
 
-	if replyTo := details.ReplyTo(); replyTo != "" {
+	if replyTo != "" {
 		msg.SetReplyTo(replyTo)
 	}
 
 	_, messageID, err := e.client.Send(ctx, msg)
 	if err != nil {
-		circuitbreaking.Report(e.circuitBreaker, err, isInvalidMessage)
+		circuitbreaking.Report(e.circuitBreaker, err)
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}
