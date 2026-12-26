@@ -1,8 +1,12 @@
 package routing
 
 import (
+	"math/big"
+	"net"
+	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test"
 )
@@ -42,4 +46,113 @@ func Test_setScalar_rejectsOverflow(T *testing.T) {
 		test.NoError(t, setScalar(reflect.ValueOf(&v).Elem(), "100"))
 		test.EqOp(t, int8(100), v)
 	})
+}
+
+type unbindableStruct struct{ A string }
+
+type unexportedParams struct {
+	Page int `query:"page"`
+}
+
+type unexportedScalar string
+
+func TestNewBindPlan_ParamKinds(T *testing.T) {
+	T.Parallel()
+
+	register := func(name string, plan func(), wantPanic bool) {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			defer func() {
+				test.EqOp(t, wantPanic, recover() != nil)
+			}()
+
+			plan()
+		})
+	}
+
+	register("map", func() {
+		newBindPlan[struct {
+			V map[string]string `query:"v"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("struct", func() {
+		newBindPlan[struct {
+			V unbindableStruct `cookie:"v"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("pointer to pointer", func() {
+		newBindPlan[struct {
+			V **int `query:"v"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("header slice", func() {
+		newBindPlan[struct {
+			V []string `header:"V"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("nested slice", func() {
+		newBindPlan[struct {
+			V [][]string `query:"v"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("byte slice", func() {
+		newBindPlan[struct {
+			V []byte `query:"v"`
+		}](nil, http.MethodGet)
+	}, true)
+	register("behind an unexported embedded pointer", func() {
+		newBindPlan[struct{ *unexportedParams }](nil, http.MethodGet)
+	}, true)
+	register("unexported embedded scalar", func() {
+		newBindPlan[struct {
+			unexportedScalar `header:"V"`
+		}](nil, http.MethodGet)
+	}, true)
+
+	register("behind an unexported embedded struct", func() {
+		newBindPlan[struct{ unexportedParams }](nil, http.MethodGet)
+	}, false)
+	register("self-parsing struct in a header", func() {
+		newBindPlan[struct {
+			V time.Time `header:"V"`
+		}](nil, http.MethodGet)
+	}, false)
+	register("self-parsing slice in a header", func() {
+		newBindPlan[struct {
+			V net.IP `header:"V"`
+		}](nil, http.MethodGet)
+	}, false)
+	register("pointer to a slice", func() {
+		newBindPlan[struct {
+			V *[]string `query:"v"`
+		}](nil, http.MethodGet)
+	}, false)
+}
+
+// Registration accepts a type on isScalarType's word, and the request is parsed
+// by setScalar. A type only one of them accepts either fails every request or is
+// refused for nothing.
+func Test_isScalarType_agreesWithSetScalar(T *testing.T) {
+	T.Parallel()
+
+	// "1" parses as every supported kind.
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[string](), reflect.TypeFor[bool](),
+		reflect.TypeFor[int](), reflect.TypeFor[int8](), reflect.TypeFor[int16](), reflect.TypeFor[int32](), reflect.TypeFor[int64](),
+		reflect.TypeFor[uint](), reflect.TypeFor[uint8](), reflect.TypeFor[uint16](), reflect.TypeFor[uint32](), reflect.TypeFor[uint64](),
+		reflect.TypeFor[uintptr](), reflect.TypeFor[float32](), reflect.TypeFor[float64](),
+		reflect.TypeFor[complex64](), reflect.TypeFor[complex128](),
+		reflect.TypeFor[*int](), reflect.TypeFor[**int](), reflect.TypeFor[big.Int](), reflect.TypeFor[*big.Int](),
+		reflect.TypeFor[any](), reflect.TypeFor[textUnmarshaler](), reflect.TypeFor[unbindableStruct](),
+		reflect.TypeFor[[]string](), reflect.TypeFor[[1]string](), reflect.TypeFor[map[string]string](),
+		reflect.TypeFor[chan int](), reflect.TypeFor[func()](),
+	} {
+		T.Run(typ.String(), func(t *testing.T) {
+			t.Parallel()
+
+			err := setScalar(reflect.New(typ).Elem(), "1")
+			test.EqOp(t, err == nil, isScalarType(typ))
+		})
+	}
 }
