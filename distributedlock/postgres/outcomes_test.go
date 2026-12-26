@@ -28,7 +28,7 @@ func TestLocker_ReportsOneOutcomePerCall(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		cb, _ := newTrippableBreaker()
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(answer(true))
+		mock.ExpectQuery(`pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		h, err := newTestLockerWithCB(t, client, cb).Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
 		must.SliceLen(t, 1, cb.SucceededCalls())

@@ -41,7 +41,11 @@ type Locker struct {
 	refreshCounter metrics.Int64Counter
 	contendCounter metrics.Int64Counter
 	latencyHist    metrics.Float64Histogram
-	mu             sync.Mutex
+	// fence is the last fencing token handed out. One counter serves every key,
+	// which keeps each key's tokens increasing without an entry per key that
+	// could never be swept.
+	fence uint64
+	mu    sync.Mutex
 }
 
 // NewLocker constructs a new in-memory Locker.
@@ -129,12 +133,14 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 
 	token := identifiers.New()
 	l.held[key] = &held{token: token, expires: now.Add(ttl)}
+	l.fence++
 	l.acquireCounter.Add(ctx, 1)
 
 	return &lock{
 		locker: l,
 		key:    key,
 		token:  token,
+		fence:  l.fence,
 		ttl:    ttl,
 	}, nil
 }
@@ -219,6 +225,7 @@ type lock struct {
 	locker *Locker
 	key    string
 	token  string
+	fence  uint64
 	ttl    time.Duration
 }
 
@@ -227,6 +234,9 @@ func (l *lock) Key() string { return l.key }
 
 // TTL implements distributedlock.Lock.
 func (l *lock) TTL() time.Duration { return l.ttl }
+
+// Token implements distributedlock.Lock.
+func (l *lock) Token() uint64 { return l.fence }
 
 // Release implements distributedlock.Lock.
 func (l *lock) Release(ctx context.Context) error {

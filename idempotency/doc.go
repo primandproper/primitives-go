@@ -204,6 +204,10 @@ covers the ordinary timeout-then-retry case — but two genuinely concurrent
 requests can both claim and both execute. The locker argument is required and
 has no default so that nobody arrives there by accident.
 
+The redis locker keeps a fencing counter for every distinct lock key and never
+expires it, so with it each idempotency key leaves one small key in Redis for
+good. See distributedlock/redis before pairing it with an unbounded key space.
+
 # Watching it
 
 	idempotency_claims_lost      the alert. Work outran InFlightTTL and the

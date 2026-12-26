@@ -20,6 +20,10 @@ type Config struct {
 	// DefaultKeyPrefix.
 	KeyPrefix string   `env:"KEY_PREFIX" json:"keyPrefix,omitempty" yaml:"keyPrefix,omitempty"`
 	Addresses []string `env:"ADDRESSES"  json:"addresses,omitempty" yaml:"addresses,omitempty"`
+	// Cluster declares that Addresses reaches a Redis Cluster. Two or more
+	// addresses already imply one; set it when a cluster is reached through a
+	// single address, where Acquire otherwise fails with CROSSSLOT.
+	Cluster bool `env:"CLUSTER" json:"cluster,omitempty" yaml:"cluster,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)

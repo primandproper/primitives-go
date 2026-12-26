@@ -172,18 +172,19 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 
 	lockID := hashLockID(l.namespace, key)
 	op.Set(keys.LockIDKey, lockID)
-	var ok bool
-	if scanErr := conn.QueryRowContext(ctx, queryAcquireSession, lockID).Scan(&ok); scanErr != nil {
-		// Best-effort return the conn to the pool.
-		if closeErr := conn.Close(); closeErr != nil {
-			op.Acknowledge(closeErr, "returning postgres conn to pool after failed advisory lock")
+	var fence sql.Null[uint64]
+	if scanErr := conn.QueryRowContext(ctx, queryAcquireSession, lockID).Scan(&fence); scanErr != nil {
+		// The lock may have been granted before the statement failed, and a session
+		// lock survives its statement's rollback, so the conn cannot be reused.
+		if discardErr := discardConn(conn); discardErr != nil {
+			op.Acknowledge(discardErr, "discarding postgres conn after failed advisory lock")
 		}
 		l.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(l.circuitBreaker, scanErr)
 		return nil, op.Error(scanErr, "calling pg_try_advisory_lock")
 	}
 
-	if !ok {
+	if !fence.Valid {
 		if closeErr := conn.Close(); closeErr != nil {
 			op.Acknowledge(closeErr, "returning postgres conn to pool after contention")
 		}
@@ -198,6 +199,7 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 		conn:      conn,
 		key:       key,
 		token:     token,
+		fence:     fence.V,
 		lockID:    lockID,
 		ttl:       ttl,
 		expiresAt: time.Now().Add(ttl),
@@ -346,6 +348,7 @@ type lock struct {
 	expiresAt time.Time
 	key       string
 	token     string
+	fence     uint64
 	lockID    int64
 	ttl       time.Duration
 }
@@ -363,6 +366,9 @@ func (l *lock) Key() string { return l.key }
 
 // TTL implements distributedlock.Lock.
 func (l *lock) TTL() time.Duration { return l.ttl }
+
+// Token implements distributedlock.Lock.
+func (l *lock) Token() uint64 { return l.fence }
 
 // Release implements distributedlock.Lock.
 func (l *lock) Release(ctx context.Context) error {
@@ -390,8 +396,8 @@ func (l *lock) releaseLocked(ctx context.Context) (err error) {
 			// lock. Returning the conn healthy to the pool would leak the lock until the conn
 			// ages out. Force the driver to discard the connection instead: closing the
 			// physical connection ends the Postgres session and releases all locks it held.
-			if rawErr := l.conn.Raw(func(any) error { return driver.ErrBadConn }); rawErr != nil && !stderrors.Is(rawErr, driver.ErrBadConn) {
-				observability.AcknowledgeError(rawErr, l.locker.o11y.Logger(), nil, "discarding postgres conn after failed unlock")
+			if discardErr := discardConn(l.conn); discardErr != nil {
+				observability.AcknowledgeError(discardErr, l.locker.o11y.Logger(), nil, "discarding postgres conn after failed unlock")
 			}
 			return
 		}
@@ -412,6 +418,16 @@ func (l *lock) releaseLocked(ctx context.Context) (err error) {
 		// is a real inconsistency — surface it rather than reporting a clean release. The
 		// deferred handler will discard the suspect connection.
 		err = errUnlockNotHeld
+		return err
+	}
+
+	return nil
+}
+
+// discardConn closes conn's physical connection rather than returning it to the
+// pool, which ends its session and frees every lock the session holds.
+func discardConn(conn *sql.Conn) error {
+	if err := conn.Raw(func(any) error { return driver.ErrBadConn }); err != nil && !stderrors.Is(err, driver.ErrBadConn) {
 		return err
 	}
 

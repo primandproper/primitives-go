@@ -221,6 +221,37 @@ func RunScoped(t *testing.T, newScopedLocker ScopedFactory) {
 		holder.stop(t)
 	})
 
+	t.Run("fn's context carries a token that increases with each acquisition", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scoped := newScopedLocker(t)
+		key := uniqueKey("scoped_token")
+
+		_, ok := distributedlock.TokenFromContext(ctx)
+		must.False(t, ok)
+
+		var last uint64
+		fn := func(ctx context.Context) error {
+			token, found := distributedlock.TokenFromContext(ctx)
+			must.True(t, found)
+			must.Greater(t, last, token)
+			last = token
+
+			return nil
+		}
+
+		// Alternating, because each method reads the token on its own path and
+		// both have to draw from one sequence.
+		for range 3 {
+			must.NoError(t, scoped.WithLock(ctx, key, fn))
+
+			acquired, err := scoped.TryWithLock(ctx, key, fn)
+			must.NoError(t, err)
+			must.True(t, acquired)
+		}
+	})
+
 	t.Run("WithLock waits for a contended lock rather than failing", func(t *testing.T) {
 		t.Parallel()
 

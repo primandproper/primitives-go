@@ -18,7 +18,8 @@ import (
 
 var (
 	xactLockPattern    = regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1)`)
-	tryXactLockPattern = regexp.QuoteMeta(`SELECT pg_try_advisory_xact_lock($1)`)
+	tryXactLockPattern = regexp.QuoteMeta(queryTryLockXact)
+	xactTokenPattern   = regexp.QuoteMeta(queryXactFence)
 )
 
 func newTestScopedLocker(t *testing.T, client *testDBClient) distributedlock.ScopedLocker {
@@ -94,6 +95,7 @@ func TestPostgresScopedLocker_WithLock_Unit(T *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectExec(xactLockPattern).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(xactTokenPattern).WillReturnRows(sqlmock.NewRows([]string{"token"}).AddRow("7"))
 		mock.ExpectCommit()
 
 		ran := false
@@ -115,6 +117,7 @@ func TestPostgresScopedLocker_WithLock_Unit(T *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectExec(xactLockPattern).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(xactTokenPattern).WillReturnRows(sqlmock.NewRows([]string{"token"}).AddRow("7"))
 		mock.ExpectRollback()
 
 		boom := errors.New("boom")
@@ -152,6 +155,26 @@ func TestPostgresScopedLocker_WithLock_Unit(T *testing.T) {
 			return nil
 		})
 		test.Error(t, err)
+	})
+
+	T.Run("a failed token read fails the acquisition", func(t *testing.T) {
+		t.Parallel()
+
+		client, mock := buildSqlmockClient(t)
+		s := newTestScopedLocker(t, client)
+
+		errRead := errors.New("cannot assign transaction IDs during recovery")
+		mock.ExpectBegin()
+		mock.ExpectExec(xactLockPattern).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(xactTokenPattern).WillReturnError(errRead)
+		mock.ExpectRollback()
+
+		err := s.WithLock(t.Context(), "chore", func(context.Context) error {
+			t.Fatal("fn must not run without a fencing token")
+			return nil
+		})
+		test.ErrorIs(t, err, errRead)
+		test.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	T.Run("a failed acquire trips the breaker", func(t *testing.T) {
@@ -195,7 +218,7 @@ func TestPostgresScopedLocker_TryWithLock_Unit(T *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectQuery(tryXactLockPattern).WithArgs(sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_xact_lock"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"token"}).AddRow("7"))
 		mock.ExpectCommit()
 
 		ran := false
@@ -218,7 +241,7 @@ func TestPostgresScopedLocker_TryWithLock_Unit(T *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectQuery(tryXactLockPattern).WithArgs(sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_xact_lock"}).AddRow(false))
+			WillReturnRows(sqlmock.NewRows([]string{"token"}).AddRow(nil))
 		mock.ExpectRollback()
 
 		acquired, err := s.TryWithLock(t.Context(), "chore", func(context.Context) error {
@@ -239,7 +262,7 @@ func TestPostgresScopedLocker_TryWithLock_Unit(T *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectQuery(tryXactLockPattern).WithArgs(sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_xact_lock"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"token"}).AddRow("7"))
 		mock.ExpectRollback()
 
 		acquired, err := s.TryWithLock(t.Context(), "chore", func(context.Context) error {
