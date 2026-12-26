@@ -392,6 +392,13 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	if req.TopK <= 0 {
 		req.TopK = 10
 	}
+	var filter map[string]any
+	if !req.Filter.IsZero() {
+		var filterErr error
+		if filter, filterErr = renderFilter(req.Filter); filterErr != nil {
+			return nil, filterErr
+		}
+	}
 	op.Set(keys.FilterLimitKey, req.TopK)
 	if i.circuitBreaker.CannotProceed() {
 		return nil, circuitbreaking.ErrCircuitBroken
@@ -405,9 +412,9 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 		"with_payload": true,
 		"with_vector":  false,
 	}
-	if req.Filter != nil {
-		body["filter"] = req.Filter
-		op.Set(keys.SearchQueryKey, req.Filter)
+	if filter != nil {
+		body["filter"] = filter
+		op.Set(keys.SearchQueryKey, filter)
 	}
 
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/search"), body)

@@ -36,8 +36,8 @@ func TestIndexManager_ReportsOneOutcomePerCall(T *testing.T) {
 		{name: "upsert of the wrong dimension", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{1}})},
 		{name: "delete with an invalid ID", call: func(ctx context.Context, im *IndexManager[doc]) error { return im.Delete(ctx, "a") }},
 		{name: "upsert that will not encode", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{float32(math.NaN()), 0, 0}})},
-		{name: "query with a filter that will not encode", call: func(ctx context.Context, im *IndexManager[doc]) error {
-			_, err := im.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, Filter: make(chan int)})
+		{name: "query that will not encode", call: func(ctx context.Context, im *IndexManager[doc]) error {
+			_, err := im.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{float32(math.NaN()), 0, 0}})
 			return err
 		}},
 		{name: "query answered with invalid JSON", call: query, stub: qdrantStub{pointsSearchBody: "{"}},

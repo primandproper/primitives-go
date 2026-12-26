@@ -25,13 +25,6 @@ const serviceName = "pgvector_index"
 // constraint required by this provider.
 var ErrInvalidIdentifier = platformerrors.New("identifier must match [A-Za-z_][A-Za-z0-9_]*")
 
-// ErrInvalidFilter indicates QueryRequest.Filter was a non-nil value of a type this
-// provider cannot interpret. The pgvector provider only accepts a string SQL fragment;
-// any other type is rejected rather than silently ignored, so a caller that mistakenly
-// passes (for example) a structured filter meant for another provider gets a loud error
-// instead of an unfiltered query that could leak rows across a tenant boundary.
-var ErrInvalidFilter = platformerrors.New("pgvector filter must be a string SQL fragment")
-
 // safeIdentifier is a Postgres identifier safe to use after quoting; we still
 // quoteIdent everywhere we interpolate, but we also reject obvious garbage early so
 // callers get a clear error rather than a SQL parse failure.
@@ -371,6 +364,10 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	if req.TopK <= 0 {
 		req.TopK = 10
 	}
+	stmt, args, err := i.queryStatement(req)
+	if err != nil {
+		return nil, err
+	}
 	op.Set(keys.FilterLimitKey, req.TopK)
 	if i.circuitBreaker.CannotProceed() {
 		return nil, circuitbreaking.ErrCircuitBroken
@@ -378,32 +375,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 
 	defer op.Time(ctx, nil, i.latencyHist)()
 
-	where := ""
-	if req.Filter != nil {
-		filterFragment, ok := req.Filter.(string)
-		if !ok {
-			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
-			return nil, platformerrors.Wrapf(ErrInvalidFilter, "got %T", req.Filter)
-		}
-		if trimmed := strings.TrimSpace(filterFragment); trimmed != "" {
-			// SECURITY: the filter is concatenated verbatim into the WHERE clause — it is
-			// raw, unparameterized SQL executed against the write-capable read connection.
-			// It is a trusted, caller-supplied SQL fragment, NEVER end-user input. Callers
-			// MUST sanitize/whitelist anything they interpolate (including tenant scoping)
-			// before passing it here. See the package doc for the filter contract. A
-			// parameterized builder is intentionally not used because the shared
-			// vectorsearch.QueryRequest carries no args slice; adding one would change the
-			// cross-provider interface, which this fix deliberately avoids.
-			where = " WHERE " + trimmed
-		}
-	}
-
-	stmt := fmt.Sprintf(
-		`SELECT id, %s, embedding %s $1::vector AS distance FROM %s%s ORDER BY distance ASC LIMIT $2`,
-		i.quotedMetadataCol, i.distanceOperator, i.quotedIndex, where,
-	)
-
-	rows, err := i.db.Reader().QueryContext(ctx, stmt, encodeVector(req.Embedding), req.TopK)
+	rows, err := i.db.Reader().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(i.circuitBreaker, err)

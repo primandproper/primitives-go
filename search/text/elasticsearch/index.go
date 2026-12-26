@@ -127,17 +127,37 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	op.Set("search.from", from).Set("search.size", size)
 
 	resultIDs := []*T{}
-	q := searchQuery{
-		Query: queryContainer{
-			MultiMatch: multiMatchQuery{
-				Query:  req.Query,
-				Type:   "best_fields",
-				Fields: []string{"*"},
-			},
+	query := queryContainer{
+		MultiMatch: &multiMatchQuery{
+			Query:  req.Query,
+			Type:   "best_fields",
+			Fields: []string{"*"},
 		},
-		From: from,
-		Size: size,
 	}
+
+	if !req.Filter.IsZero() {
+		expr, filterErr := req.Filter.Expression()
+		if filterErr != nil {
+			sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
+			return nil, op.Error(filterErr, "validating search filter")
+		}
+
+		mappings, filterErr := sm.readFieldMappings(ctx, expr)
+		if filterErr != nil {
+			circuitbreaking.Report(sm.circuitBreaker, filterErr)
+			return nil, op.Error(filterErr, "reading the mapping of filtered fields")
+		}
+
+		clause, filterErr := renderFilter(expr, mappings)
+		if filterErr != nil {
+			sm.circuitBreaker.Succeeded() // the cluster answered, and the search is not sent
+			return nil, op.Error(filterErr, "rendering search filter")
+		}
+
+		query = queryContainer{Bool: &boolQuery{Must: query, Filter: clause}}
+	}
+
+	q := searchQuery{Query: query, From: from, Size: size}
 
 	queryBody, err := json.Marshal(q)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
@@ -161,26 +162,6 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 			keys.IndexNameKey: im.indexName,
 		})
 		must.SliceLen(t, 1, op.Errors)
-	})
-}
-
-func TestIndexManager_Query_RejectsNonStringFilter(T *testing.T) {
-	T.Parallel()
-
-	T.Run("non-string filter is rejected rather than silently ignored", func(t *testing.T) {
-		t.Parallel()
-
-		im, _ := newRecordingIndex(t)
-
-		// A structured filter (e.g. one meant for the qdrant provider) must not be
-		// silently dropped — dropping a tenant-scoping filter could leak rows across
-		// tenants. It must fail loudly before any SQL is built or executed.
-		_, err := im.Query(t.Context(), vectorsearch.QueryRequest{
-			Embedding: []float32{1, 0, 0},
-			TopK:      1,
-			Filter:    map[string]any{"tenant": "acme"},
-		})
-		must.ErrorIs(t, err, ErrInvalidFilter)
 	})
 }
 
@@ -587,6 +568,8 @@ func TestPgvectorIndex_Container(T *testing.T) {
 	pgtest.Run(T, func(_ context.Context, pg *pgtest.Instance) {
 		client := &testDBClient{db: pg.DB}
 
+		runFilterTests(T, client)
+
 		T.Run("Upsert and Query roundtrip", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -661,7 +644,7 @@ func TestPgvectorIndex_Container(T *testing.T) {
 			results, err := idx.Query(ctx, vectorsearch.QueryRequest{
 				Embedding: []float32{1, 0, 0},
 				TopK:      10,
-				Filter:    "metadata->>'kind' = 'doc'",
+				Filter:    searchfilter.Eq("kind", "doc"),
 			})
 			must.NoError(t, err)
 			must.SliceLen(t, 1, results)

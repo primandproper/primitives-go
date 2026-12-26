@@ -2,6 +2,8 @@ package textsearch
 
 import (
 	"context"
+
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 )
 
 // DefaultSearchLimit is the page size used when a SearchRequest does not name
@@ -36,6 +38,14 @@ type ( // IndexSearcher is our wrapper interface for querying a text search inde
 // fields are the kind that get added to over time — a filter, a sort, a
 // scoring hint — and each addition would otherwise break every implementation.
 type SearchRequest struct {
+
+	// Filter restricts the search to documents that match it. The zero value is no
+	// filter. One the backend cannot express is an error, never a wider search.
+	//
+	// A cursor does not carry the filter it was issued under, so resuming with one
+	// means passing the same Filter again.
+	Filter searchfilter.Filter
+
 	// Query is the text to search for. An empty query is an error rather than a
 	// match-all: every backend here treats it differently, and the one thing
 	// none of them means by it is "return the entire index".
