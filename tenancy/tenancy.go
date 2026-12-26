@@ -6,8 +6,11 @@ import (
 	"database/sql/driver"
 	"encoding"
 	"encoding/json"
+	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -287,13 +290,23 @@ func (s *Scope) UnmarshalBinary(data []byte) error {
 
 // MarshalYAML renders the scope as MarshalJSON does: null when unset, "" for
 // Global, and the owner's ID otherwise.
+//
+// An owner containing a newline is double-quoted. yaml.v3 would otherwise write
+// it as a block scalar, which it does not always read back as the same string:
+// "\n" came back as "", which is Global.
 func (s Scope) MarshalYAML() (any, error) {
-	var owner any
-	if s.known {
-		owner = s.owner
+	var rendered any
+
+	switch {
+	case !s.known:
+		// Left nil, which is null.
+	case strings.Contains(s.owner, "\n"):
+		rendered = &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Value: s.owner}
+	default:
+		rendered = s.owner
 	}
 
-	return owner, nil
+	return rendered, nil
 }
 
 // UnmarshalYAML reads the rendering MarshalYAML produces: null is the unset

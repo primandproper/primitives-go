@@ -503,6 +503,23 @@ func TestScope_YAML(t *testing.T) {
 		}
 	})
 
+	t.Run("an owner containing a newline survives", func(t *testing.T) {
+		t.Parallel()
+
+		// yaml.v3 writes these as block scalars when handed the plain string, and
+		// reads the first back as "", which is Global. The last is not UTF-8.
+		for _, owner := range []string{"\n", "\na", "\n\n", "\ta\nb", "a\nb", "a\n", "\xff\n"} {
+			in := codecHolder{Field: Of(owner), Optional: Of(owner)}
+
+			encoded, err := yaml.Marshal(in)
+			must.NoError(t, err)
+
+			var out codecHolder
+			test.NoError(t, yaml.Unmarshal(encoded, &out), test.Sprintf("decoding owner %q", owner))
+			test.EqOp(t, in, out, test.Sprintf("round tripping owner %q", owner))
+		}
+	})
+
 	t.Run("omitempty leaves out only the unset scope", func(t *testing.T) {
 		t.Parallel()
 
