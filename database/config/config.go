@@ -11,6 +11,31 @@
 // runs, so an unset provider is a configured deployment rather than a validation
 // failure — and so the provider list this package validates against never has to
 // carry the empty string.
+//
+// # TLS
+//
+// ConnectionDetails.SSLMode says how much a connection insists on, for Postgres
+// and MySQL alike. SQLite ignores it. Unset, it is verify-full:
+//
+//   - disable: never encrypt.
+//   - prefer: encrypt if the server offers it, otherwise use plaintext; never
+//     verify the certificate.
+//   - require: always encrypt, but accept any certificate.
+//   - verify-ca: always encrypt, and require a certificate from a trusted CA.
+//   - verify-full: verify-ca, and the certificate must be for this host.
+//
+// SSLRootCert is the path of a PEM file holding the CA to trust, for a server
+// whose certificate the system's CA pool does not vouch for. As in libpq,
+// setting it turns require into verify-ca, and the value "system" means the
+// system's pool and implies verify-full.
+//
+// # Upgrading from v2
+//
+// DisableSSL is gone. DisableSSL: true (DISABLE_SSL=true) becomes SSLMode:
+// disable (SSL_MODE=disable). DisableSSL: false meant prefer for Postgres and
+// plaintext for MySQL, and leaving SSLMode unset now means verify-full for both:
+// a server whose certificate does not verify needs SSLRootCert, and one without
+// TLS needs SSLMode: disable said explicitly.
 package databasecfg
 
 import (
@@ -78,12 +103,18 @@ type (
 	ConnectionDetails struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		Username   string        `env:"USERNAME"    json:"username,omitempty"   yaml:"username,omitempty"`
-		Password   config.Secret `env:"PASSWORD"    json:"password,omitzero"    yaml:"password,omitempty"`
-		Database   string        `env:"DATABASE"    json:"database,omitempty"   yaml:"database,omitempty"`
-		Host       string        `env:"HOST"        json:"hostname,omitempty"   yaml:"hostname,omitempty"`
-		Port       uint16        `env:"PORT"        json:"port,omitempty"       yaml:"port,omitempty"`
-		DisableSSL bool          `env:"DISABLE_SSL" json:"disableSSL,omitempty" yaml:"disableSSL,omitempty"`
+		Username string        `env:"USERNAME" json:"username,omitempty" yaml:"username,omitempty"`
+		Password config.Secret `env:"PASSWORD" json:"password,omitzero"  yaml:"password,omitempty"`
+		Database string        `env:"DATABASE" json:"database,omitempty" yaml:"database,omitempty"`
+		Host     string        `env:"HOST"     json:"hostname,omitempty" yaml:"hostname,omitempty"`
+
+		// SSLMode is one of the SSLMode constants. Unset, it is
+		// SSLModeVerifyFull. SQLite ignores it.
+		SSLMode string `env:"SSL_MODE" json:"sslMode,omitempty" yaml:"sslMode,omitempty"`
+		// SSLRootCert is the path of a PEM file holding the CA certificates to
+		// trust in place of the system's. SQLite ignores it.
+		SSLRootCert string `env:"SSL_ROOT_CERT" json:"sslRootCert,omitempty" yaml:"sslRootCert,omitempty"`
+		Port        uint16 `env:"PORT"          json:"port,omitempty"        yaml:"port,omitempty"`
 	}
 )
 
@@ -93,6 +124,10 @@ const (
 	defaultMaxIdleConns    = 5
 	defaultMaxOpenConns    = 7
 	defaultMaxPingAttempts = 50
+	defaultSSLMode         = SSLModeVerifyFull
+
+	defaultPostgresPort = 5432
+	defaultMySQLPort    = 3306
 )
 
 var (
@@ -128,20 +163,33 @@ func (cfg Config) WithDefaults() Config {
 		cfg.MaxPingAttempts = defaultMaxPingAttempts
 	}
 
+	cfg.ReadConnection = cfg.ReadConnection.WithDefaults()
+	cfg.WriteConnection = cfg.WriteConnection.WithDefaults()
+
 	return cfg
+}
+
+// WithDefaults returns a copy of c with every unset field given its default. It
+// never modifies c.
+func (c ConnectionDetails) WithDefaults() ConnectionDetails {
+	if c.SSLMode == "" {
+		c.SSLMode = defaultSSLMode
+	}
+
+	return c
 }
 
 // GetReadConnectionString implements database.ClientConfig.
 func (cfg *Config) GetReadConnectionString() string {
-	return cfg.connectionStringForProvider(cfg.ReadConnection)
+	return cfg.connectionStringForProvider(&cfg.ReadConnection)
 }
 
 // GetWriteConnectionString implements database.ClientConfig.
 func (cfg *Config) GetWriteConnectionString() string {
-	return cfg.connectionStringForProvider(cfg.WriteConnection)
+	return cfg.connectionStringForProvider(&cfg.WriteConnection)
 }
 
-func (cfg *Config) connectionStringForProvider(cd ConnectionDetails) string {
+func (cfg *Config) connectionStringForProvider(cd *ConnectionDetails) string {
 	switch cfgnorm.Provider(cfg.Provider) {
 	case ProviderMySQL:
 		return cd.MySQLDSN()
@@ -232,7 +280,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		return errors.Wrap(err, "validating read connection")
 	}
 
-	if resolved.WriteConnection != (ConnectionDetails{}) {
+	// An unset write connection carries its defaults by now, so that is what
+	// unset looks like here.
+	if resolved.WriteConnection != (ConnectionDetails{}).WithDefaults() {
 		if err := resolved.WriteConnection.ValidateWithContext(ctx); err != nil {
 			return errors.Wrap(err, "validating write connection")
 		}
@@ -246,30 +296,33 @@ func (cfg *Config) LoadConnectionDetailsFromURL(u string) error {
 	return cfg.ReadConnection.LoadFromURL(u)
 }
 
-// ValidateWithContext validates an DatabaseSettings struct.
+// ValidateWithContext validates a ConnectionDetails with its defaults applied.
 func (x *ConnectionDetails) ValidateWithContext(ctx context.Context) error {
+	resolved := x.WithDefaults()
+
 	return validation.ValidateStructWithContext(
 		ctx,
-		x,
-		validation.Field(&x.Host, validation.Required),
-		validation.Field(&x.Database, validation.Required),
-		validation.Field(&x.Username, validation.Required),
-		validation.Field(&x.Password, validation.Required),
-		validation.Field(&x.Port, validation.Required),
+		&resolved,
+		validation.Field(&resolved.Host, validation.Required),
+		validation.Field(&resolved.Database, validation.Required),
+		validation.Field(&resolved.Username, validation.Required),
+		validation.Field(&resolved.Password, validation.Required),
+		validation.Field(&resolved.Port, validation.Required),
+		validation.Field(&resolved.SSLMode, validation.By(func(any) error {
+			if !slices.Contains(sslModes, resolved.SSLMode) {
+				return errors.Newf("must be one of %s", strings.Join(sslModes, ", "))
+			}
+
+			return nil
+		})),
 	)
 }
 
 var _ fmt.Stringer = (*ConnectionDetails)(nil)
 
-// sslMode maps DisableSSL onto a libpq sslmode value. When SSL is not explicitly
-// disabled we emit "prefer", which is pgx's own default (encrypt if the server
-// offers it, otherwise fall back), so this is a no-op for existing deployments
-// while making DisableSSL actually take effect.
+// sslMode is the configured SSLMode, or the default when there is none.
 func (x *ConnectionDetails) sslMode() string {
-	if x.DisableSSL {
-		return "disable"
-	}
-	return "prefer"
+	return x.WithDefaults().SSLMode
 }
 
 // quotePGConnValue single-quotes a libpq keyword/value connection-string value,
@@ -296,25 +349,43 @@ func (x *ConnectionDetails) PostgresDSN() string {
 
 // keywordForm is the libpq keyword/value form, with password already rendered.
 func (x *ConnectionDetails) keywordForm(password string) string {
-	return strings.Join([]string{
+	// The known modes need no quoting. Anything else came from a caller or a URL
+	// and has not been validated, so it is quoted like every other value.
+	mode := x.sslMode()
+	if !slices.Contains(sslModes, mode) {
+		mode = quotePGConnValue(mode)
+	}
+
+	parts := []string{
 		"user=" + quotePGConnValue(x.Username),
 		"password=" + password,
 		"database=" + quotePGConnValue(x.Database),
 		"host=" + quotePGConnValue(x.Host),
 		fmt.Sprintf("port=%d", x.Port),
-		"sslmode=" + x.sslMode(),
-	}, " ")
+		"sslmode=" + mode,
+	}
+
+	if x.SSLRootCert != "" {
+		parts = append(parts, "sslrootcert="+quotePGConnValue(x.SSLRootCert))
+	}
+
+	return strings.Join(parts, " ")
 }
 
 // URI returns the details as a postgres:// URL, password included. Like
 // PostgresDSN, and unlike String, it is a credential.
 func (x *ConnectionDetails) URI() string {
+	query := url.Values{"sslmode": {x.sslMode()}}
+	if x.SSLRootCert != "" {
+		query.Set("sslrootcert", x.SSLRootCert)
+	}
+
 	u := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(x.Username, x.Password.Reveal()),
 		Host:     net.JoinHostPort(x.Host, strconv.FormatUint(uint64(x.Port), 10)),
 		Path:     "/" + x.Database,
-		RawQuery: url.Values{"sslmode": {x.sslMode()}}.Encode(),
+		RawQuery: query.Encode(),
 	}
 	return u.String()
 }
@@ -324,6 +395,12 @@ func (x *ConnectionDetails) URI() string {
 // the null-value helpers (e.g. TimeFromNullTime) depend on. The driver defaults loc
 // to UTC, so times come back in UTC. The DSN is assembled via the driver's own
 // Config so credentials/host values are escaped rather than concatenated.
+//
+// SSLMode becomes the driver's tls parameter: false, preferred, skip-verify or
+// true, or for verify-ca and for any SSLRootCert, the name of a TLS config this
+// registers with the driver, which the DSN is only good for in this process.
+// SSLRootCert is read on each call. If it cannot be read, or SSLMode is not a
+// known mode, the driver refuses the DSN; NewDatabase reports why.
 func (x *ConnectionDetails) MySQLDSN() string {
 	cfg := mysqldriver.NewConfig()
 	cfg.User = x.Username
@@ -333,6 +410,13 @@ func (x *ConnectionDetails) MySQLDSN() string {
 	cfg.DBName = x.Database
 	cfg.ParseTime = true
 
+	tlsParam, err := x.mysqlTLSParam()
+	if err != nil {
+		// There is no error to return here, so name a config the driver refuses.
+		tlsParam = mysqlUnusableTLSConfig
+	}
+	cfg.TLSConfig = tlsParam
+
 	return cfg.FormatDSN()
 }
 
@@ -341,16 +425,25 @@ func (x *ConnectionDetails) SQLiteDSN() string {
 	return x.Database
 }
 
-// LoadFromURL accepts a Postgres connection string and parses it into the ConnectionDetails struct.
+// LoadFromURL replaces these details with the ones in a connection URL. A URL
+// with no port gets its scheme's default: 3306 for mysql://, and 5432 otherwise.
+// Of the query parameters, sslmode and sslrootcert are kept, under the names and
+// meanings libpq gives them; a URL without sslmode leaves SSLMode to its default.
 func (x *ConnectionDetails) LoadFromURL(u string) error {
 	z, err := url.Parse(u)
 	if err != nil {
 		return err
 	}
 
-	port, err := strconv.ParseUint(z.Port(), 10, 64)
-	if err != nil {
-		return err
+	port := uint64(defaultPostgresPort)
+	if z.Scheme == ProviderMySQL {
+		port = defaultMySQLPort
+	}
+
+	if rawPort := z.Port(); rawPort != "" {
+		if port, err = strconv.ParseUint(rawPort, 10, 16); err != nil {
+			return errors.Wrap(err, "parsing port")
+		}
 	}
 
 	password, _ := z.User.Password()
@@ -360,7 +453,8 @@ func (x *ConnectionDetails) LoadFromURL(u string) error {
 	x.Host = z.Hostname()
 	x.Port = uint16(port)
 	x.Database = strings.TrimPrefix(z.Path, "/")
-	x.DisableSSL = z.Query().Get("sslmode") == "disable"
+	x.SSLMode = z.Query().Get("sslmode")
+	x.SSLRootCert = z.Query().Get("sslrootcert")
 
 	return nil
 }
@@ -408,6 +502,15 @@ func NewDatabase(
 			postgres.WithTracerProvider(tracerProvider),
 			postgres.WithMetricsProvider(dbMetricsProvider))
 	case ProviderMySQL:
+		// The DSN has nowhere to say why its TLS settings are unusable, so ask
+		// before handing it to the driver.
+		if _, err = resolved.ReadConnection.mysqlTLSParam(); err != nil {
+			return nil, errors.Wrap(err, "configuring read connection TLS")
+		}
+		if _, err = resolved.WriteConnection.mysqlTLSParam(); err != nil {
+			return nil, errors.Wrap(err, "configuring write connection TLS")
+		}
+
 		client, err = mysql.NewDatabaseClient(ctx, &resolved,
 			mysql.WithLogger(logger),
 			mysql.WithTracerProvider(tracerProvider),

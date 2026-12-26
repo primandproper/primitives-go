@@ -70,7 +70,7 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 		test.EqOp(t, d.Password, "hunter2")
 		test.EqOp(t, d.Host, "pgdatabase")
 		test.EqOp(t, d.Database, "database")
-		test.EqOp(t, d.DisableSSL, true)
+		test.EqOp(t, SSLModeDisable, d.SSLMode)
 	})
 
 	T.Run("with invalid port", func(t *testing.T) {
@@ -94,12 +94,52 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 	T.Run("with missing port", func(t *testing.T) {
 		t.Parallel()
 
-		d := &ConnectionDetails{}
+		for uri, expected := range map[string]uint16{
+			"postgres://dbuser:hunter2@pgdatabase/database":   5432,
+			"postgresql://dbuser:hunter2@pgdatabase/database": 5432,
+			"mysql://dbuser:hunter2@mysqldatabase/database":   3306,
+		} {
+			d := &ConnectionDetails{}
 
-		test.Error(t, d.LoadFromURL("postgres://dbuser:hunter2@pgdatabase/database"))
+			must.NoError(t, d.LoadFromURL(uri))
+			test.EqOp(t, expected, d.Port, test.Sprint(uri))
+		}
 	})
 
-	T.Run("without sslmode disable", func(t *testing.T) {
+	T.Run("with a port that does not fit", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		test.Error(t, d.LoadFromURL("postgres://dbuser:hunter2@pgdatabase:70000/database"))
+		test.EqOp(t, ConnectionDetails{}, *d)
+	})
+
+	T.Run("keeps sslmode and sslrootcert", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		must.NoError(t, d.LoadFromURL("postgres://u:p@db:5432/app?sslmode=verify-full&sslrootcert=/ca.pem"))
+
+		test.EqOp(t, SSLModeVerifyFull, d.SSLMode)
+		test.EqOp(t, "/ca.pem", d.SSLRootCert)
+		test.StrContains(t, d.PostgresDSN(), "sslmode=verify-full sslrootcert='/ca.pem'")
+
+		fromURI := &ConnectionDetails{}
+		must.NoError(t, fromURI.LoadFromURL(d.URI()))
+		test.EqOp(t, *d, *fromURI)
+	})
+
+	T.Run("an sslmode this package does not know cannot inject parameters", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		must.NoError(t, d.LoadFromURL("postgres://u:p@db:5432/app?sslmode=disable%20host=evil"))
+
+		test.Error(t, d.ValidateWithContext(t.Context()))
+		test.StrContains(t, d.PostgresDSN(), "sslmode='disable host=evil'")
+	})
+
+	T.Run("without sslmode", func(t *testing.T) {
 		t.Parallel()
 
 		exampleURI := "postgres://dbuser:hunter2@pgdatabase:5432/database"
@@ -107,7 +147,8 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 		d := &ConnectionDetails{}
 		must.NoError(t, d.LoadFromURL(exampleURI))
 
-		test.False(t, d.DisableSSL)
+		test.EqOp(t, "", d.SSLMode)
+		test.StrContains(t, d.PostgresDSN(), "sslmode=verify-full")
 	})
 }
 
@@ -196,7 +237,7 @@ func TestConfig_GetReadConnectionString(T *testing.T) {
 			},
 		}
 
-		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=prefer"
+		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 }
@@ -217,7 +258,7 @@ func TestConfig_GetWriteConnectionString(T *testing.T) {
 			},
 		}
 
-		expected := "user='writer' password='secret' database='mydb' host='writehost' port=5433 sslmode=prefer"
+		expected := "user='writer' password='secret' database='mydb' host='writehost' port=5433 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetWriteConnectionString())
 	})
 }
@@ -436,7 +477,7 @@ func TestConnectionDetails_String(T *testing.T) {
 	T.Run("redacts the password", func(t *testing.T) {
 		t.Parallel()
 
-		expected := "user='admin' password=[REDACTED] database='mydb' host='dbhost' port=5432 sslmode=prefer"
+		expected := "user='admin' password=[REDACTED] database='mydb' host='dbhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, details.String())
 	})
 
@@ -480,7 +521,7 @@ func TestConnectionDetails_PostgresDSN(T *testing.T) {
 			Port:     5432,
 		}
 
-		expected := "user='admin' password='secret' database='mydb' host='dbhost' port=5432 sslmode=prefer"
+		expected := "user='admin' password='secret' database='mydb' host='dbhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
@@ -497,20 +538,20 @@ func TestConnectionDetails_PostgresDSN(T *testing.T) {
 
 		// The password's space, single-quote, and "host=evil" payload must stay
 		// inside the quoted value rather than adding a second host= parameter.
-		expected := `user='admin' password='p\'w s host=evil' database='mydb' host='dbhost' port=5432 sslmode=prefer`
+		expected := `user='admin' password='p\'w s host=evil' database='mydb' host='dbhost' port=5432 sslmode=verify-full`
 		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
-	T.Run("DisableSSL emits sslmode=disable", func(t *testing.T) {
+	T.Run("SSLMode disable emits sslmode=disable", func(t *testing.T) {
 		t.Parallel()
 
 		d := &ConnectionDetails{
-			Username:   "admin",
-			Password:   "secret",
-			Database:   "mydb",
-			Host:       "dbhost",
-			Port:       5432,
-			DisableSSL: true,
+			Username: "admin",
+			Password: "secret",
+			Database: "mydb",
+			Host:     "dbhost",
+			Port:     5432,
+			SSLMode:  SSLModeDisable,
 		}
 
 		test.StrContains(t, d.PostgresDSN(), "sslmode=disable")
@@ -531,20 +572,20 @@ func TestConnectionDetails_URI(T *testing.T) {
 			Port:     5432,
 		}
 
-		expected := "postgres://admin:secret@dbhost:5432/mydb?sslmode=prefer"
+		expected := "postgres://admin:secret@dbhost:5432/mydb?sslmode=verify-full"
 		test.EqOp(t, expected, d.URI())
 	})
 
-	T.Run("DisableSSL emits sslmode=disable", func(t *testing.T) {
+	T.Run("SSLMode disable emits sslmode=disable", func(t *testing.T) {
 		t.Parallel()
 
 		d := &ConnectionDetails{
-			Username:   "admin",
-			Password:   "secret",
-			Database:   "mydb",
-			Host:       "dbhost",
-			Port:       5432,
-			DisableSSL: true,
+			Username: "admin",
+			Password: "secret",
+			Database: "mydb",
+			Host:     "dbhost",
+			Port:     5432,
+			SSLMode:  SSLModeDisable,
 		}
 
 		test.EqOp(t, "postgres://admin:secret@dbhost:5432/mydb?sslmode=disable", d.URI())
@@ -609,7 +650,7 @@ func TestConnectionDetails_MySQLDSN(T *testing.T) {
 			Port:     3306,
 		}
 
-		expected := "admin:secret@tcp(dbhost:3306)/mydb?parseTime=true"
+		expected := "admin:secret@tcp(dbhost:3306)/mydb?parseTime=true&tls=true"
 		got := d.MySQLDSN()
 		test.EqOp(t, expected, got)
 		// parseTime=true is required so DATETIME/TIMESTAMP scan into time.Time.
@@ -680,7 +721,7 @@ func TestConfig_GetReadConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=prefer"
+		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 
@@ -698,7 +739,7 @@ func TestConfig_GetReadConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "user:pass@tcp(localhost:3306)/db?parseTime=true"
+		expected := "user:pass@tcp(localhost:3306)/db?parseTime=true&tls=true"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 
@@ -733,7 +774,7 @@ func TestConfig_GetWriteConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "writer:secret@tcp(writehost:3306)/mydb?parseTime=true"
+		expected := "writer:secret@tcp(writehost:3306)/mydb?parseTime=true&tls=true"
 		test.EqOp(t, expected, cfg.GetWriteConnectionString())
 	})
 
