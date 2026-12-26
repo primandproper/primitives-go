@@ -2,10 +2,12 @@ package httpclient
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
 )
 
 func TestParseCacheControl(T *testing.T) {
@@ -183,6 +185,27 @@ func TestFreshUntil(T *testing.T) {
 		test.EqOp(t, expires, transport.freshUntil(header, parseCacheControl(header), received, origin).UTC())
 	})
 
+	T.Run("an Expires that is not a date is already in the past", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &cacheTransport{ttl: time.Hour}
+
+		for _, value := range []string{"0", "-1", "", "never"} {
+			header := http.Header{"Expires": []string{value}}
+
+			test.True(t, transport.freshUntil(header, cacheControl{}, received, origin).IsZero(), test.Sprintf("Expires: %q", value))
+		}
+	})
+
+	T.Run("max-age outranks an Expires that is not a date", func(t *testing.T) {
+		t.Parallel()
+
+		transport := &cacheTransport{}
+		header := http.Header{"Cache-Control": []string{"max-age=60"}, "Expires": []string{"0"}}
+
+		test.EqOp(t, origin.Add(time.Minute), transport.freshUntil(header, parseCacheControl(header), received, origin))
+	})
+
 	T.Run("the configured TTL fills the origin's silence, counting from arrival", func(t *testing.T) {
 		t.Parallel()
 
@@ -250,6 +273,38 @@ func TestMustRevalidate(T *testing.T) {
 			}
 
 			test.EqOp(t, testCase.want, mustRevalidate(req))
+		})
+	}
+}
+
+func TestSameOrigin(T *testing.T) {
+	T.Parallel()
+
+	cases := map[string]struct {
+		a, b string
+		want bool
+	}{
+		"different paths":            {a: "https://example.com/a", b: "https://example.com/b", want: true},
+		"host case":                  {a: "https://Example.com/", b: "https://example.com/", want: true},
+		"an explicit default port":   {a: "https://example.com:443/", b: "https://example.com/", want: true},
+		"an explicit port 80":        {a: "http://example.com:80/", b: "http://example.com/", want: true},
+		"the other scheme's default": {a: "https://example.com:80/", b: "https://example.com/", want: false},
+		"different schemes":          {a: "http://example.com/", b: "https://example.com/", want: false},
+		"different ports":            {a: "https://example.com:8443/", b: "https://example.com/", want: false},
+		"a subdomain":                {a: "https://api.example.com/", b: "https://example.com/", want: false},
+	}
+
+	for name, testCase := range cases {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a, err := url.Parse(testCase.a)
+			must.NoError(t, err)
+
+			b, err := url.Parse(testCase.b)
+			must.NoError(t, err)
+
+			test.EqOp(t, testCase.want, sameOrigin(a, b))
 		})
 	}
 }

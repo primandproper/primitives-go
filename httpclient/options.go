@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -29,6 +30,7 @@ type clientConfig struct {
 	// The middlewares, each held unattached until buildClient knows what it is
 	// wrapping. Nil means the client does not have that layer at all, rather
 	// than having one that does nothing.
+	authorization *authorizationTransport
 	responseCache *cacheTransport
 	breaker       *breakerTransport
 	retry         *retryTransport
@@ -161,10 +163,52 @@ func WithPillars(p *observability.Pillars) Option {
 // than building one, which is the seam for stubbing responses in tests or layering
 // custom middleware. The connection-pool options are ignored when it is set;
 // tracing, if enabled, still wraps it. A nil RoundTripper is ignored.
+//
+// Every layer this package installs sits above it, the response cache included,
+// so a credential this transport adds is invisible to WithHTTPCache: two
+// tenants' requests look identical to the cache, and one is served the other's
+// response. With a cache installed, supply the credential through
+// WithAuthorization, or name what it depends on with WithCachePartition.
 func WithTransport(transport http.RoundTripper) Option {
 	return func(c *clientConfig) {
 		if transport != nil {
 			c.transport = transport
+		}
+	}
+}
+
+// WithAuthorization sets the Authorization header of each request to what
+// credential returns for the request's context.
+//
+//	httpclient.WithAuthorization(func(ctx context.Context) (string, error) {
+//		token, err := tokens.For(ctx, tenantFrom(ctx))
+//		if err != nil {
+//			return "", err
+//		}
+//
+//		return "Bearer " + token, nil
+//	})
+//
+// The value is the whole header, scheme included. The empty string sends the
+// request without one. An error fails the request before anything is sent.
+//
+// It runs above the response cache, which is why it exists: the cache sees the
+// header and applies its rules for one, not storing the response by default and
+// keying it on the credential under WithCacheAuthorized. A credential added by a
+// transport handed to WithTransport gets neither.
+//
+// Being above the cache puts it above the retry loop too, so it runs once per
+// request, cache hits included, and every attempt carries the same credential.
+// It should therefore be cheap, and it must be safe for concurrent use.
+//
+// A request that already has an Authorization header keeps it. A redirect that
+// leaves the origin is followed without the credential, as http.Client does
+// with a header set on the request, so a host cannot collect it by being
+// redirected to. A nil function is ignored.
+func WithAuthorization(credential func(context.Context) (string, error)) Option {
+	return func(c *clientConfig) {
+		if credential != nil {
+			c.authorization = &authorizationTransport{credential: credential}
 		}
 	}
 }
@@ -258,6 +302,22 @@ func WithKeyedCircuitBreaker(breakers partitioned.KeyedCircuitBreaker, opts ...B
 //	    httpclient.WithHTTPCache(store, httpclient.WithCacheTTL(5*time.Minute)),
 //	)
 //
+// The cache decides from the request as it sees it, and a credential added below
+// it is invisible: one from a transport handed to WithTransport, or the
+// signature of a WithRequestSigning signer whose key depends on the context. If
+// that credential varies by tenant, the client serves one tenant's response to
+// another. Supply it through WithAuthorization, or separate the entries with
+// WithCachePartition, which is the one that works for a signature.
+// WithCacheKeyHeaders covers an identity already in the request's headers.
+//
+// A POST, PUT, PATCH, or DELETE answered with a 2xx or 3xx drops the stored GET
+// and HEAD for its URL, and for a Location or Content-Location on the same
+// origin, in every partition. Under WithCacheAuthorized, WithCachePartition, or
+// WithCacheKeyHeaders those entries are found with the store's DeleteByPrefix,
+// which for cache/redis scans the keyspace on every such write. Clients sharing
+// a store should share these options too: one with none of them deletes only
+// unpartitioned entries.
+//
 // The cache's own default expiry governs how long an entry is retained; the
 // freshness above governs when it must be revalidated. Retaining an entry past
 // its freshness is what makes a 304 possible, so a store configured to expire
@@ -298,6 +358,11 @@ func WithHTTPCache(store cache.Cache[CachedResponse], opts ...CacheOption) Optio
 // Below the rate limiter too, so a request the local limiter refused is never
 // signed at all. Signing costs a key resolution and an HMAC over the whole
 // body, and spending either on a request that will not be sent is waste.
+//
+// And below the response cache, which therefore cannot see who signed. If the
+// signer's key depends on the context, as with a per-tenant KeySourceFunc, a
+// client that also has WithHTTPCache serves one tenant's response to another
+// unless WithCachePartition returns what the key is chosen by.
 //
 // # The body
 //

@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 func TestResilienceNesting(T *testing.T) {
 	T.Parallel()
 
-	T.Run("wraps observability over cache over breaker over retry over rate limit over the base", func(t *testing.T) {
+	T.Run("wraps observability over authorization over cache over breaker over retry over rate limit over the base", func(t *testing.T) {
 		t.Parallel()
 
 		base := stubRoundTripper{}
@@ -28,6 +29,7 @@ func TestResilienceNesting(T *testing.T) {
 			WithRateLimit(&stubLimiter{allow: func(string) (bool, error) { return true, nil }}),
 			WithCircuitBreaker(closedBreaker()),
 			WithHTTPCache(cacheForTest(t)),
+			WithAuthorization(func(context.Context) (string, error) { return "Bearer token", nil }),
 			WithRetryPolicy(&immediatePolicy{attempts: 2}),
 		)
 
@@ -36,9 +38,13 @@ func TestResilienceNesting(T *testing.T) {
 		observed, ok := client.Transport.(*observedTransport)
 		must.True(t, ok)
 
+		// Above the cache, or the cache could not key on the credential.
+		authorizer, ok := observed.base.(*authorizationTransport)
+		must.True(t, ok)
+
 		// Above the breaker, because a hit is not a request: it reaches no
 		// wire, so it must not report an outcome to a circuit or spend a token.
-		responses, ok := observed.base.(*cacheTransport)
+		responses, ok := authorizer.base.(*cacheTransport)
 		must.True(t, ok)
 
 		breaker, ok := responses.base.(*breakerTransport)
