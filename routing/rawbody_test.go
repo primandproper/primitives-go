@@ -10,8 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/encoding"
 	httpx "github.com/primandproper/primitives-go/v3/errors/http"
 	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -522,6 +524,84 @@ func TestRouter_RawBodySpec(T *testing.T) {
 		body := requestBodyContent(t, r, "/orgs/{orgID}/users", "post")
 		must.MapContainsKey(t, body, "application/vnd.example.user+json")
 		must.MapLen(t, 1, body)
+	})
+}
+
+// plainEncoder is an encoder that does not report its content type.
+type plainEncoder struct{ encoding.ServerEncoderDecoder }
+
+func TestRouter_DecodedBodySpec(T *testing.T) {
+	T.Parallel()
+
+	build := func(t *testing.T, enc encoding.ServerEncoderDecoder, opts ...routing.Option) *routing.Router {
+		t.Helper()
+
+		r := routing.New(chi.NewBackend(&chi.Config{ServiceName: t.Name()}), enc)
+		routing.Post(r, "/orgs/{orgID:uint64}/users", func(_ context.Context, in createUserInput) (userOutput, error) {
+			return userOutput{ID: in.OrgID, Name: in.Name}, nil
+		}, append([]routing.Option{routing.WithEnvelope(false)}, opts...)...)
+		routing.Get(r, "/orgs/{orgID:uint64}", func(_ context.Context, in struct {
+			OrgID uint64 `path:"orgID"`
+		}) (userOutput, error) {
+			return userOutput{ID: in.OrgID}, nil
+		})
+		must.NoError(t, r.Err())
+
+		return r
+	}
+
+	T.Run("a decoded body is documented as the encoder's content type, which the route accepts", func(t *testing.T) {
+		t.Parallel()
+
+		r := build(t, encoding.NewServerEncoderDecoder(encoding.ContentTypeXML))
+
+		body := requestBodyContent(t, r, "/orgs/{orgID}/users", "post")
+		must.MapLen(t, 1, body)
+		must.MapContainsKey(t, body, "application/xml")
+
+		// The body keeps its schema and the operation its parameters.
+		media, _ := body["application/xml"].(map[string]any)
+		test.MapNotEmpty(t, media)
+		item, ok := r.Spec().Paths.MapOfPathItemValues["/orgs/{orgID}/users"]
+		must.True(t, ok)
+		test.SliceLen(t, 2, item.MapOfOperationValues["post"].Parameters)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orgs/7/users",
+			strings.NewReader(`<createUserInput><Name>Ada</Name></createUserInput>`))
+		req.Header.Set("Content-Type", "application/xml")
+		test.EqOp(t, http.StatusCreated, serveRaw(t, r, req).Code)
+	})
+
+	T.Run("a route with no body gains none", func(t *testing.T) {
+		t.Parallel()
+
+		r := build(t, encoding.NewServerEncoderDecoder(encoding.ContentTypeXML))
+
+		item, ok := r.Spec().Paths.MapOfPathItemValues["/orgs/{orgID}"]
+		must.True(t, ok)
+		test.Nil(t, item.MapOfOperationValues["get"].RequestBody)
+	})
+
+	T.Run("a route's own media type wins", func(t *testing.T) {
+		t.Parallel()
+
+		r := build(t, encoding.NewServerEncoderDecoder(encoding.ContentTypeXML,
+			encoding.WithAcceptedContentTypes(encoding.ContentTypeJSON)),
+			routing.WithRequestContentType("application/json"))
+
+		body := requestBodyContent(t, r, "/orgs/{orgID}/users", "post")
+		must.MapLen(t, 1, body)
+		test.MapContainsKey(t, body, "application/json")
+	})
+
+	T.Run("an encoder that reports no content type is documented as JSON", func(t *testing.T) {
+		t.Parallel()
+
+		r := build(t, plainEncoder{encoding.NewServerEncoderDecoder(encoding.ContentTypeXML)})
+
+		body := requestBodyContent(t, r, "/orgs/{orgID}/users", "post")
+		must.MapLen(t, 1, body)
+		test.MapContainsKey(t, body, "application/json")
 	})
 }
 

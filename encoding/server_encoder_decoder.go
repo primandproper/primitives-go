@@ -287,6 +287,15 @@ func (e *EncoderDecoder) DecodeRequest(ctx context.Context, req *http.Request, v
 	return d.Decode(v)
 }
 
+// ContentType is the content type this encoder speaks: the one it writes, and the
+// one it reads a request with no Content-Type header as.
+//
+// It is not part of ServerEncoderDecoder. The routing package looks for it on the
+// encoder it is given, to document request bodies as a type that encoder accepts.
+func (e *EncoderDecoder) ContentType() ContentType {
+	return e.contentType
+}
+
 // NewServerEncoderDecoder provides a ServerEncoderDecoder.
 //
 // As with NewClientEncoder, an unsupported ContentType is reported from every

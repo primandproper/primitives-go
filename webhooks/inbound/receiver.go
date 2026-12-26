@@ -136,17 +136,34 @@ func NewReceiver(verifier Verifier, publisher messagequeue.Publisher, opts ...Re
 // request body is opaque provider JSON whose schema this package does not know,
 // and a spec claiming otherwise would be documenting a shape nothing enforces.
 //
-// A receiver whose WithMaxBodyBytes is above routing.DefaultMaxRequestBody
-// registers with that bound, so the Router's own does not cut it short.
+// The route's body limit is the receiver's own, set with WithMaxBodyBytes, and
+// replaces the Router's whichever of the two is larger. The Router's would answer
+// an oversized delivery before the receiver saw it, leaving it out of the
+// receiver's metrics and logs. Middleware given here reads a body cut off at the
+// same limit, and answers for itself if it reads past it.
 //
 // POST only. Every provider here posts, and accepting other methods would
 // widen a public endpoint for no caller.
 func (r *Receiver) Mount(router *routing.Router, pattern string, middleware ...routing.Middleware) {
-	if r.maxBodyBytes > routing.DefaultMaxRequestBody {
-		router = router.MaxRequestBody(r.maxBodyBytes)
-	}
+	bounded := append([]routing.Middleware{r.boundBody}, middleware...)
 
-	router.Handle(http.MethodPost, pattern, r, middleware...)
+	router.MaxRequestBody(0).Handle(http.MethodPost, pattern, r, bounded...)
+}
+
+// boundBody cuts the request body off at the receiver's cap, for the middleware
+// that runs before the receiver.
+//
+// It is not routing.LimitRequestBody, which refuses a request on its declared
+// Content-Length alone. Here the receiver has to be the one to refuse, so that
+// the refusal is counted and logged.
+func (r *Receiver) boundBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		if req.Body != nil {
+			req.Body = http.MaxBytesReader(res, req.Body, r.maxBodyBytes)
+		}
+
+		next.ServeHTTP(res, req)
+	})
 }
 
 // ServeHTTP reads, verifies, publishes, and acks — in that order, and with
@@ -226,9 +243,9 @@ func (r *Receiver) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 // readBody reads the request body under the receiver's cap, distinguishing an
 // oversized body from an unreadable one.
 //
-// The cap is applied here rather than by a middleware because the bytes it
-// bounds are the bytes the signature is over: a limit applied somewhere the
-// verifier cannot see would silently verify a truncated payload.
+// The cap is applied here, and not only by the middleware Mount adds, because the
+// bytes it bounds are the bytes the signature is over: a limit applied somewhere
+// the verifier cannot see would silently verify a truncated payload.
 func (r *Receiver) readBody(res http.ResponseWriter, req *http.Request) ([]byte, error) {
 	if req.Body == nil {
 		return nil, nil

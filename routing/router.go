@@ -325,6 +325,19 @@ func (r *Router) encoderFor(contentType encoding.ContentType) encoding.ServerEnc
 	return r.encoders.get(contentType)
 }
 
+// decodedContentType is the media type a decoded request body is documented under
+// when the route does not name one: the encoder's own, since that is what the
+// Router will decode. An encoder that does not report one is documented as JSON.
+func (r *Router) decodedContentType() string {
+	if enc, ok := r.enc.(interface{ ContentType() encoding.ContentType }); ok {
+		if contentType := enc.ContentType(); contentType != "" {
+			return contentType.String()
+		}
+	}
+
+	return jsonContentType
+}
+
 // errorDescription is what every recorded request failure is described as,
 // whatever severity it lands at.
 const errorDescription = "handling request"
@@ -416,9 +429,9 @@ func (r *Router) recordError(ctx context.Context, op observability.Operation, er
 // client.
 //
 // A binding failure is normally sent as the status its code maps to, so a request
-// in a content type the encoder does not accept is a 415. The one exception is a body over the route's limit, which is a 413: an ErrorEncoder
-// that wants to answer it the same way finds an *http.MaxBytesError in the
-// chain.
+// in a content type the encoder does not accept is a 415. The one exception is a
+// body over the route's limit, which is a 413: an ErrorEncoder that wants to
+// answer it the same way finds an *http.MaxBytesError in the chain.
 func DefaultErrorBody(ctx context.Context, err error) (status int, body any) {
 	if be, ok := errors.AsType[*bindError](err); ok {
 		return be.httpStatus(), httpx.NewAPIErrorResponse(be.msg, be.code, detailsFromCtx(ctx))

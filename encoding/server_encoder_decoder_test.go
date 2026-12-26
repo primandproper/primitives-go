@@ -180,6 +180,18 @@ func TestServerEncoderDecoder_encodeResponse(T *testing.T) {
 	})
 }
 
+func TestServerEncoderDecoder_ContentType(T *testing.T) {
+	T.Parallel()
+
+	for _, ct := range ContentTypes {
+		T.Run(ct.String(), func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, ct, NewServerEncoderDecoder(ct).ContentType())
+		})
+	}
+}
+
 func TestServerEncoderDecoder_MustEncodeJSON(T *testing.T) {
 	T.Parallel()
 

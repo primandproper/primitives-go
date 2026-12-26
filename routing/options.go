@@ -97,9 +97,12 @@ func WithContentType(contentType encoding.ContentType) Option {
 // document arrives as "application/geo+json", and a spec that calls it
 // "application/json" sends every generated client the wrong Content-Type header.
 //
-// Unset, a decoded body is documented as the reflector's default
-// (application/json) and a raw one as application/octet-stream, which is what an
-// unparsed body with no declared media type is.
+// Unset, a decoded body is documented as the content type of the Router's encoder
+// and a raw one as application/octet-stream, which is what an unparsed body with
+// no declared media type is. The encoder's type is read from a ContentType()
+// encoding.ContentType method, which *encoding.EncoderDecoder has. An encoder
+// without one, such as a wrapper that does not forward it, is documented as
+// application/json.
 func WithRequestContentType(contentType string) Option {
 	return func(rc *routeConfig) { rc.requestContentType = contentType }
 }
