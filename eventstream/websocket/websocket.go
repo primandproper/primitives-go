@@ -3,13 +3,16 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/eventstream/internal/outbound"
 	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 )
@@ -24,11 +27,8 @@ var (
 const (
 	name = "websocket_stream"
 
-	defaultHeartbeatInterval = 30 * time.Second
-	defaultBufferSize        = 1024
-	incomingChannelBuffer    = 64
-	writeWait                = 10 * time.Second
-	// closeFrameWait is shorter than writeWait because the connection is being torn
+	incomingChannelBuffer = 64
+	// closeFrameWait is shorter than outbound.WriteWait because the connection is being torn
 	// down either way: a peer that cannot take a few bytes promptly is not worth
 	// holding a shutdown for.
 	closeFrameWait = time.Second
@@ -37,42 +37,47 @@ const (
 // Upgrader upgrades HTTP connections to WebSocket event streams.
 type Upgrader struct {
 	o11y              observability.Observer
+	overflows         metrics.Int64Counter
 	wsUpgrader        gorillawebsocket.Upgrader
 	heartbeatInterval time.Duration
+	maxMessageBytes   int64
 }
 
-// NewUpgrader creates a new WebSocket Upgrader.
+// NewUpgrader creates a new WebSocket Upgrader. A nil config takes every default.
+//
+// It does not validate cfg. A negative HeartbeatInterval disables the heartbeat, and
+// a negative MaxMessageBytes gets the default limit rather than none.
 func NewUpgrader(cfg *Config, opts ...Option) *Upgrader {
 	o := newOptions(opts)
 
-	heartbeat := defaultHeartbeatInterval
-	readBuf := defaultBufferSize
-	writeBuf := defaultBufferSize
-
-	var allowedOrigins []string
-
-	if cfg != nil {
-		if cfg.HeartbeatInterval > 0 {
-			heartbeat = cfg.HeartbeatInterval.Duration()
-		}
-		if cfg.ReadBufferSize > 0 {
-			readBuf = cfg.ReadBufferSize
-		}
-		if cfg.WriteBufferSize > 0 {
-			writeBuf = cfg.WriteBufferSize
-		}
-		allowedOrigins = cfg.AllowedOrigins
+	if cfg == nil {
+		cfg = &Config{}
 	}
+
+	resolved := cfg.WithDefaults()
+	o11y := observability.NewObserver(name, o.logger, o.tracerProvider)
 
 	return &Upgrader{
-		o11y: observability.NewObserver(name, o.logger, o.tracerProvider),
+		o11y:      o11y,
+		overflows: outbound.NewOverflowCounter(o.metricsProvider, name, o11y.Logger()),
 		wsUpgrader: gorillawebsocket.Upgrader{
-			ReadBufferSize:  readBuf,
-			WriteBufferSize: writeBuf,
-			CheckOrigin:     originChecker(allowedOrigins),
+			ReadBufferSize:  resolved.ReadBufferSize,
+			WriteBufferSize: resolved.WriteBufferSize,
+			CheckOrigin:     originChecker(resolved.AllowedOrigins),
 		},
-		heartbeatInterval: heartbeat,
+		heartbeatInterval: resolved.HeartbeatInterval.Duration(),
+		maxMessageBytes:   resolved.MaxMessageBytes,
 	}
+}
+
+// readLimit is the configured message limit, or fallback when there is none. The
+// WebSocket library reads zero and below as unlimited, so neither may reach it.
+func (u *Upgrader) readLimit(fallback int64) int64 {
+	if u.maxMessageBytes > 0 {
+		return u.maxMessageBytes
+	}
+
+	return fallback
 }
 
 // originChecker builds a CheckOrigin function. With no allowed origins configured
@@ -107,7 +112,9 @@ func (u *Upgrader) UpgradeToEventStream(w http.ResponseWriter, r *http.Request) 
 		return nil, errors.Wrap(err, "upgrading to websocket")
 	}
 
-	return newWSStream(conn, u.heartbeatInterval, u.o11y), nil
+	conn.SetReadLimit(u.readLimit(DefaultSendOnlyMaxMessageBytes))
+
+	return newWSStream(conn, u.heartbeatInterval, u.o11y, u.overflows), nil
 }
 
 // UpgradeToBidirectionalStream upgrades an HTTP connection to a bidirectional WebSocket event stream.
@@ -118,22 +125,23 @@ func (u *Upgrader) UpgradeToBidirectionalStream(w http.ResponseWriter, r *http.R
 		return nil, errors.Wrap(err, "upgrading to websocket")
 	}
 
-	return newBidirectionalWSStream(conn, u.heartbeatInterval, u.o11y), nil
+	conn.SetReadLimit(u.readLimit(DefaultBidirectionalMaxMessageBytes))
+
+	return newBidirectionalWSStream(conn, u.heartbeatInterval, u.o11y, u.overflows), nil
 }
 
 // wsStream is a unidirectional (send-only) WebSocket event stream.
 type wsStream struct {
 	o11y              observability.Observer
 	conn              *gorillawebsocket.Conn
+	queue             *outbound.Queue
 	heartbeatInterval *time.Ticker
-	done              chan struct{}
+	closeOnce         func() error
 	pongWait          time.Duration
-	mu                sync.Mutex
-	closed            bool
 }
 
-func newWSStream(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer) *wsStream {
-	s := newWSStreamBase(conn, heartbeat, o11y)
+func newWSStream(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer, overflows metrics.Int64Counter) *wsStream {
+	s := newWSStreamBase(conn, heartbeat, o11y, overflows)
 
 	// A send-only stream must still read to process control frames (pong/close)
 	// and to notice when the client goes away.
@@ -145,12 +153,13 @@ func newWSStream(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y obse
 // newWSStreamBase builds a wsStream and starts its heartbeat, but leaves reading
 // to the caller: the unidirectional stream runs readPump, while the bidirectional
 // stream reads in its own readLoop.
-func newWSStreamBase(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer) *wsStream {
+func newWSStreamBase(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer, overflows metrics.Int64Counter) *wsStream {
 	s := &wsStream{
-		conn: conn,
-		done: make(chan struct{}),
-		o11y: o11y,
+		conn:  conn,
+		queue: outbound.New(&connSink{conn: conn}, o11y.Logger(), overflows),
+		o11y:  o11y,
 	}
+	s.closeOnce = sync.OnceValue(s.close)
 
 	if heartbeat > 0 {
 		s.heartbeatInterval = time.NewTicker(heartbeat)
@@ -170,7 +179,8 @@ func newWSStreamBase(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y 
 func (s *wsStream) readPump() {
 	for {
 		if _, _, err := s.conn.ReadMessage(); err != nil {
-			if gorillawebsocket.IsUnexpectedCloseError(err, gorillawebsocket.CloseNormalClosure, gorillawebsocket.CloseGoingAway) {
+			if errors.Is(err, gorillawebsocket.ErrReadLimit) ||
+				gorillawebsocket.IsUnexpectedCloseError(err, gorillawebsocket.CloseNormalClosure, gorillawebsocket.CloseGoingAway) {
 				s.o11y.Logger().Error("reading from websocket", err)
 			}
 			_ = s.Close() //nolint:errcheck // cleanup on an already-failing connection
@@ -182,13 +192,11 @@ func (s *wsStream) readPump() {
 func (s *wsStream) heartbeatLoop() {
 	for {
 		select {
-		case <-s.done:
+		case <-s.queue.Done():
 			return
 		case <-s.heartbeatInterval.C:
-			s.mu.Lock()
-			_ = s.conn.SetWriteDeadline(time.Now().Add(writeWait)) //nolint:errcheck // best-effort; the WriteMessage below surfaces a dead conn
-			err := s.conn.WriteMessage(gorillawebsocket.PingMessage, nil)
-			s.mu.Unlock()
+			// WriteControl, unlike WriteMessage, may run alongside the queue's writer.
+			err := s.conn.WriteControl(gorillawebsocket.PingMessage, nil, time.Now().Add(outbound.WriteWait))
 			if err != nil {
 				s.o11y.Logger().Error("sending heartbeat ping", err)
 				// The connection is dead. Close the stream so `done` fires and the
@@ -200,24 +208,21 @@ func (s *wsStream) heartbeatLoop() {
 	}
 }
 
-// Send writes an event to the WebSocket connection as JSON.
+// Send queues an event for the client, encoded as JSON. It does not wait for the
+// client to take it.
 func (s *wsStream) Send(ctx context.Context, event *eventstream.Event) error {
 	_, op := s.o11y.BeginCustom(ctx, "ws_send")
 	defer op.End()
 
 	op.Set("event.type", event.Type)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return errors.New("stream closed")
+	frame, err := json.Marshal(event)
+	if err != nil {
+		return op.Error(err, "encoding event")
 	}
 
-	_ = s.conn.SetWriteDeadline(time.Now().Add(writeWait)) //nolint:errcheck // best-effort; the WriteJSON below surfaces a dead conn
-
-	if err := s.conn.WriteJSON(event); err != nil {
-		return op.Error(err, "writing event to websocket")
+	if err = s.queue.Send(ctx, frame); err != nil {
+		return op.Error(err, "queueing event")
 	}
 
 	return nil
@@ -225,22 +230,19 @@ func (s *wsStream) Send(ctx context.Context, event *eventstream.Event) error {
 
 // Done returns a channel that closes when the stream terminates.
 func (s *wsStream) Done() <-chan struct{} {
-	return s.done
+	return s.queue.Done()
 }
 
-// Close terminates the WebSocket stream, sending the peer a "going away" (1001)
-// close frame first so it can tell a deliberate close from a dropped connection.
-// The frame is best-effort, and Close does not wait for the peer to answer it.
+// Close terminates the WebSocket stream. It gives the client a moment to take what
+// is already queued, then sends a "going away" (1001) close frame so it can tell a
+// deliberate close from a dropped connection. The frame is best-effort, and Close
+// does not wait for the peer to answer it. Closing more than once is harmless.
 func (s *wsStream) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	return s.closeOnce()
+}
 
-	if s.closed {
-		return nil
-	}
-
-	s.closed = true
-	close(s.done)
+func (s *wsStream) close() error {
+	s.queue.Close()
 
 	if s.heartbeatInterval != nil {
 		s.heartbeatInterval.Stop()
@@ -252,7 +254,40 @@ func (s *wsStream) Close() error {
 		time.Now().Add(closeFrameWait),
 	)
 
-	return s.conn.Close()
+	// The queue closes the connection itself when a client stalls or a write fails.
+	if err := s.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+
+	return nil
+}
+
+// connSink writes frames to a WebSocket connection.
+type connSink struct {
+	conn *gorillawebsocket.Conn
+}
+
+func (s *connSink) Write(frame []byte) error {
+	_ = s.conn.SetWriteDeadline(time.Now().Add(outbound.WriteWait)) //nolint:errcheck // only records the deadline; WriteMessage surfaces a dead conn
+
+	return s.conn.WriteMessage(gorillawebsocket.TextMessage, frame)
+}
+
+// Interrupt closes the connection beneath any TLS rather than the TLS connection
+// itself. Closing that one first tries to send the client an alert, which waits up to
+// five seconds for a client that has stopped reading.
+func (s *connSink) Interrupt() {
+	conn := s.conn.NetConn()
+	for {
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+
+		conn = wrapper.NetConn()
+	}
+
+	_ = conn.Close() //nolint:errcheck // closing is what fails the write; there is nothing to do if it was closed already
 }
 
 // bidirectionalWSStream extends wsStream with receive capability.
@@ -261,9 +296,9 @@ type bidirectionalWSStream struct {
 	incoming chan *eventstream.Event
 }
 
-func newBidirectionalWSStream(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer) *bidirectionalWSStream {
+func newBidirectionalWSStream(conn *gorillawebsocket.Conn, heartbeat time.Duration, o11y observability.Observer, overflows metrics.Int64Counter) *bidirectionalWSStream {
 	s := &bidirectionalWSStream{
-		wsStream: newWSStreamBase(conn, heartbeat, o11y),
+		wsStream: newWSStreamBase(conn, heartbeat, o11y, overflows),
 		incoming: make(chan *eventstream.Event, incomingChannelBuffer),
 	}
 
@@ -281,6 +316,10 @@ func (s *bidirectionalWSStream) readLoop() {
 	for {
 		_, msg, err := s.conn.ReadMessage()
 		if err != nil {
+			if errors.Is(err, gorillawebsocket.ErrReadLimit) {
+				s.o11y.Logger().Error("reading from websocket", err)
+			}
+
 			return
 		}
 
@@ -301,7 +340,7 @@ func (s *bidirectionalWSStream) readLoop() {
 
 		select {
 		case s.incoming <- &event:
-		case <-s.done:
+		case <-s.queue.Done():
 			return
 		}
 	}

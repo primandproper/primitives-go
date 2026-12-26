@@ -217,7 +217,7 @@ func TestNotifier_AcceptConnection(T *testing.T) {
 	// return, and net/http recycle the response's buffered writer, while Send was
 	// still writing to it: a data race under -race, and a nil dereference in
 	// bufio.(*Writer).Flush without it. AcceptConnection now closes the stream
-	// before returning, which waits out an in-flight Send, so a publisher running
+	// before returning, which waits out a write in progress, so a publisher running
 	// flat out against clients that keep reconnecting has nothing to race.
 	T.Run("does not return while a publish is still writing", func(t *testing.T) {
 		t.Parallel()
@@ -431,3 +431,65 @@ type flushHookWriter struct {
 }
 
 func (w *flushHookWriter) Flush() { w.onFlush() }
+
+func TestNotifier_stalledClient(T *testing.T) {
+	T.Parallel()
+
+	for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		T.Run("does not delay the others, and is disconnected, over "+protocol, func(t *testing.T) {
+			t.Parallel()
+
+			n, err := NewNotifier(&Config{})
+			must.NoError(t, err)
+
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				test.EqOp(t, protocol, r.Proto)
+				_ = n.AcceptConnection(w, r, "test-channel", "member-1")
+			}))
+			server.EnableHTTP2 = protocol == "HTTP/2.0"
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { _ = n.Close() })
+
+			open := func(want int) *http.Response {
+				req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
+				must.NoError(t, reqErr)
+
+				resp, doErr := server.Client().Do(req)
+				must.NoError(t, doErr)
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				waitForStreams(t, n, want)
+
+				return resp
+			}
+
+			// Never read from.
+			open(1)
+			reader := bufio.NewReader(open(2).Body)
+
+			event := &async.Event{Type: "big", Data: json.RawMessage(`"` + strings.Repeat("x", 16<<10) + `"`)}
+
+			var overflow error
+			for range 2000 {
+				start := time.Now()
+				publishErr := n.Publish(t.Context(), "test-channel", event)
+				test.Less(t, 2*time.Second, time.Since(start))
+
+				// The type, data and blank lines of one event.
+				for range 3 {
+					_, readErr := reader.ReadString('\n')
+					must.NoError(t, readErr)
+				}
+
+				if publishErr != nil {
+					overflow = publishErr
+
+					break
+				}
+			}
+
+			must.ErrorIs(t, overflow, eventstream.ErrSendQueueFull)
+			waitForStreams(t, n, 1)
+		})
+	}
+}

@@ -72,10 +72,25 @@ information to make. The value is advisory in the other direction too: it is wha
 a conforming client is told to use, a non-browser client is free to ignore it,
 and nothing here observes whether it was honored.
 
+# A client that falls behind is disconnected
+
+Send queues an event and returns; a goroutine belonging to the stream does the
+writing. A nil error means the event was queued, not that it arrived. The queue
+holds 256 events. One more than that closes the stream, fails the Send with
+eventstream.ErrSendQueueFull, and adds to the sse_stream_queue_overflows
+counter that WithMetricsProvider enables. So does a write that takes longer than ten
+seconds or fails, except that nothing is counted. In every case Done fires, and the
+client has to reconnect.
+
+The ten seconds apply to each write, and no deadline is left set between them. They
+replace http.Server.WriteTimeout from the first event on, so that setting no longer
+ends a stream that is receiving events. Middleware that wraps the ResponseWriter
+has to implement Unwrap for the deadline to be set at all.
+
 # There is no keepalive, and no comment frame
 
 Nothing is written when there are no events. A client that has gone away is
-discovered on the next Send, and an idle connection is at the mercy of whatever
+discovered on the next write, and an idle connection is at the mercy of whatever
 proxy timeout sits in front of it — this package sends no comment frames and no
 pings, and Done fires from the request's own context rather than from any
 liveness check. The websocket sibling pings on an interval and closes a stream
@@ -111,21 +126,21 @@ No "id:" field is emitted. A client reconnecting therefore has no Last-Event-ID
 to send and no way to ask for what it missed; a stream resumes as a new one from
 the present moment.
 
-Close cancels the stream's context so Done fires and the handler unblocks. It
-writes nothing to the client, which learns of the close when the response body
-ends.
+Close fires Done so the handler unblocks, and gives the client a second to take
+what is already queued. It writes nothing else to the client, which learns of the
+close when the response body ends.
 
 # The handler must Close the stream before it returns
 
 A stream writes to the handler's http.ResponseWriter, and net/http reclaims that
 writer as soon as the handler returns: its buffer goes back into a pool and can
-be handed to the next connection. Done firing does not mean every Send has
-finished — a Send that checked the stream a moment before the client went away
-is still writing — so a handler that returns on Done alone can leave that Send
-writing into a recycled buffer, which is one client's bytes in another client's
-response, or a crash.
+be handed to the next connection. Done firing does not mean the stream has
+finished writing — an event picked up a moment before the client went away is
+still on its way out — so a handler that returns on Done alone can leave that
+write going into a recycled buffer, which is one client's bytes in another
+client's response, or a crash.
 
-Close is the barrier. It waits for a Send already in progress to return, and
+Close is the barrier. It waits for a write already in progress to end, and
 every Send after it returns an error without writing, so a handler that closes
 the stream before returning hands net/http a writer nothing is touching:
 
@@ -137,7 +152,8 @@ the stream before returning hands net/http a writer nothing is touching:
 
 	<-stream.Done()
 
-Close waits on Send, so a Send blocked on a slow client holds the handler open
-until that write finishes or fails.
+A write blocked on a stalled client is cut off after a second, so Close does not
+hold the handler open for longer than that. Where the ResponseWriter does not
+support deadlines the write cannot be cut off, and Close waits until it fails.
 */
 package sse

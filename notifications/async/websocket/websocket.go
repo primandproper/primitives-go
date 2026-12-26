@@ -18,8 +18,8 @@ const (
 	o11yName = "async_notifications_websocket"
 
 	// closeTimeout bounds how long Close waits for connections to finish closing.
-	// A stream's Close waits for a Send in progress, and a Send to a client that has
-	// stopped reading blocks until its own write deadline.
+	// A stream's Close gives a client that is behind a moment to catch up before
+	// cutting it off.
 	closeTimeout = 5 * time.Second
 )
 
@@ -46,20 +46,18 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 
 	o := newOptions(opts)
 
-	wsCfg := &eswebsocket.Config{
-		HeartbeatInterval: cfg.HeartbeatInterval,
-		ReadBufferSize:    cfg.ReadBufferSize,
-		WriteBufferSize:   cfg.WriteBufferSize,
-	}
-
 	return &Notifier{
 		o11y:     observability.NewObserver(o11yName, o.logger, o.tracerProvider),
-		upgrader: eswebsocket.NewUpgrader(wsCfg, eswebsocket.WithLogger(o.logger), eswebsocket.WithTracerProvider(o.tracerProvider)),
+		upgrader: eswebsocket.NewUpgrader(cfg.eventStreamConfig(), eswebsocket.WithLogger(o.logger), eswebsocket.WithTracerProvider(o.tracerProvider), eswebsocket.WithMetricsProvider(o.metricsProvider)),
 		manager:  eventstream.NewStreamManager[eventstream.EventStream](eventstream.WithTracerProvider(o.tracerProvider), eventstream.WithLogger(o.logger)),
 	}, nil
 }
 
 // Publish sends an event to all connected clients on the given channel.
+//
+// It queues the event for each client and does not wait for any of them, so a client
+// that has stopped reading delays nobody. One whose queue fills is disconnected, and
+// has to reconnect.
 //
 // One client's failure does not stop the others: every connection on the channel
 // is attempted, and the joined per-client failures come back from here, so a

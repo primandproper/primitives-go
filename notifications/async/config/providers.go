@@ -56,9 +56,9 @@ func NewAsyncNotifier(ctx context.Context, cfg *Config, opts ...Option) (async.A
 	case ProviderAbly:
 		notifier, err = ably.NewNotifier(cfg.Ably, ably.WithLogger(logger), ably.WithTracerProvider(tracerProvider), ably.WithMetricsProvider(metricsProvider))
 	case ProviderWebSocket:
-		notifier, err = asyncws.NewNotifier(cfg.WebSocket, asyncws.WithLogger(logger), asyncws.WithTracerProvider(tracerProvider))
+		notifier, err = asyncws.NewNotifier(cfg.WebSocket, asyncws.WithLogger(logger), asyncws.WithTracerProvider(tracerProvider), asyncws.WithMetricsProvider(metricsProvider))
 	case ProviderSSE:
-		notifier, err = asyncsse.NewNotifier(cfg.SSE, asyncsse.WithLogger(logger), asyncsse.WithTracerProvider(tracerProvider))
+		notifier, err = asyncsse.NewNotifier(cfg.SSE, asyncsse.WithLogger(logger), asyncsse.WithTracerProvider(tracerProvider), asyncsse.WithMetricsProvider(metricsProvider))
 	case ProviderNoop:
 		// Only by name. An unset provider never reaches here — SelectProvider
 		// refuses it, because "notify nobody, forever" is a decision somebody

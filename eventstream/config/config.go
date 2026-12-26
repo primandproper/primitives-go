@@ -53,8 +53,26 @@ var providers = []string{ProviderSSE, ProviderWebSocket}
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct.
+// WithDefaults returns a copy of cfg with its WebSocket block's unset fields given
+// their defaults. It never modifies cfg, and an absent block stays absent.
+func (cfg Config) WithDefaults() Config {
+	if cfg.WebSocket != nil {
+		resolved := cfg.WebSocket.WithDefaults()
+		cfg.WebSocket = &resolved
+	}
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return resolved.validate(ctx)
+}
+
+// validate checks a config whose defaults have already been applied.
+func (cfg *Config) validate(ctx context.Context) error {
 	provider := cfgnorm.Provider(cfg.Provider)
 
 	return validation.ValidateStructWithContext(ctx, cfg,
@@ -101,7 +119,7 @@ func prepare(ctx context.Context, cfg *Config) (string, error) {
 // NewEventStreamUpgrader provides an EventStreamUpgrader based on configuration.
 func NewEventStreamUpgrader(ctx context.Context, cfg *Config, opts ...Option) (eventstream.EventStreamUpgrader, error) {
 	o := newOptions(opts)
-	logger, tracerProvider := o.logger, o.tracerProvider
+	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
 	provider, err := prepare(ctx, cfg)
 	if err != nil {
@@ -113,11 +131,11 @@ func NewEventStreamUpgrader(ctx context.Context, cfg *Config, opts ...Option) (e
 		// The caller's own sse options come last, so one naming a logger or a
 		// tracer provider replaces what this package derived from its options.
 		return sse.NewUpgrader(append(
-			[]sse.Option{sse.WithLogger(logger), sse.WithTracerProvider(tracerProvider)},
+			[]sse.Option{sse.WithLogger(logger), sse.WithTracerProvider(tracerProvider), sse.WithMetricsProvider(metricsProvider)},
 			o.sseOptions...,
 		)...), nil
 	case ProviderWebSocket:
-		return websocket.NewUpgrader(cfg.WebSocket, websocket.WithLogger(logger), websocket.WithTracerProvider(tracerProvider)), nil
+		return websocket.NewUpgrader(cfg.WebSocket, websocket.WithLogger(logger), websocket.WithTracerProvider(tracerProvider), websocket.WithMetricsProvider(metricsProvider)), nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "eventstream provider %q", cfg.Provider)
 	}
@@ -126,7 +144,7 @@ func NewEventStreamUpgrader(ctx context.Context, cfg *Config, opts ...Option) (e
 // NewBidirectionalEventStreamUpgrader provides a BidirectionalEventStreamUpgrader based on configuration.
 func NewBidirectionalEventStreamUpgrader(ctx context.Context, cfg *Config, opts ...Option) (eventstream.BidirectionalEventStreamUpgrader, error) {
 	o := newOptions(opts)
-	logger, tracerProvider := o.logger, o.tracerProvider
+	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
 	provider, err := prepare(ctx, cfg)
 	if err != nil {
@@ -137,7 +155,7 @@ func NewBidirectionalEventStreamUpgrader(ctx context.Context, cfg *Config, opts 
 	case ProviderSSE:
 		return nil, errors.New("SSE does not support bidirectional event streams")
 	case ProviderWebSocket:
-		return websocket.NewUpgrader(cfg.WebSocket, websocket.WithLogger(logger), websocket.WithTracerProvider(tracerProvider)), nil
+		return websocket.NewUpgrader(cfg.WebSocket, websocket.WithLogger(logger), websocket.WithTracerProvider(tracerProvider), websocket.WithMetricsProvider(metricsProvider)), nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "eventstream provider %q", cfg.Provider)
 	}

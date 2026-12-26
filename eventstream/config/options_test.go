@@ -56,7 +56,7 @@ func TestOptions(T *testing.T) {
 
 		test.Eq(t, pillars.Logger, o.logger)
 		test.Eq(t, pillars.TracerProvider, o.tracerProvider)
-		// MetricsProvider is not a dependency this package takes — see Option.
+		test.Eq(t, pillars.MetricsProvider, o.metricsProvider)
 	})
 
 	T.Run("a nil Pillars attaches nothing", func(t *testing.T) {
