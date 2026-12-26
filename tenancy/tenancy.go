@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"database/sql"
 	"database/sql/driver"
+	"encoding"
 	"encoding/json"
+	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -45,10 +49,12 @@ type Scope struct {
 }
 
 var (
-	_ driver.Valuer    = Scope{}
-	_ sql.Scanner      = (*Scope)(nil)
-	_ json.Marshaler   = Scope{}
-	_ json.Unmarshaler = (*Scope)(nil)
+	_ driver.Valuer              = Scope{}
+	_ sql.Scanner                = (*Scope)(nil)
+	_ json.Marshaler             = Scope{}
+	_ json.Unmarshaler           = (*Scope)(nil)
+	_ encoding.BinaryMarshaler   = Scope{}
+	_ encoding.BinaryUnmarshaler = (*Scope)(nil)
 )
 
 // Of returns the scope owned by ownerID.
@@ -71,8 +77,9 @@ func Of(ownerID string) Scope {
 // It matches only itself. A global row is not visible to a tenant scope and a
 // tenant's rows are not visible here, so an application whose events are global
 // passes Global everywhere and gets the behavior it had before the dimension
-// existed — because Global's stored identifier is the empty string, which is
-// what a scope column defaults to.
+// existed: every row it writes stores the empty string, Global's identifier, and
+// every read filters on it. The store binds that on each write. A scope column
+// has no default to fill it in.
 func Global() Scope {
 	return Scope{known: true}
 }
@@ -105,6 +112,15 @@ func (s Scope) Validate() error {
 // Scope is not global — it is undecided.
 func (s Scope) IsGlobal() bool {
 	return s.known && s.owner == ""
+}
+
+// IsZero reports whether the scope is unset. Global is not zero.
+//
+// Encoders call it to decide what to leave out: yaml.v3 for omitempty,
+// encoding/json for omitzero. Without it yaml.v3 looks only at exported fields,
+// of which Scope has none, and omits every scope with no error.
+func (s Scope) IsZero() bool {
+	return !s.known
 }
 
 // Owner returns the identifier this scope names, which is what goes in a scope
@@ -212,6 +228,113 @@ func (s *Scope) UnmarshalJSON(data []byte) error {
 	}
 
 	*s = FromOwner(owner)
+
+	return nil
+}
+
+// The first byte of a binary-encoded scope, naming which of the three states it
+// is. These are stored in caches, so their values must not change.
+const (
+	binaryUnset  byte = 0
+	binaryGlobal byte = 1
+	binaryOwned  byte = 2
+)
+
+// MarshalBinary encodes the scope as one tag byte, followed by the owner's ID
+// when there is one.
+//
+// Scope's fields are unexported, so an encoder reflecting over it sees an empty
+// struct. CBOR, the cache's default codec, wrote that empty struct and read it
+// back as the unset scope with no error. CBOR and gob both honor
+// encoding.BinaryMarshaler; see authorization.PermissionSet for the same fix.
+//
+// There is deliberately no MarshalText beside it: text has no spelling for the
+// unset scope that differs from Global's.
+func (s Scope) MarshalBinary() ([]byte, error) {
+	switch {
+	case !s.known:
+		return []byte{binaryUnset}, nil
+	case s.owner == "":
+		return []byte{binaryGlobal}, nil
+	default:
+		return append([]byte{binaryOwned}, s.owner...), nil
+	}
+}
+
+// UnmarshalBinary decodes a scope encoded by MarshalBinary. Anything
+// MarshalBinary does not produce is an error, and leaves the scope as it was.
+//
+// CBOR calls this only for a byte string. A cache entry written before Scope had
+// MarshalBinary holds an empty map instead, and still decodes to the unset scope
+// with no error. Flush such entries, or change the cache's namespace.
+func (s *Scope) UnmarshalBinary(data []byte) error {
+	if len(data) == 0 {
+		return platformerrors.New("binary-decoding tenancy scope: no data")
+	}
+
+	tag, owner := data[0], string(data[1:])
+
+	switch {
+	case tag == binaryUnset && owner == "":
+		*s = Scope{}
+	case tag == binaryGlobal && owner == "":
+		*s = Global()
+	case tag == binaryOwned && owner != "":
+		*s = Of(owner)
+	default:
+		return platformerrors.Newf("binary-decoding tenancy scope: tag %d with a %d-byte owner", tag, len(owner))
+	}
+
+	return nil
+}
+
+// MarshalYAML renders the scope as MarshalJSON does: null when unset, "" for
+// Global, and the owner's ID otherwise.
+//
+// An owner containing a newline is double-quoted. yaml.v3 would otherwise write
+// it as a block scalar, which it does not always read back as the same string:
+// "\n" came back as "", which is Global.
+func (s Scope) MarshalYAML() (any, error) {
+	var rendered any
+
+	switch {
+	case !s.known:
+		// Left nil, which is null.
+	case strings.Contains(s.owner, "\n"):
+		rendered = &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Value: s.owner}
+	default:
+		rendered = s.owner
+	}
+
+	return rendered, nil
+}
+
+// UnmarshalYAML reads the rendering MarshalYAML produces: null is the unset
+// scope, "" is Global, and any other string is that owner. As in JSON, a value
+// that is not a string is an error, so an owner's ID that YAML reads as a number
+// has to be quoted.
+//
+// yaml.v3 does not call this for a null, and leaves a struct it is decoding into
+// as it was. Decode into a fresh value, or a null keeps the scope already there.
+//
+// It takes a function rather than a *yaml.Node, which yaml.v3 also accepts, so
+// that no YAML library's type appears in this package's API.
+func (s *Scope) UnmarshalYAML(unmarshal func(any) error) error {
+	// Into an any, because decoding into a string would accept a number or a
+	// boolean as its source text.
+	var value any
+	if err := unmarshal(&value); err != nil {
+		return platformerrors.Wrap(err, "unmarshaling tenancy scope")
+	}
+
+	switch owner := value.(type) {
+	case nil:
+		*s = Scope{}
+	case string:
+		*s = FromOwner(owner)
+	default:
+		return platformerrors.Newf("unmarshaling tenancy scope: want a string or null, got %T", value)
+	}
 
 	return nil
 }
