@@ -125,7 +125,7 @@ func (rp *RelyingParty) BeginRegistration(
 		return nil, rp.failed(ctx, op.Error(err, "beginning webauthn registration"))
 	}
 
-	if err = rp.save(ctx, op, session); err != nil {
+	if err = rp.save(ctx, op, CeremonyRegistration, session); err != nil {
 		return nil, err
 	}
 
@@ -203,7 +203,7 @@ func (rp *RelyingParty) BeginLogin(
 		return nil, rp.failed(ctx, op.Error(err, "beginning webauthn login"))
 	}
 
-	if err = rp.save(ctx, op, session); err != nil {
+	if err = rp.save(ctx, op, CeremonyLogin, session); err != nil {
 		return nil, err
 	}
 
@@ -217,7 +217,16 @@ func (rp *RelyingParty) BeginLogin(
 // application is expected to write back: a count that goes backwards is how a
 // cloned authenticator announces itself, and nothing can notice that unless the
 // last one was stored.
-func (rp *RelyingParty) FinishLogin(ctx context.Context, user User, r *http.Request) (*Credential, error) {
+//
+// The options given to BeginLogin are not a guarantee about the assertion that
+// arrives here. An endpoint whose policy depends on one passes the matching
+// FinishOption; see the package documentation.
+func (rp *RelyingParty) FinishLogin(
+	ctx context.Context,
+	user User,
+	r *http.Request,
+	opts ...FinishOption,
+) (*Credential, error) {
 	ctx, op := rp.o11y.Begin(ctx)
 	defer op.End()
 	defer op.Time(ctx, nil, rp.instruments.Latency)()
@@ -229,12 +238,17 @@ func (rp *RelyingParty) FinishLogin(ctx context.Context, user User, r *http.Requ
 		return nil, rp.failed(ctx, op.Error(err, "parsing webauthn assertion response"))
 	}
 
-	return rp.validateLogin(ctx, op, user, parsed)
+	return rp.validateLogin(ctx, op, user, parsed, opts)
 }
 
 // FinishLoginBody is FinishLogin for a caller holding the assertion response as
 // bytes rather than as an HTTP request.
-func (rp *RelyingParty) FinishLoginBody(ctx context.Context, user User, body io.Reader) (*Credential, error) {
+func (rp *RelyingParty) FinishLoginBody(
+	ctx context.Context,
+	user User,
+	body io.Reader,
+	opts ...FinishOption,
+) (*Credential, error) {
 	ctx, op := rp.o11y.Begin(ctx)
 	defer op.End()
 	defer op.Time(ctx, nil, rp.instruments.Latency)()
@@ -250,17 +264,17 @@ func (rp *RelyingParty) FinishLoginBody(ctx context.Context, user User, body io.
 		return nil, rp.failed(ctx, op.Error(err, "parsing webauthn assertion response"))
 	}
 
-	return rp.validateLogin(ctx, op, user, parsed)
+	return rp.validateLogin(ctx, op, user, parsed, opts)
 }
 
 // BeginDiscoverableLogin issues the assertion options for a login where the
 // user is not known yet — the passkey names them — and stores the ceremony's
 // state.
 //
-// The ceremony state it stores carries no user handle, and FinishDiscoverable
-// Login refuses a session that does. That is the library's check, and it is
-// what stops a discoverable assertion being answered against a ceremony that
-// was begun for somebody in particular.
+// The ceremony state it stores is marked as a discoverable login's, and
+// FinishDiscoverableLogin refuses any other. That is what stops a discoverable
+// assertion being answered against a ceremony that was begun for somebody in
+// particular.
 func (rp *RelyingParty) BeginDiscoverableLogin(
 	ctx context.Context,
 	opts ...LoginOption,
@@ -276,7 +290,7 @@ func (rp *RelyingParty) BeginDiscoverableLogin(
 		return nil, rp.failed(ctx, op.Error(err, "beginning discoverable webauthn login"))
 	}
 
-	if err = rp.save(ctx, op, session); err != nil {
+	if err = rp.save(ctx, op, CeremonyDiscoverableLogin, session); err != nil {
 		return nil, err
 	}
 
@@ -290,10 +304,14 @@ func (rp *RelyingParty) BeginDiscoverableLogin(
 // handler resolves the raw credential ID and user handle the authenticator
 // returned into a User. It is the application's, because only the application
 // knows where its credentials are stored, and it is called once per ceremony.
+//
+// As with FinishLogin, what the endpoint requires of the assertion is stated
+// here, with FinishOptions, rather than left to BeginDiscoverableLogin's.
 func (rp *RelyingParty) FinishDiscoverableLogin(
 	ctx context.Context,
 	handler DiscoverableUserHandler,
 	r *http.Request,
+	opts ...FinishOption,
 ) (user User, credential *Credential, err error) {
 	ctx, op := rp.o11y.Begin(ctx)
 	defer op.End()
@@ -306,7 +324,7 @@ func (rp *RelyingParty) FinishDiscoverableLogin(
 		return nil, nil, rp.failed(ctx, op.Error(err, "parsing webauthn assertion response"))
 	}
 
-	return rp.validateDiscoverableLogin(ctx, op, handler, parsed)
+	return rp.validateDiscoverableLogin(ctx, op, handler, parsed, opts)
 }
 
 // FinishDiscoverableLoginBody is FinishDiscoverableLogin for a caller holding
@@ -315,6 +333,7 @@ func (rp *RelyingParty) FinishDiscoverableLoginBody(
 	ctx context.Context,
 	handler DiscoverableUserHandler,
 	body io.Reader,
+	opts ...FinishOption,
 ) (user User, credential *Credential, err error) {
 	ctx, op := rp.o11y.Begin(ctx)
 	defer op.End()
@@ -331,7 +350,7 @@ func (rp *RelyingParty) FinishDiscoverableLoginBody(
 		return nil, nil, rp.failed(ctx, op.Error(err, "parsing webauthn assertion response"))
 	}
 
-	return rp.validateDiscoverableLogin(ctx, op, handler, parsed)
+	return rp.validateDiscoverableLogin(ctx, op, handler, parsed, opts)
 }
 
 // createCredential is the half of FinishRegistration that both entry points
@@ -346,12 +365,12 @@ func (rp *RelyingParty) createCredential(
 		return nil, rp.failed(ctx, op.Error(ErrNilUser, "finishing webauthn registration"))
 	}
 
-	session, err := rp.consume(ctx, op, parsed.Response.CollectedClientData.Challenge)
+	session, err := rp.consume(ctx, op, CeremonyRegistration, parsed.Response.CollectedClientData.Challenge)
 	if err != nil {
 		return nil, err
 	}
 
-	credential, err := rp.webauthn.CreateCredential(user, *session, parsed)
+	credential, err := rp.webauthn.CreateCredential(user, session.SessionData, parsed)
 	if err != nil {
 		return nil, rp.failed(ctx, op.Error(err, "verifying webauthn attestation"))
 	}
@@ -365,19 +384,24 @@ func (rp *RelyingParty) validateLogin(
 	op observability.Operation,
 	user User,
 	parsed *protocol.ParsedCredentialAssertionData,
+	opts []FinishOption,
 ) (*Credential, error) {
 	if user == nil {
 		return nil, rp.failed(ctx, op.Error(ErrNilUser, "finishing webauthn login"))
 	}
 
-	session, err := rp.consume(ctx, op, parsed.Response.CollectedClientData.Challenge)
+	session, err := rp.consume(ctx, op, CeremonyLogin, parsed.Response.CollectedClientData.Challenge)
 	if err != nil {
 		return nil, err
 	}
 
-	credential, err := rp.webauthn.ValidateLogin(user, *session, parsed)
+	credential, err := rp.webauthn.ValidateLogin(user, session.SessionData, parsed)
 	if err != nil {
 		return nil, rp.failed(ctx, op.Error(err, "verifying webauthn assertion"))
+	}
+
+	if err = check(credential, opts); err != nil {
+		return nil, rp.failed(ctx, op.Error(err, "checking what the webauthn login requires"))
 	}
 
 	return credential, nil
@@ -390,25 +414,38 @@ func (rp *RelyingParty) validateDiscoverableLogin(
 	op observability.Operation,
 	handler DiscoverableUserHandler,
 	parsed *protocol.ParsedCredentialAssertionData,
+	opts []FinishOption,
 ) (user User, credential *Credential, err error) {
 	if handler == nil {
 		return nil, nil, rp.failed(ctx, op.Error(ErrNilHandler, "finishing discoverable webauthn login"))
 	}
 
-	session, err := rp.consume(ctx, op, parsed.Response.CollectedClientData.Challenge)
+	session, err := rp.consume(ctx, op, CeremonyDiscoverableLogin, parsed.Response.CollectedClientData.Challenge)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	if user, credential, err = rp.webauthn.ValidatePasskeyLogin(handler, *session, parsed); err != nil {
+	if user, credential, err = rp.webauthn.ValidatePasskeyLogin(handler, session.SessionData, parsed); err != nil {
 		return nil, nil, rp.failed(ctx, op.Error(err, "verifying discoverable webauthn assertion"))
+	}
+
+	if err = check(credential, opts); err != nil {
+		return nil, nil, rp.failed(ctx, op.Error(err, "checking what the discoverable webauthn login requires"))
 	}
 
 	return user, credential, nil
 }
 
-// save stores a ceremony's state for as long as the ceremony has left to run.
-func (rp *RelyingParty) save(ctx context.Context, op observability.Operation, session *SessionData) error {
+// save stores a ceremony's state, marked with the kind of ceremony it is, for
+// as long as the ceremony has left to run.
+func (rp *RelyingParty) save(
+	ctx context.Context,
+	op observability.Operation,
+	ceremony Ceremony,
+	issued *gowebauthn.SessionData,
+) error {
+	session := &SessionData{SessionData: *issued, Ceremony: ceremony}
+
 	op.Set(challengeKey, session.Challenge)
 
 	if err := rp.store.Save(ctx, session, rp.ttl(session)); err != nil {
@@ -419,15 +456,18 @@ func (rp *RelyingParty) save(ctx context.Context, op observability.Operation, se
 }
 
 // consume reads a ceremony's state back and removes it, so that the challenge
-// cannot be answered twice.
+// cannot be answered twice, and refuses it if it was issued for another kind of
+// ceremony than the one being finished. The refusal comes after the removal, so
+// a mismatched attempt burns the challenge.
 //
-// The failure here is the ordinary one — an expired ceremony, a challenge this
+// A failure to consume is the ordinary one — an expired ceremony, a challenge this
 // server never issued, a response replayed a second time — and it is recorded
 // rather than merely returned, because those three are indistinguishable to the
 // caller by design and only the log says which happened.
 func (rp *RelyingParty) consume(
 	ctx context.Context,
 	op observability.Operation,
+	ceremony Ceremony,
 	challenge string,
 ) (*SessionData, error) {
 	op.Set(challengeKey, challenge)
@@ -435,6 +475,10 @@ func (rp *RelyingParty) consume(
 	session, err := rp.store.Consume(ctx, challenge)
 	if err != nil {
 		return nil, rp.failed(ctx, op.Error(err, "consuming webauthn ceremony session"))
+	}
+
+	if session.Ceremony != ceremony {
+		return nil, rp.failed(ctx, op.Error(ErrCeremonyMismatch, "matching webauthn ceremony session"))
 	}
 
 	return session, nil
@@ -445,8 +489,8 @@ func (rp *RelyingParty) consume(
 // It is taken from the deadline the library stamped rather than from the
 // configured timeout, so that a per-ceremony option that shortens or lengthens
 // the ceremony moves its stored state with it. The configured timeout is the
-// fallback for a session with no deadline, which is what a caller building this
-// package's SessionStore into their own go-webauthn configuration can produce.
+// fallback for a session whose deadline is already behind it, so that the
+// refusal is the ceremony's at its finish rather than the store's at its begin.
 //
 // A deadline that has exactly arrived is no deadline: a ceremony stored for
 // zero is a ceremony every store refuses, so the boundary falls on the side of

@@ -41,6 +41,7 @@ func testSession(challenge string) *webauthn.SessionData {
 		RelyingPartyID: "example.com",
 		UserID:         []byte("user-handle"),
 		Expires:        time.Now().UTC().Add(time.Minute),
+		Ceremony:       webauthn.CeremonyLogin,
 	}
 }
 

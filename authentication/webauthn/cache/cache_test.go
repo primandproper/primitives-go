@@ -110,8 +110,41 @@ func TestSessionStore_Save(T *testing.T) {
 		test.ErrorIs(t, store.Save(ctx, &webauthn.SessionData{}, time.Minute), webauthn.ErrChallengeRequired)
 		test.ErrorIs(t, store.Save(ctx, testSession("unstored"), 0), webauthn.ErrNonPositiveTTL)
 
+		kindless := testSession("unstored")
+		kindless.Ceremony = ""
+		test.ErrorIs(t, store.Save(ctx, kindless, time.Minute), webauthn.ErrUnknownCeremony)
+
 		_, getErr := c.Get(ctx, "unstored")
 		test.ErrorIs(t, getErr, cache.ErrNotFound)
+	})
+}
+
+// The memory cache the rest of these tests use never serializes, so what a
+// networked provider does to a session is asked of the codec directly. The
+// library's half and this module's half both have to survive it.
+func TestSessionStore_codec(T *testing.T) {
+	T.Parallel()
+
+	T.Run("the default codec keeps the whole session", func(t *testing.T) {
+		t.Parallel()
+
+		codec := cache.NewDefaultCodec[webauthn.SessionData]()
+		want := testSession("encoded")
+
+		encoded, err := codec.Encode(want)
+		must.NoError(t, err)
+
+		got, err := codec.Decode(encoded)
+		must.NoError(t, err)
+
+		test.EqOp(t, want.Ceremony, got.Ceremony)
+		test.EqOp(t, want.Challenge, got.Challenge)
+		test.EqOp(t, want.RelyingPartyID, got.RelyingPartyID)
+		test.Eq(t, want.UserID, got.UserID)
+		test.Eq(t, want.AllowedCredentialIDs, got.AllowedCredentialIDs)
+		test.EqOp(t, want.UserVerification, got.UserVerification)
+		test.True(t, want.Expires.Equal(got.Expires),
+			test.Sprintf("encoded %v, decoded %v", want.Expires, got.Expires))
 	})
 }
 
@@ -268,5 +301,6 @@ func testSession(challenge string) *webauthn.SessionData {
 		AllowedCredentialIDs: [][]byte{[]byte("credential-one")},
 		UserVerification:     protocol.VerificationPreferred,
 		Expires:              time.Now().UTC().Add(time.Minute),
+		Ceremony:             webauthn.CeremonyLogin,
 	}
 }
