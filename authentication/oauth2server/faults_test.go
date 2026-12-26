@@ -230,46 +230,6 @@ func TestServer_StoreFailures(T *testing.T) {
 		test.EqOp(t, "", reg.ClientID)
 	})
 
-	T.Run("/revoke answers 200 to a store it cannot read", func(t *testing.T) {
-		t.Parallel()
-
-		faults := newFaultStore()
-		h := newStoreHarness(t, faults)
-
-		reg := h.registerConfidential()
-		tokens := h.exchange(reg)
-
-		faults.breaks(methodGetAccessToken, errStoreDown)
-		faults.breaks(methodGetRefreshToken, errStoreDown)
-
-		// RFC 7009 §2.2 gives this endpoint one answer, and a broken store does
-		// not earn it a second one: a 500 here would let a caller tell a
-		// database outage apart from a token that does not exist.
-		test.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, tokens.AccessToken, ""))
-	})
-
-	T.Run("/revoke answers 200 when the revocation itself fails", func(t *testing.T) {
-		t.Parallel()
-
-		faults := newFaultStore()
-		h := newStoreHarness(t, faults)
-
-		reg := h.registerConfidential()
-		tokens := h.exchange(reg)
-
-		faults.breaks(methodRevokeAccessToken, errStoreDown)
-
-		test.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, tokens.AccessToken, ""))
-
-		// And the token is still live, which is exactly why the failure has to
-		// be recorded somewhere: the client has been told nothing.
-		faults.heals(methodRevokeAccessToken)
-
-		token, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
-		must.NoError(t, err)
-		test.EqOp(t, reg.ClientID, token.ClientID)
-	})
-
 	T.Run("Authenticate reports a broken store rather than an unknown token", func(t *testing.T) {
 		t.Parallel()
 
@@ -382,10 +342,153 @@ func TestServer_StoreBlips(T *testing.T) {
 		reg := h.registerConfidential()
 		faults.breaks(methodDeleteClient, errStoreDown)
 
-		// Unlike /revoke there is no protocol forcing one answer here, and a
+		// A failed deletion is an error for the same reason a failed /revoke is: a
 		// deployment told a client is gone when it is not has every session it
 		// issued still live.
 		test.ErrorIs(t, h.server.DeleteClient(t.Context(), reg.ClientID), errStoreDown)
+	})
+}
+
+// A /revoke the store could not make is a 503, per RFC 7009 §2.2.1: "the client
+// must assume the token still exists and may retry after a reasonable delay". A
+// 200 would have the client discard a token that still works. The 503 is no
+// oracle for whether a token exists, because the outage does not depend on the
+// token presented.
+func TestServer_RevokeStoreFailures(T *testing.T) {
+	T.Parallel()
+
+	const (
+		accessToken  = "access_token"
+		refreshToken = "refresh_token"
+	)
+
+	for name, tc := range map[string]struct {
+		present string
+		hint    string
+		broken  []storeMethod
+	}{
+		"client registration read":                      {present: refreshToken, hint: refreshToken, broken: []storeMethod{methodGetClient}},
+		"refresh token read":                            {present: refreshToken, hint: refreshToken, broken: []storeMethod{methodGetRefreshToken}},
+		"refresh token read after an access token miss": {present: refreshToken, broken: []storeMethod{methodGetRefreshToken}},
+		"access token read":                             {present: accessToken, broken: []storeMethod{methodGetAccessToken}},
+		"both reads":                                    {present: accessToken, broken: []storeMethod{methodGetAccessToken, methodGetRefreshToken}},
+		"family revocation":                             {present: refreshToken, hint: refreshToken, broken: []storeMethod{methodRevokeFamily}},
+		"access token revocation":                       {present: accessToken, broken: []storeMethod{methodRevokeAccessToken}},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			faults := newFaultStore()
+			h, logger, spans := newObservedHarness(t, faults)
+
+			reg := h.registerConfidential()
+			tokens := h.exchange(reg)
+
+			presented := tokens.AccessToken
+			if tc.present == refreshToken {
+				presented = tokens.RefreshToken
+			}
+
+			for _, method := range tc.broken {
+				faults.breaks(method, errStoreDown)
+			}
+
+			res := h.revokeResponse(reg.ClientID, reg.ClientSecret, presented, tc.hint)
+			must.EqOp(t, http.StatusServiceUnavailable, res.StatusCode)
+			test.EqOp(t, "5", res.Header.Get("Retry-After"))
+			test.EqOp(t, "no-store", res.Header.Get("Cache-Control"))
+			test.EqOp(t, "", readBody(t, res))
+
+			errored := logger.at(logging.ErrorLevel)
+			must.SliceNotEmpty(t, errored)
+			test.ErrorIs(t, errored[0].err, errStoreDown)
+			test.SliceNotEmpty(t, spans.errored())
+
+			for _, method := range tc.broken {
+				faults.heals(method)
+			}
+
+			// The response told the truth: whichever token was presented, it
+			// is still live.
+			_, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+			must.NoError(t, err)
+
+			_, err = faults.GetRefreshToken(t.Context(), oauth2server.Hash(tokens.RefreshToken))
+			must.NoError(t, err)
+
+			// And the retry it asked for works.
+			res = h.revokeResponse(reg.ClientID, reg.ClientSecret, presented, tc.hint)
+			must.EqOp(t, http.StatusOK, res.StatusCode)
+			test.EqOp(t, "", res.Header.Get("Retry-After"))
+
+			_, err = h.server.Authenticate(t.Context(), tokens.AccessToken)
+			test.ErrorIs(t, err, oauth2server.ErrNotFound)
+
+			if tc.present == refreshToken {
+				_, err = faults.GetRefreshToken(t.Context(), oauth2server.Hash(tokens.RefreshToken))
+				test.ErrorIs(t, err, oauth2server.ErrNotFound)
+			}
+		})
+	}
+
+	T.Run("a failed lookup does not matter once the other one revokes the token", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+
+		faults.breaks(methodGetAccessToken, errStoreDown)
+
+		// No hint, so the access token lookup runs first and fails.
+		test.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, tokens.RefreshToken, ""))
+
+		faults.heals(methodGetAccessToken)
+
+		_, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+		test.ErrorIs(t, err, oauth2server.ErrNotFound)
+	})
+
+	T.Run("a record gone by the time it is written is a 200", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+
+		reg := h.registerConfidential()
+		tokens := h.exchange(reg)
+
+		faults.breaks(methodRevokeAccessToken, oauth2server.ErrNotFound)
+		faults.breaks(methodRevokeFamily, oauth2server.ErrNotFound)
+
+		test.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, tokens.AccessToken, accessToken))
+		test.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, tokens.RefreshToken, refreshToken))
+	})
+
+	T.Run("tokens there is nothing to revoke for are all the same empty 200", func(t *testing.T) {
+		t.Parallel()
+
+		h := newStoreHarness(t, newFaultStore())
+
+		reg, other := h.registerConfidential(), h.registerConfidential()
+		revoked, foreign := h.exchange(reg), h.exchange(other)
+
+		must.EqOp(t, http.StatusOK, h.revoke(reg.ClientID, reg.ClientSecret, revoked.RefreshToken, refreshToken))
+
+		for _, token := range []string{
+			"not-a-token",
+			revoked.AccessToken, revoked.RefreshToken,
+			foreign.AccessToken, foreign.RefreshToken,
+		} {
+			for _, hint := range []string{"", accessToken, refreshToken} {
+				res := h.revokeResponse(reg.ClientID, reg.ClientSecret, token, hint)
+				test.EqOp(t, http.StatusOK, res.StatusCode)
+				test.EqOp(t, "", res.Header.Get("Retry-After"))
+				test.EqOp(t, "", readBody(t, res))
+			}
+		}
 	})
 }
 
