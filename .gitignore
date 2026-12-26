@@ -48,3 +48,7 @@ TODO.md
 
 # rapid writes a failing case here; pin it as an example test instead
 testdata/rapid/
+
+# local agent tooling: Claude Code worktrees and settings, Archon workflows
+/.claude/
+/.archon/
