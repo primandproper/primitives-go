@@ -41,6 +41,11 @@ answer that with a panic. Each handler is also exported on its own, so a
 deployment that binds a separate operational listener gives the same answers
 this server would have.
 
+The readiness body names each component and its status, and nothing about why one
+is down: the route is unauthenticated and a driver's error text names internal
+hosts and users. The reason is in the registry's log. WithVerboseReadiness puts it
+in the body too, for a private listener.
+
 Version is separate from the probes because it carries a different decision, not
 just a different answer: the commit a process is running is useful to an
 operator and is also information about the deployment, so exposing it on a public

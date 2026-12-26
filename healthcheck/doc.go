@@ -13,5 +13,11 @@ That is what the observability options are for, and they are worth setting. A
 registry with none still answers the probe correctly and tells nobody: a service
 flapping in and out of a load balancer's rotation leaves a trail of JSON bodies
 read by whatever polled it and nothing in any of the three pillars.
+
+Probes are usually anonymous, so they must not be a way to load the dependencies
+they ask about. Concurrent calls to CheckAll share one run, and its results are
+served for WithMinInterval afterwards (DefaultMinInterval unless set). Each check
+is bounded by WithCheckTimeout, and one that panics or overruns is reported down
+rather than taking the process or the probe with it.
 */
 package healthcheck

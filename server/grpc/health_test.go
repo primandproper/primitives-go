@@ -41,6 +41,21 @@ func (c *flakyChecker) fail(err error) {
 	c.err = err
 }
 
+// cancellingChecker hangs its caller up in the middle of the check, and holds the
+// check open until its own timeout so the run cannot finish first.
+type cancellingChecker struct {
+	cancel context.CancelFunc
+}
+
+func (c *cancellingChecker) Name() string { return "database" }
+
+func (c *cancellingChecker) Check(ctx context.Context) error {
+	c.cancel()
+	<-ctx.Done()
+
+	return ctx.Err()
+}
+
 // recordingStream is the server side of a Watch, collecting what was sent until
 // its context is cancelled.
 type recordingStream struct {
@@ -175,7 +190,8 @@ func TestHealthService_Watch(T *testing.T) {
 
 		checker := &flakyChecker{name: "database"}
 
-		registry := newHealthRegistry(t)
+		// No minimum interval, so every poll of the watch sees the checker.
+		registry := newHealthRegistry(t, healthcheck.WithMinInterval(0))
 		registry.Register(checker)
 
 		svc := &healthService{registry: registry, interval: time.Millisecond}
@@ -208,6 +224,24 @@ func TestHealthService_Watch(T *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for the watch to end")
 		}
+	})
+
+	T.Run("a client hanging up during a check is a cancellation, not a status change", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// The registry answers a caller that has gone with "down", which must not
+		// be mistaken for news about the service.
+		registry := newHealthRegistry(t)
+		registry.Register(&cancellingChecker{cancel: cancel})
+
+		stream := newRecordingStream(ctx)
+
+		err := NewHealthService(registry).Watch(&grpc_health_v1.HealthCheckRequest{}, stream)
+		test.EqOp(t, codes.Canceled, status.Code(err))
+		test.EqOp(t, 0, len(stream.sent))
 	})
 
 	T.Run("an unknown service streams SERVICE_UNKNOWN instead of failing", func(t *testing.T) {
@@ -259,10 +293,10 @@ func TestNewGRPCServer_health(T *testing.T) {
 }
 
 // newHealthRegistry builds an uninstrumented health registry for a test.
-func newHealthRegistry(t *testing.T) *healthcheck.CheckerRegistry {
+func newHealthRegistry(t *testing.T, opts ...healthcheck.Option) *healthcheck.CheckerRegistry {
 	t.Helper()
 
-	registry, err := healthcheck.NewRegistry()
+	registry, err := healthcheck.NewRegistry(opts...)
 	must.NoError(t, err)
 
 	return registry

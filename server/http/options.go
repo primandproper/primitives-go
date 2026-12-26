@@ -12,11 +12,12 @@ import (
 type Option func(*options)
 
 type options struct {
-	logger         logging.Logger
-	tracerProvider tracing.Provider
-	healthRegistry healthcheck.Registry
-	serviceName    string
-	versionRoute   bool
+	logger           logging.Logger
+	tracerProvider   tracing.Provider
+	healthRegistry   healthcheck.Registry
+	serviceName      string
+	versionRoute     bool
+	verboseReadiness bool
 }
 
 func newOptions(opts []Option) *options {
@@ -73,4 +74,14 @@ func WithHealthRegistry(registry healthcheck.Registry) Option {
 // service exposing it on a public listener says so rather than inheriting it.
 func WithVersionEndpoint() Option {
 	return func(o *options) { o.versionRoute = true }
+}
+
+// WithVerboseReadiness includes each failing component's error text in
+// ReadinessPath's body, which otherwise carries names and statuses only.
+//
+// That text is whatever the dependency's driver said, and it routinely names
+// internal hosts, users and databases. The probe routes are unauthenticated, so
+// this is for a server or handler bound to a private listener.
+func WithVerboseReadiness() Option {
+	return func(o *options) { o.verboseReadiness = true }
 }
