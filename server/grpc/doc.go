@@ -95,7 +95,9 @@ streaming methods it does not serve.
 # Shutdown
 
 Shutdown drains in-flight RPCs until ctx is done, then stops hard and reports
-ctx's error, so a caller can tell a clean drain from a forced one.
+ctx's error, so a caller can tell a clean drain from a forced one. Cancelling the
+context given to Serve does the same, bounded by Config.ShutdownTimeout, and
+Serve returns when the drain is over.
 
 grpc-go's GracefulStop does not drain calls served through ServeHTTP: it closes
 their transports, which cancels the call and discards its response. Shutdown
