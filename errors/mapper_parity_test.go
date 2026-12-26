@@ -6,6 +6,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
 	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	grpcerrors "github.com/primandproper/primitives-go/v3/errors/grpc"
 	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
@@ -40,6 +41,7 @@ import (
 var mappedSentinels = []error{
 	database.ErrUserAlreadyExists,
 	circuitbreaking.ErrCircuitBroken,
+	encoding.ErrUnsupportedContentType,
 	platformerrors.ErrPermissionDenied,
 	platformerrors.ErrResourceInUse,
 	platformerrors.ErrQuotaExhausted,

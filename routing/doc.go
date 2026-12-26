@@ -106,11 +106,14 @@ bound ones. A RawBody field receives it unparsed:
 		routing.WithRequestContentType("application/geo+json"),
 		routing.WithMaxRequestBody(4<<20))
 
-Every route's body can be bounded, raw or decoded, by WithMaxRequestBody for one
-route or WithDefaultMaxRequestBody for all of them; a request over the bound is
-answered 413 without the handler running. A RawBody route with no bound of its
-own gets DefaultRawBodyLimit, because nothing else between the socket and the
-handler's []byte forms an opinion about how much to read.
+A decoded body has to arrive in a content type the Router's encoder accepts: its
+own, or no Content-Type header at all, unless encoding.WithAcceptedContentTypes
+adds more. Anything else is answered 415.
+
+Every route's body is bounded, raw or decoded, at DefaultMaxRequestBody. Change it
+with WithMaxRequestBody for one route or WithDefaultMaxRequestBody for all of
+them; zero is no bound. A request over the bound is answered 413 without the
+handler running.
 
 Every route means the Handle ones too. Those have no binding step to enforce a
 bound in, so the Router's default is applied to them as middleware, outside the

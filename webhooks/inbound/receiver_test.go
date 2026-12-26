@@ -337,6 +337,30 @@ func TestReceiver_Mount(T *testing.T) {
 		// POST only. Accepting other methods would widen a public endpoint for no caller.
 		test.EqOp(t, http.StatusMethodNotAllowed, do(t, server, http.MethodGet, nil).StatusCode)
 	})
+
+	T.Run("a bound above the router's default is honored", func(t *testing.T) {
+		t.Parallel()
+
+		var published []*Delivery
+
+		receiver, err := NewReceiver(&stubVerifier{provider: "acme"}, capturingPublisher(nil, &published),
+			WithMaxBodyBytes(4*routing.DefaultMaxRequestBody))
+		must.NoError(t, err)
+
+		router := routing.New(
+			chi.NewBackend(&chi.Config{ServiceName: t.Name()}),
+			encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON),
+		)
+
+		receiver.Mount(router, "/webhooks/acme")
+
+		server := httptest.NewServer(router.Handler())
+		t.Cleanup(server.Close)
+
+		body := bytes.Repeat([]byte("a"), int(2*routing.DefaultMaxRequestBody))
+		test.EqOp(t, http.StatusNoContent, do(t, server, http.MethodPost, body).StatusCode)
+		test.SliceLen(t, 1, published)
+	})
 }
 
 // do sends one request to the mounted endpoint and returns the response, body already closed.

@@ -14,7 +14,9 @@ import (
 )
 
 // Decode reads all of r and unmarshals it into a T as content type ct — any encoding the encoding
-// package supports (JSON, XML, TOML, YAML, Emoji). It builds a one-off encoder internally.
+// package supports (JSON, XML, TOML, YAML, CBOR). It builds a one-off encoder internally.
+//
+// JSON fields T has no place for are ignored, and data after the first JSON value is an error.
 func Decode[T any](ctx context.Context, r io.Reader, ct encoding.ContentType) (T, error) {
 	var v T
 

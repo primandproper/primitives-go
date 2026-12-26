@@ -58,7 +58,8 @@ func register[In, Out any](r *Router, method, pattern string, h Handler[In, Out]
 		rc.operationID = defaultOperationID(method, plain)
 	}
 
-	plan.maxBody = resolveMaxRequestBody(rc, plan.rawBody != nil)
+	// Zero or less is no bound.
+	plan.maxBody = max(rc.maxRequestBody, 0)
 
 	r.recordOperation(method, plain, rc, new(In), responseStructure[Out](rc.envelope), plan.rawBody != nil)
 
@@ -66,25 +67,6 @@ func register[In, Out any](r *Router, method, pattern string, h Handler[In, Out]
 	r.backend.Handle(method, plain, handler)
 
 	return &Route{Method: method, Path: plain, OperationID: rc.operationID}
-}
-
-// resolveMaxRequestBody settles the route's request-body bound: what it or its
-// Router asked for, or DefaultRawBodyLimit for a raw body nobody bounded. Zero
-// is no bound.
-func resolveMaxRequestBody(rc *routeConfig, raw bool) int64 {
-	if !rc.maxRequestBodySet {
-		if raw {
-			return DefaultRawBodyLimit
-		}
-
-		return 0
-	}
-
-	if rc.maxRequestBody < 0 {
-		return 0
-	}
-
-	return rc.maxRequestBody
 }
 
 // LimitRequestBody bounds a request body at n bytes, as middleware, for a route

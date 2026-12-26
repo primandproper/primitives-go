@@ -1,7 +1,6 @@
 package encoding
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +9,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/observability"
 
-	"github.com/keith-turner/ecoji/v2"
 	"github.com/shoenig/test"
-	"github.com/shoenig/test/must"
 )
 
 // newRecordingClientEncoder builds an Encoder with a RecordingObserver
@@ -66,10 +63,6 @@ func Test_clientEncoder_Unmarshal(T *testing.T) {
 		"cbor": {
 			contentType: ContentTypeCBOR,
 			expected:    "\xa1dnamedname",
-		},
-		"emoji": {
-			contentType: ContentTypeEmoji,
-			expected:    "🍃🧁🌆🙍☔🌾🐯🦮💆🚂🚕🏏🧔✊🀄🏏☔🌊🥈🐾👥♓🙌🀄🀄🍧🦖📓♿😱🦨🐶🀄☕\n",
 		},
 	}
 
@@ -175,16 +168,6 @@ func Test_clientEncoder_Encode(T *testing.T) {
 
 		test.Error(t, e.Encode(ctx, nil, &broken{Name: json.Number(t.Name())}))
 	})
-
-	T.Run("with emoji encode error", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		e := NewClientEncoder(ContentTypeEmoji)
-
-		var b bytes.Buffer
-		test.Error(t, e.Encode(ctx, &b, make(chan int)))
-	})
 }
 
 func Test_clientEncoder_EncodeReader(T *testing.T) {
@@ -212,38 +195,6 @@ func Test_clientEncoder_EncodeReader(T *testing.T) {
 		actual, err := e.EncodeReader(ctx, &broken{Name: json.Number(t.Name())})
 		test.Error(t, err)
 		test.Nil(t, actual)
-	})
-}
-
-func Test_marshalEmoji(T *testing.T) {
-	T.Parallel()
-
-	T.Run("with un-encodable data", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := marshalEmoji(make(chan int))
-		test.Error(t, err)
-	})
-}
-
-func Test_unmarshalEmoji(T *testing.T) {
-	T.Parallel()
-
-	T.Run("with invalid ecoji data", func(t *testing.T) {
-		t.Parallel()
-
-		var dest example
-		test.Error(t, unmarshalEmoji([]byte("not valid ecoji data"), &dest))
-	})
-
-	T.Run("with valid ecoji but invalid gob data", func(t *testing.T) {
-		t.Parallel()
-
-		var buf bytes.Buffer
-		must.NoError(t, ecoji.EncodeV2(bytes.NewReader([]byte("not valid gob data")), &buf, 76))
-
-		var dest example
-		test.Error(t, unmarshalEmoji(buf.Bytes(), &dest))
 	})
 }
 

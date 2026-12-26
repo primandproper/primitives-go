@@ -136,9 +136,16 @@ func NewReceiver(verifier Verifier, publisher messagequeue.Publisher, opts ...Re
 // request body is opaque provider JSON whose schema this package does not know,
 // and a spec claiming otherwise would be documenting a shape nothing enforces.
 //
+// A receiver whose WithMaxBodyBytes is above routing.DefaultMaxRequestBody
+// registers with that bound, so the Router's own does not cut it short.
+//
 // POST only. Every provider here posts, and accepting other methods would
 // widen a public endpoint for no caller.
 func (r *Receiver) Mount(router *routing.Router, pattern string, middleware ...routing.Middleware) {
+	if r.maxBodyBytes > routing.DefaultMaxRequestBody {
+		router = router.MaxRequestBody(r.maxBodyBytes)
+	}
+
 	router.Handle(http.MethodPost, pattern, r, middleware...)
 }
 

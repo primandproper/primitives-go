@@ -10,6 +10,9 @@ import (
 //
 // The zero ContentType means JSON, so callers with nothing to say about the
 // encoding can pass it and get the obvious default.
+//
+// JSON is decoded strictly: an unknown field is an error, and so is anything but
+// whitespace after the first value. Encoder.Unmarshal ignores unknown fields.
 func Decode(data []byte, ct ContentType, dest any) error {
 	if ct == "" {
 		ct = ContentTypeJSON
@@ -59,7 +62,7 @@ func MustEncodeJSON(data any) []byte {
 	return MustEncode(data, ContentTypeJSON)
 }
 
-// DecodeJSON decodes JSON data into dest.
+// DecodeJSON decodes JSON data into dest, as strictly as Decode does.
 func DecodeJSON(data []byte, dest any) error {
 	return Decode(data, ContentTypeJSON, dest)
 }
