@@ -31,26 +31,57 @@ type (
 		ID       tokens.KeyID
 	}
 
-	// Ring is a set of keys, one of them current.
+	// VerifyRing is a set of keys tokens are verified under. It has no current
+	// key, because only minting needs one.
+	VerifyRing[K any] struct {
+		parses *metrics.OperationSet
+		byID   map[tokens.KeyID]*Key[K]
+	}
+
+	// Ring is a VerifyRing with one of its keys current.
 	Ring[K any] struct {
-		parses  *metrics.OperationSet
-		byID    map[tokens.KeyID]*Key[K]
+		*VerifyRing[K]
 		current *Key[K]
 	}
 )
 
-// New builds a Ring from keys, passing each one's material through build, which
-// also decides whether its length is acceptable.
+// New builds a Ring from keys, which are handled as NewVerifyRing describes.
+// current has to name one of them.
+func New[M, K any](
+	name string,
+	current tokens.KeyID,
+	keys map[tokens.KeyID]M,
+	build func(M) (K, error),
+	metricsProvider metrics.Provider,
+) (*Ring[K], error) {
+	ring, err := NewVerifyRing(name, keys, build, metricsProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	if current == "" {
+		return nil, errors.Wrap(errors.ErrEmptyInputParameter, "current token key ID")
+	}
+
+	currentKey, ok := ring.byID[current]
+	if !ok {
+		return nil, errors.Wrapf(errors.ErrUnrecognizedInputValue, "current token key ID %q is not in the keyset", current)
+	}
+
+	return &Ring[K]{VerifyRing: ring, current: currentKey}, nil
+}
+
+// NewVerifyRing builds a VerifyRing from keys, passing each one's material
+// through build, which also decides whether it is acceptable.
 //
 // name is the provider's instrument prefix. The parse metrics are recorded under
 // name + "_parse".
-func New[K any](
+func NewVerifyRing[M, K any](
 	name string,
-	current tokens.KeyID,
-	keys tokens.Keyset,
-	build func(tokens.SigningKey) (K, error),
+	keys map[tokens.KeyID]M,
+	build func(M) (K, error),
 	metricsProvider metrics.Provider,
-) (*Ring[K], error) {
+) (*VerifyRing[K], error) {
 	if len(keys) == 0 {
 		return nil, errors.Wrap(errors.ErrEmptyInputParameter, "token keyset")
 	}
@@ -82,21 +113,12 @@ func New[K any](
 		}
 	}
 
-	if current == "" {
-		return nil, errors.Wrap(errors.ErrEmptyInputParameter, "current token key ID")
-	}
-
-	currentKey, ok := byID[current]
-	if !ok {
-		return nil, errors.Wrapf(errors.ErrUnrecognizedInputValue, "current token key ID %q is not in the keyset", current)
-	}
-
 	parses, err := metrics.NewOperationSet(metricsProvider, name+"_parse")
 	if err != nil {
 		return nil, err
 	}
 
-	return &Ring[K]{byID: byID, current: currentKey, parses: parses}, nil
+	return &VerifyRing[K]{byID: byID, parses: parses}, nil
 }
 
 // Current returns the key new tokens are minted under.
@@ -109,7 +131,7 @@ func (r *Ring[K]) Current() *Key[K] {
 //
 // id comes from a token that has not been authenticated, so it is not put in the
 // error.
-func (r *Ring[K]) Select(id tokens.KeyID) (*Key[K], error) {
+func (r *VerifyRing[K]) Select(id tokens.KeyID) (*Key[K], error) {
 	key, ok := r.byID[id]
 	if !ok {
 		return nil, tokens.ErrUnknownKeyID
@@ -119,7 +141,7 @@ func (r *Ring[K]) Select(id tokens.KeyID) (*Key[K], error) {
 }
 
 // Latency is the histogram parses are timed into.
-func (r *Ring[K]) Latency() metrics.Float64Histogram {
+func (r *VerifyRing[K]) Latency() metrics.Float64Histogram {
 	return r.parses.Latency
 }
 
@@ -129,7 +151,7 @@ func (r *Ring[K]) Latency() metrics.Float64Histogram {
 // key is nil for a parse that selected none, which is counted without a key ID.
 // Labeling it with the ID the token gave would let anyone who can send a token
 // create as many time series as they like.
-func (r *Ring[K]) CountParse(ctx context.Context, key *Key[K], err error) {
+func (r *VerifyRing[K]) CountParse(ctx context.Context, key *Key[K], err error) {
 	var opts []metric.AddOption
 	if key != nil {
 		opts = append(opts, key.attrs)
