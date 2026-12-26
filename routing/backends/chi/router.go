@@ -23,7 +23,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
-	servertiming "github.com/mitchellh/go-server-timing"
 )
 
 var _ routing.Backend = (*Backend)(nil)
@@ -58,9 +57,6 @@ func buildChiMux(
 		chimiddleware.CleanPath,
 		chimiddleware.Timeout(httpmw.MaxTimeout),
 		httpmw.CORS(o11y, cfg.ValidDomains, cfg.EnableCORSForLocalhost),
-		func(next http.Handler) http.Handler {
-			return servertiming.Middleware(next, nil)
-		},
 	)
 
 	mux.Use(stack...)

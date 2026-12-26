@@ -56,7 +56,6 @@ require (
 	github.com/luna-duclos/instrumentedsql v1.1.3
 	github.com/mailgun/mailgun-go/v4 v4.23.0
 	github.com/mailjet/mailjet-apiv3-go/v4 v4.0.8
-	github.com/mitchellh/go-server-timing v1.0.1
 	github.com/modelcontextprotocol/go-sdk v1.6.1
 	github.com/mozilla-ai/any-llm-go v0.9.0
 	github.com/mssola/useragent v1.0.0
@@ -218,7 +217,6 @@ require (
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
-	github.com/golang/gddo v0.0.0-20210115222349-20d68f94ee1f // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect

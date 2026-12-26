@@ -10,7 +10,6 @@ import (
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
-	servertiming "github.com/mitchellh/go-server-timing"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -29,8 +28,8 @@ type StackConfig struct {
 // Standard returns the ordered middleware the stdlib, httprouter and gin
 // backends install around their mux: request ID and real client IP first (so
 // logs and spans see them), then recovery, OpenTelemetry tracing/metrics,
-// request logging, a request timeout, CORS, and server-timing. The slice is
-// ordered outermost-first for Chain.
+// request logging, a request timeout, and CORS. The slice is ordered
+// outermost-first for Chain.
 //
 // The chi backend builds the same order itself, because two of the steps differ
 // for it: otelMiddleware below is otelchi there, and chi adds CleanPath, which
@@ -49,9 +48,6 @@ func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler
 		Logging(o11y, cfg.SilenceRouteLogging),
 		chimiddleware.Timeout(MaxTimeout),
 		CORS(o11y, cfg.ValidDomains, cfg.EnableCORSForLocalhost),
-		func(next http.Handler) http.Handler {
-			return servertiming.Middleware(next, nil)
-		},
 	}
 }
 
