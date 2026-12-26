@@ -188,12 +188,26 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, roundTripErr = t.base.RoundTrip(attempt) //nolint:bodyclose // ownership passes to the next attempt or to the caller
 		if roundTripErr != nil {
 			// A transport error means no answer at all — a dial failure, a
-			// reset, a timeout. Those are the failures retrying exists for.
-			return platformerrors.Wrap(roundTripErr, "sending request")
+			// reset, a timeout. Those are the failures retrying exists for. A
+			// dial guard's refusal is this client's own answer, and asking again
+			// gets the same one.
+			roundTripErr = platformerrors.Wrap(roundTripErr, "sending request")
+			if errors.Is(roundTripErr, ErrAddressRefused) {
+				return retry.Unretryable(roundTripErr)
+			}
+
+			return roundTripErr
 		}
 
 		return t.classify(ctx, req, resp)
 	})
+
+	// Every attempt hands its body to the base transport, which closes it. A
+	// policy that never made one, because the context was already done, leaves
+	// that to this transport.
+	if attempts == 0 {
+		closeRequestBody(req)
+	}
 
 	// A policy that returns without ever running the operation would otherwise
 	// yield (nil, nil), which no http.Client is prepared for.

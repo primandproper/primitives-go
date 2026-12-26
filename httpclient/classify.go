@@ -63,12 +63,18 @@ type OutcomeClassifier func(resp *http.Response, err error) Outcome
 // a circuit against a host that is perfectly well — and then keep it tripped,
 // since the refusals continue whether or not the host recovers.
 //
+// So is a request a dial guard refused, which did not reach the host either: a
+// caller-supplied URL that names an internal address must not open a circuit
+// the other callers share.
+//
 // So is a request whose caller canceled it: a user who disconnects, or a hedged
 // request that lost its race, has said nothing about the host. A deadline is
 // not a cancellation — context.DeadlineExceeded counts as a failure, because a
 // host that did not answer in time is one worth giving up on.
 func DefaultOutcome(resp *http.Response, err error) Outcome {
-	if errors.Is(err, ratelimiting.ErrRateLimited) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, ratelimiting.ErrRateLimited) ||
+		errors.Is(err, ErrAddressRefused) ||
+		errors.Is(err, context.Canceled) {
 		return OutcomeIgnored
 	}
 
@@ -97,7 +103,8 @@ func DefaultOutcome(resp *http.Response, err error) Outcome {
 //
 // It is asked only about responses. A transport error — a dial failure, a
 // reset, a timeout — is always retryable, because it means no answer arrived at
-// all and that is the failure retrying exists for.
+// all and that is the failure retrying exists for. The one exception is
+// ErrAddressRefused, which is this client's own refusal.
 //
 // Override it with WithRetryClassifier. A classifier that wants the standard
 // rules for everything but one endpoint's quirk should call

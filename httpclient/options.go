@@ -3,6 +3,7 @@ package httpclient
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/cache"
@@ -44,11 +45,18 @@ type clientConfig struct {
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
 
+	// followRedirects is nil until an option names it, because the default
+	// depends on whether the client carries a credential.
+	followRedirects *bool
+
+	// dialGuards all have to allow an address before it is connected to.
+	dialGuards []func(netip.Addr) error
+
 	timeout             time.Duration
+	maxResponseBody     int64
 	maxIdleConns        int
 	maxIdleConnsPerHost int
 	tracing             bool
-	followRedirects     bool
 }
 
 // newClientConfig builds the default client configuration.
@@ -57,8 +65,17 @@ func newClientConfig() *clientConfig {
 		timeout:             defaultTimeout,
 		maxIdleConns:        defaultMaxIdleConns,
 		maxIdleConnsPerHost: defaultMaxIdleConnsPerHost,
-		followRedirects:     true,
 	}
+}
+
+// followsRedirects resolves whether the client follows redirects: what an option
+// said, or else yes unless the client signs or authorizes its requests.
+func (c *clientConfig) followsRedirects() bool {
+	if c.followRedirects != nil {
+		return *c.followRedirects
+	}
+
+	return c.signer == nil && c.authorization == nil
 }
 
 // WithTimeout sets the client's overall request timeout, which also bounds the
@@ -105,23 +122,87 @@ func WithTracing(enabled bool) Option {
 	return func(c *clientConfig) { c.tracing = enabled }
 }
 
-// WithFollowRedirects says whether the client follows a redirect. It follows
-// by default, the way http.Client does, so a client that does not name this
-// behaves as it always has.
+// WithFollowRedirects says whether the client follows a redirect. Unnamed, a
+// client follows, the way http.Client does, unless it has WithRequestSigning or
+// WithAuthorization, in which case it does not.
 //
-// Turned off, the 3xx comes back to the caller as the response and no second
-// request is made. That is the setting for a client that carries a credential
-// to a host someone configured: http.Client follows a redirect above every
-// layer this package installs, so each hop passes back through all of them,
-// and with WithRequestSigning installed the host the redirect names receives a
-// freshly and validly signed request. Through Exchange, an unfollowed 3xx is a
-// *StatusError whose Location says where the server pointed.
+// Not followed, the 3xx comes back to the caller as the response and no second
+// request is made. That is the default for a client that carries a credential
+// because http.Client follows a redirect above every layer this package
+// installs, so each hop passes back through all of them, and with
+// WithRequestSigning installed the host the redirect names receives the body
+// and a fresh, valid signature. Give true to a signing client only when every
+// host its callee could redirect to may have both. Through Exchange, an
+// unfollowed 3xx is a *StatusError whose Location says where the server
+// pointed.
 //
 // It takes a bool rather than being a bare WithoutRedirects so that a later
 // option can turn following back on over an earlier one, Config.Options
 // included.
 func WithFollowRedirects(follow bool) Option {
-	return func(c *clientConfig) { c.followRedirects = follow }
+	return func(c *clientConfig) { c.followRedirects = &follow }
+}
+
+// WithDefaultMaxResponseBody sets the longest successful response body, in
+// bytes, that an Exchange over this client reads. An exchange's own
+// WithMaxResponseBody overrides it, in either direction. Absent, the limit is
+// DefaultMaxResponseBody. A non-positive limit is ignored.
+//
+// It governs Exchange, which buffers the body it decodes. A response from
+// http.Client.Do is the caller's to read, and is not bounded.
+func WithDefaultMaxResponseBody(limit int64) Option {
+	return func(c *clientConfig) {
+		if limit > 0 {
+			c.maxResponseBody = limit
+		}
+	}
+}
+
+// WithPublicAddressesOnly refuses to connect to any address that is not publicly
+// routable: loopback, private, link-local, carrier-grade NAT, multicast and
+// reserved ranges, and the cloud metadata services, which live in those or are
+// listed by name. The request fails with an error matching ErrAddressRefused and
+// ErrAddressNotPublic.
+//
+// It is required for any client that fetches a URL somebody else supplied, a
+// webhook endpoint or an import link for example. Without it that client can be
+// pointed at 169.254.169.254 or at a service only this host can reach. Checking
+// the URL first does not do the job, since a name can resolve to a public
+// address for the check and a private one for the connection.
+//
+// It is WithDialGuard with a guard this package supplies, and everything said
+// there applies.
+func WithPublicAddressesOnly() Option {
+	return WithDialGuard(publicAddress)
+}
+
+// WithDialGuard has guard decide whether the client may connect to an address.
+// An error refuses the connection, and the request fails with an error matching
+// both ErrAddressRefused and the one guard returned.
+//
+// It runs in the dialer, after the name has been resolved and immediately
+// before the connect, so what it is shown is the address being connected to. It
+// covers every new connection, redirect targets and retries included. An
+// IPv4-mapped IPv6 address is shown as the IPv4 address it is. When a name has
+// several addresses, each is judged on its own and an allowed one is still used.
+//
+// Guards accumulate: with more than one, WithPublicAddressesOnly included, an
+// address has to pass them all. There is no option that removes one.
+//
+// A guarded client ignores HTTP_PROXY and its relatives. Through a proxy the
+// only address dialed is the proxy's, and where the proxy then connects is
+// something no guard here could see.
+//
+// It cannot be combined with WithTransport, whose dialing is its own:
+// NewHTTPClient returns ErrDialGuardWithTransport.
+//
+// guard must be safe for concurrent use. A nil guard is ignored.
+func WithDialGuard(guard func(netip.Addr) error) Option {
+	return func(c *clientConfig) {
+		if guard != nil {
+			c.dialGuards = append(c.dialGuards, guard)
+		}
+	}
 }
 
 // WithLogger sets the logger the resilience layers write to. Absent, they log
@@ -162,7 +243,8 @@ func WithPillars(p *observability.Pillars) Option {
 // WithTransport uses the given RoundTripper as the client's base transport rather
 // than building one, which is the seam for stubbing responses in tests or layering
 // custom middleware. The connection-pool options are ignored when it is set;
-// tracing, if enabled, still wraps it. A nil RoundTripper is ignored.
+// tracing, if enabled, still wraps it. A nil RoundTripper is ignored. A dial
+// guard cannot reach into it, so NewHTTPClient refuses the two together.
 //
 // Every layer this package installs sits above it, the response cache included,
 // so a credential this transport adds is invisible to WithHTTPCache: two
@@ -201,10 +283,14 @@ func WithTransport(transport http.RoundTripper) Option {
 // request, cache hits included, and every attempt carries the same credential.
 // It should therefore be cheap, and it must be safe for concurrent use.
 //
-// A request that already has an Authorization header keeps it. A redirect that
-// leaves the origin is followed without the credential, as http.Client does
+// A client with this does not follow redirects unless WithFollowRedirects(true)
+// says to. Then, a redirect that leaves the origin is followed without the
+// credential, as http.Client does
 // with a header set on the request, so a host cannot collect it by being
-// redirected to. A nil function is ignored.
+// redirected to.
+//
+// A request that already has an Authorization header keeps it. A nil function
+// is ignored.
 func WithAuthorization(credential func(context.Context) (string, error)) Option {
 	return func(c *clientConfig) {
 		if credential != nil {
@@ -369,6 +455,12 @@ func WithHTTPCache(store cache.Cache[CachedResponse], opts ...CacheOption) Optio
 // Every signed request's body is buffered whole, because a MAC over it cannot
 // be computed any other way, and the buffered copy is what gets sent. A client
 // that streams large uploads should not sign them.
+//
+// # Redirects
+//
+// A client with this does not follow redirects unless WithFollowRedirects(true)
+// says to, because each one it followed would be signed for whatever host it
+// named.
 //
 // A nil signer is ignored.
 func WithRequestSigning(signer requestsigning.Signer) Option {

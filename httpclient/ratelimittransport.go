@@ -22,10 +22,14 @@ func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 	decision, err := t.limiter.Allow(req.Context(), host)
 	if err != nil {
+		closeRequestBody(req)
+
 		return nil, platformerrors.Wrapf(err, "consulting the rate limiter for host %q", host)
 	}
 
 	if !decision.Allowed {
+		closeRequestBody(req)
+
 		// Counted here rather than left to the limiter's own instruments. Those
 		// know a token was refused; only this transport knows which host and
 		// method it was refused for, and that the refusal cost an HTTP request

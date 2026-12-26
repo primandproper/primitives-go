@@ -161,7 +161,7 @@ func TestWithAuthorization_Redirects(T *testing.T) {
 
 		origin := echo(t)
 
-		resp, err := get(withTenant(t.Context(), "a"), newClient(t, WithAuthorization(bearerForTenant)), origin.URL+"/?to=/landing")
+		resp, err := get(withTenant(t.Context(), "a"), newClient(t, WithAuthorization(bearerForTenant), WithFollowRedirects(true)), origin.URL+"/?to=/landing")
 		must.NoError(t, err)
 		test.EqOp(t, "Bearer a", readBody(t, resp))
 	})
@@ -171,7 +171,7 @@ func TestWithAuthorization_Redirects(T *testing.T) {
 
 		origin, elsewhere := echo(t), echo(t)
 
-		client := newClient(t, WithAuthorization(bearerForTenant))
+		client := newClient(t, WithAuthorization(bearerForTenant), WithFollowRedirects(true))
 
 		resp, err := get(withTenant(t.Context(), "a"), client, origin.URL+"/?to="+elsewhere.URL+"/landing")
 		must.NoError(t, err)
@@ -183,7 +183,7 @@ func TestWithAuthorization_Redirects(T *testing.T) {
 
 		origin, elsewhere := echo(t), echo(t)
 
-		client := newClient(t, WithAuthorization(bearerForTenant))
+		client := newClient(t, WithAuthorization(bearerForTenant), WithFollowRedirects(true))
 
 		resp, err := get(withTenant(t.Context(), "a"), client, origin.URL+"/?to="+elsewhere.URL+"/%3Fto=/landing")
 		must.NoError(t, err)

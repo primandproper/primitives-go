@@ -18,6 +18,10 @@ const (
 
 // buildClient constructs an HTTP client from resolved options.
 func (c *clientConfig) buildClient() (*http.Client, error) {
+	if c.transport != nil && len(c.dialGuards) > 0 {
+		return nil, ErrDialGuardWithTransport
+	}
+
 	obs, err := newTransportObserver(c.logger, c.tracerProvider, c.metricsProvider)
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "instrumenting the HTTP client")
@@ -25,12 +29,25 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 
 	transport := c.transport
 	if transport == nil {
+		dialer := &net.Dialer{
+			Timeout:   c.timeout,
+			KeepAlive: defaultKeepAlive,
+		}
+		proxy := http.ProxyFromEnvironment
+
+		if len(c.dialGuards) > 0 {
+			dialer.Control = dialControl(c.dialGuards)
+
+			// Through a proxy the guard would judge the proxy's address and
+			// never see the target's.
+			proxy = nil
+		}
+
 		transport = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   c.timeout,
-				KeepAlive: defaultKeepAlive,
-			}).DialContext,
+			Proxy:       proxy,
+			DialContext: dialer.DialContext,
+			// net/http turns automatic HTTP/2 off when DialContext is set.
+			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          c.maxIdleConns,
 			MaxIdleConnsPerHost:   c.maxIdleConnsPerHost,
 			TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
@@ -133,6 +150,12 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		transport = &observedTransport{base: transport, obs: obs}
 	}
 
+	// Outermost, because a cache hit never reaches the layers below. Installed
+	// only when a limit was named, since an exchange has the default already.
+	if c.maxResponseBody > 0 {
+		transport = &responseLimitTransport{base: transport, limit: c.maxResponseBody}
+	}
+
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   c.timeout,
@@ -141,8 +164,8 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 	// http.Client follows a redirect above the transport, so no layer built
 	// here can stop one; each hop is a new request through all of them. Only
 	// CheckRedirect sits where the decision is made. A nil one keeps
-	// http.Client's own policy, which is the default this package promises.
-	if !c.followRedirects {
+	// http.Client's own policy.
+	if !c.followsRedirects() {
 		client.CheckRedirect = refuseRedirect
 	}
 
