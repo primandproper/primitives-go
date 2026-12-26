@@ -60,6 +60,20 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
 
+	T.Run("a trusted proxy hop count must not be negative", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderChi, Chi: &chi.Config{ServiceName: "svc"}, TrustedProxyHops: 2}
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.TrustedProxyHops = -1
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+
+		backend, err := NewBackend(t.Context(), cfg)
+		test.Nil(t, backend)
+		test.Error(t, err)
+	})
+
 	T.Run("with invalid provider", func(t *testing.T) {
 		t.Parallel()
 

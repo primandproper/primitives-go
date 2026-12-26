@@ -38,6 +38,7 @@ func buildChiMux(
 	o11y observability.Observer,
 	metricProvider metrics.Provider,
 	cfg *Config,
+	trustedProxyHops int,
 ) chi.Router {
 	mux := chi.NewRouter()
 
@@ -45,10 +46,10 @@ func buildChiMux(
 	// step (see otel.go), and CleanPath, which needs chi's own RouteContext and
 	// so cannot live in the shared stack.
 	stack := []func(http.Handler) http.Handler{
-		// RequestID and RealIP must run before the observability middleware so that
-		// logs and spans see the request ID and the real client IP, not the proxy's.
+		// RequestID and ClientAddress must run before the observability middleware so
+		// that logs and spans see the request ID and the client address.
 		chimiddleware.RequestID,
-		chimiddleware.RealIP,
+		httpmw.ClientAddress(trustedProxyHops),
 		httpmw.Recovery(o11y),
 	}
 	stack = append(stack, otelMiddleware(cfg.ServiceName, metricProvider)...)
@@ -81,7 +82,7 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	o11y := observability.NewObserver("router", logging.EnsureLogger(o.logger), tracing.EnsureTracerProvider(o.tracerProvider))
 
 	return &Backend{
-		mux: buildChiMux(o11y, metrics.EnsureMetricsProvider(o.metricsProvider), cfg),
+		mux: buildChiMux(o11y, metrics.EnsureMetricsProvider(o.metricsProvider), cfg, o.trustedProxyHops),
 	}
 }
 

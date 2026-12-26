@@ -8,6 +8,7 @@ import (
 
 	"github.com/riandyrn/otelchi"
 	otelchimetric "github.com/riandyrn/otelchi/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.20.0"
 )
 
 // otelMiddleware is the one part of the stack that is genuinely chi's own.
@@ -43,5 +44,7 @@ func otelMiddleware(serviceName string, metricProvider metrics.Provider) []func(
 				return !httpmw.IsUntraced(r.URL.Path)
 			}),
 		),
+		// otelchi records the client address under the older attribute name.
+		httpmw.SpanClientAddress(semconv.HTTPClientIPKey),
 	}
 }

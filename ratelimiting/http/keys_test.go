@@ -116,6 +116,14 @@ func TestKeyByForwardedFor(T *testing.T) {
 		test.EqOp(t, ipKeyPrefix+"10.0.0.1", key)
 	})
 
+	T.Run("falls back to the connection when the entry is not an address", func(t *testing.T) {
+		t.Parallel()
+
+		key, err := KeyByForwardedFor(1)(request(t, "10.0.0.1:443", "X-Forwarded-For", "unknown"))
+		must.NoError(t, err)
+		test.EqOp(t, ipKeyPrefix+"10.0.0.1", key)
+	})
+
 	T.Run("treats a hop count below one as one", func(t *testing.T) {
 		t.Parallel()
 

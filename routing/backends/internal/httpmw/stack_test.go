@@ -256,7 +256,7 @@ func TestStandard(T *testing.T) {
 		t.Parallel()
 
 		// Chained rather than asserted one by one: the ordering constraint the
-		// doc comment describes — request ID and real IP ahead of the
+		// doc comment describes — request ID and client address ahead of the
 		// observability middleware — only means anything end to end.
 		cfg := &StackConfig{ServiceName: "test", ValidDomains: []string{"example.com"}}
 

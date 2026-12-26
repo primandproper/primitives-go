@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/cors"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.41.0"
 )
 
 // StackConfig carries the configuration the shared middleware stack needs. Each
@@ -21,12 +22,13 @@ type StackConfig struct {
 	MeterProvider          metric.MeterProvider
 	ServiceName            string
 	ValidDomains           []string
+	TrustedProxyHops       int
 	EnableCORSForLocalhost bool
 	SilenceRouteLogging    bool
 }
 
 // Standard returns the ordered middleware the stdlib, httprouter and gin
-// backends install around their mux: request ID and real client IP first (so
+// backends install around their mux: request ID and client address first (so
 // logs and spans see them), then recovery, OpenTelemetry tracing/metrics,
 // request logging, a request timeout, and CORS. The slice is ordered
 // outermost-first for Chain.
@@ -39,10 +41,10 @@ type StackConfig struct {
 // normalize via their redirect options).
 func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler) http.Handler {
 	return []func(http.Handler) http.Handler{
-		// RequestID and RealIP must run before the observability middleware so that
-		// logs and spans see the request ID and the real client IP, not the proxy's.
+		// RequestID and ClientAddress must run before the observability middleware so
+		// that logs and spans see the request ID and the client address.
 		chimiddleware.RequestID,
-		chimiddleware.RealIP,
+		ClientAddress(cfg.TrustedProxyHops),
 		Recovery(o11y),
 		otelMiddleware(cfg),
 		Logging(o11y, cfg.SilenceRouteLogging),
@@ -55,11 +57,12 @@ func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler
 // standard HTTP server metrics (duration, in-flight, response size) are
 // recorded. Health checks are skipped to avoid probe noise. The span name is
 // the HTTP method; per-route naming would require route information the generic
-// otelhttp wrapper does not have.
+// otelhttp wrapper does not have. The span's client address is corrected by
+// SpanClientAddress.
 func otelMiddleware(cfg *StackConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return otelhttp.NewHandler(
-			next,
+			SpanClientAddress(semconv.ClientAddressKey)(next),
 			cfg.ServiceName,
 			otelhttp.WithTracerProvider(tracing.EnsureTracerProvider(cfg.TracerProvider)),
 			otelhttp.WithMeterProvider(cfg.MeterProvider),

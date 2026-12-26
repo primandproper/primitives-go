@@ -41,12 +41,14 @@ func TestNewOptions(T *testing.T) {
 			WithLogger(loggingnoop.NewLogger()),
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
+			WithTrustedProxyHops(2),
 		})
 
 		must.NotNil(t, o)
 		test.NotNil(t, o.logger)
 		test.NotNil(t, o.tracerProvider)
 		test.NotNil(t, o.metricsProvider)
+		test.EqOp(t, 2, o.trustedProxyHops)
 	})
 }
 

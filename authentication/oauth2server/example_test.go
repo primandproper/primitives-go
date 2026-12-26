@@ -74,8 +74,9 @@ func ExampleWithRegistrationLimiter() {
 	defer func() { _ = limiter.Close() }()
 
 	// The address the connection came from, which is right for a server facing
-	// clients directly and wrong behind a proxy — there, KeyByForwardedFor with
-	// the number of proxies actually in front. That is the fact this package
+	// clients directly. Behind a proxy it needs the router's TrustedProxyHops set
+	// to the number of proxies actually in front, or KeyByForwardedFor with that
+	// number. That is the fact this package
 	// cannot know and the deployment cannot avoid knowing.
 	gate, err := ratelimitinghttp.NewMiddleware(limiter, ratelimitinghttp.KeyByRemoteAddr())
 	if err != nil {
