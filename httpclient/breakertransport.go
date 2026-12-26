@@ -33,11 +33,11 @@ type BreakerOption func(*breakerTransport)
 //
 // The default, DefaultOutcome, counts transport errors and 5xx responses
 // against the host and nothing else, and a request its caller canceled as
-// neither. That is the right reading of a standard
-// HTTP API and the wrong reading of a great many real ones: a service that
-// answers 200 with an error document, or 400 for its own overload, or 503 for a
-// tenant that is merely out of quota, will either trip a circuit that should
-// have stayed closed or hold one closed that should have opened.
+// neither. That is the right reading of a standard HTTP API and the wrong
+// reading of a great many real ones: a service that answers 200 with an error
+// document, or 400 for its own overload, or 503 for a tenant that is merely out
+// of quota, will either trip a circuit that should have stayed closed or hold
+// one closed that should have opened.
 //
 // A classifier that only wants to reclassify one thing should delegate the rest
 // to DefaultOutcome rather than restating it:

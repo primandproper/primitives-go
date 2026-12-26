@@ -95,10 +95,9 @@ func (e *Evaluator) begin(ctx context.Context, feature string, evalCtx featurefl
 //
 // Neither is the caller's own cancellation held against the service; see
 // circuitbreaking.Report. Everything else is a failure the breaker should hear
-// about. That includes the
-// SDK's pre-evaluation short circuits, which return empty resolution details and
-// so arrive here with an empty code: an unready or fatally broken provider is
-// exactly what the breaker is for.
+// about. That includes the SDK's pre-evaluation short circuits, which return
+// empty resolution details and so arrive here with an empty code: an unready or
+// fatally broken provider is exactly what the breaker is for.
 func (e *Evaluator) evaluationError(ctx context.Context, feature string, code openfeature.ErrorCode, err error) error {
 	if code == openfeature.FlagNotFoundCode {
 		e.NotFoundCounter.Add(ctx, 1)

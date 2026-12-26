@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -283,7 +284,7 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 	status, respBody, err := i.jsonReq(ctx, http.MethodPut, i.collectionPath("/points?wait=true"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(i.circuitBreaker, err)
+		circuitbreaking.Report(i.circuitBreaker, err, isUnsent)
 		return op.Error(err, "upserting qdrant points")
 	}
 	if status/100 != 2 {
@@ -326,7 +327,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/delete?wait=true"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(i.circuitBreaker, err)
+		circuitbreaking.Report(i.circuitBreaker, err, isUnsent)
 		return op.Error(err, "deleting qdrant points")
 	}
 	if status/100 != 2 {
@@ -358,7 +359,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	status, respBody, err := i.jsonReq(ctx, http.MethodDelete, i.collectionPath(""), nil)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(i.circuitBreaker, err)
+		circuitbreaking.Report(i.circuitBreaker, err, isUnsent)
 		return op.Error(err, "dropping qdrant collection")
 	}
 	if status/100 != 2 && status != http.StatusNotFound {
@@ -368,7 +369,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	}
 
 	if recreateErr := i.ensureCollection(ctx); recreateErr != nil {
-		circuitbreaking.Report(i.circuitBreaker, recreateErr)
+		circuitbreaking.Report(i.circuitBreaker, recreateErr, isUnsent)
 		return recreateErr
 	}
 
@@ -412,7 +413,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/search"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(i.circuitBreaker, err)
+		circuitbreaking.Report(i.circuitBreaker, err, isUnsent)
 		return nil, op.Error(err, "qdrant search request")
 	}
 	if status/100 != 2 {
@@ -468,22 +469,38 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 // above any reasonable result set.
 const maxResponseBytes = 10 * 1024 * 1024
 
+// unsentError marks a request that failed before anything was sent to qdrant:
+// its body would not encode, or the request could not be built.
+type unsentError struct{ err error }
+
+func (e *unsentError) Error() string { return e.err.Error() }
+
+func (e *unsentError) Unwrap() error { return e.err }
+
+// isUnsent accepts, for circuitbreaking.Report, an error that says nothing about
+// qdrant because qdrant was never asked.
+func isUnsent(err error) bool {
+	_, ok := errors.AsType[*unsentError](err)
+	return ok
+}
+
 // jsonReq makes a JSON HTTP request and returns the status code and response body
 // bytes. The response body is always closed before returning. Transport, marshal,
-// and read errors are returned; HTTP status errors are NOT — callers inspect the
-// returned status code themselves so they can distinguish 404 from other failures.
+// and read errors are returned, the ones from before the request was sent as an
+// unsentError; HTTP status errors are NOT — callers inspect the returned status
+// code themselves so they can distinguish 404 from other failures.
 func (i *IndexManager[T]) jsonReq(ctx context.Context, method, fullURL string, in any) (httpStatus int, respBody []byte, requestErr error) {
 	var reader io.Reader
 	if in != nil {
 		buf, marshalErr := json.Marshal(in)
 		if marshalErr != nil {
-			return 0, nil, platformerrors.Wrap(marshalErr, "marshaling qdrant request body")
+			return 0, nil, &unsentError{err: platformerrors.Wrap(marshalErr, "marshaling qdrant request body")}
 		}
 		reader = bytes.NewReader(buf)
 	}
 	req, reqErr := http.NewRequestWithContext(ctx, method, fullURL, reader)
 	if reqErr != nil {
-		return 0, nil, platformerrors.Wrap(reqErr, "constructing qdrant request")
+		return 0, nil, &unsentError{err: platformerrors.Wrap(reqErr, "constructing qdrant request")}
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -2,6 +2,7 @@ package qdrant
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"testing"
 
@@ -34,6 +35,11 @@ func TestIndexManager_ReportsOneOutcomePerCall(T *testing.T) {
 		{name: "upsert without an embedding", call: upsert(vectorsearch.Vector[doc]{ID: "1"})},
 		{name: "upsert of the wrong dimension", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{1}})},
 		{name: "delete with an invalid ID", call: func(ctx context.Context, im *IndexManager[doc]) error { return im.Delete(ctx, "a") }},
+		{name: "upsert that will not encode", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{float32(math.NaN()), 0, 0}})},
+		{name: "query with a filter that will not encode", call: func(ctx context.Context, im *IndexManager[doc]) error {
+			_, err := im.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, Filter: make(chan int)})
+			return err
+		}},
 		{name: "query answered with invalid JSON", call: query, stub: qdrantStub{pointsSearchBody: "{"}},
 		{name: "query answered with an invalid ID", call: query, stub: qdrantStub{pointsSearchBody: `{"result":[{"id":[]}]}`}},
 		{name: "query answered with an undecodable payload", call: query, stub: qdrantStub{pointsSearchBody: `{"result":[{"id":1,"payload":7}]}`}},
