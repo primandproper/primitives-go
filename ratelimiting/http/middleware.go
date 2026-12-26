@@ -3,7 +3,6 @@ package http
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/internal/ratelimitfields"
 	"github.com/primandproper/primitives-go/v3/routing"
 )
 
@@ -138,13 +138,15 @@ func (m *middleware) admit(res http.ResponseWriter, req *http.Request) bool {
 	// the middleware writes, and certainly not on a metric attribute.
 	op.SpanOnly(keys.RateLimitKeyKey, key)
 
-	allowed, err := m.limiter.Allow(ctx, key)
+	decision, err := m.limiter.Allow(ctx, key)
 	if err != nil {
 		return m.fail(ctx, res, op, err, "consulting the rate limiter")
 	}
 
-	if !allowed {
-		m.refuse(ctx, res, op, req, key)
+	setRateLimitHeaders(res.Header(), &decision)
+
+	if !decision.Allowed {
+		m.refuse(ctx, res, op, req, decision.RetryAfter)
 
 		return false
 	}
@@ -154,17 +156,34 @@ func (m *middleware) admit(res http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
+// setRateLimitHeaders describes decision to the client. A limiter that states no
+// limit gets no headers, and one that cannot say when the limit resets gets no
+// RateLimit-Reset.
+func setRateLimitHeaders(header http.Header, decision *ratelimiting.Decision) {
+	fields, ok := ratelimitfields.New(decision, time.Now())
+	if !ok {
+		return
+	}
+
+	header.Set(RateLimitLimitHeader, fields.Limit)
+	header.Set(RateLimitRemainingHeader, fields.Remaining)
+
+	if fields.Reset != "" {
+		header.Set(RateLimitResetHeader, fields.Reset)
+	}
+}
+
 // refuse answers a request the limiter turned down.
 func (m *middleware) refuse(
 	ctx context.Context,
 	res http.ResponseWriter,
 	op observability.Operation,
 	req *http.Request,
-	key string,
+	estimate time.Duration,
 ) {
 	m.refusedCounter.Add(ctx, 1)
 
-	if delay, ok := m.retryAfter(ctx, key); ok {
+	if delay, ok := m.retryAfter(estimate); ok {
 		op.SpanOnly(keys.RetryAfterKey, delay.String())
 		res.Header().Set(RetryAfterHeader, retryAfterSeconds(delay))
 	}
@@ -209,9 +228,9 @@ func (m *middleware) fail(
 // retryAfter resolves the hint for a refusal: the limiter's own estimate when
 // it has one, the configured fallback otherwise, and nothing when that fallback
 // has been suppressed.
-func (m *middleware) retryAfter(ctx context.Context, key string) (time.Duration, bool) {
-	if delay, ok := ratelimiting.RetryAfterFor(ctx, m.limiter, key); ok && delay > 0 {
-		return delay, true
+func (m *middleware) retryAfter(estimate time.Duration) (time.Duration, bool) {
+	if estimate > 0 {
+		return estimate, true
 	}
 
 	if m.cfg.retryAfter <= 0 {
@@ -254,5 +273,5 @@ func (m *middleware) write(ctx context.Context, res http.ResponseWriter, err err
 // a token that is not there yet, which is the retry storm the header exists to
 // prevent.
 func retryAfterSeconds(delay time.Duration) string {
-	return strconv.Itoa(max(int(math.Ceil(delay.Seconds())), 1))
+	return strconv.FormatInt(max(ratelimitfields.Seconds(delay), 1), 10)
 }

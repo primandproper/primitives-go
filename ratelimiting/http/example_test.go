@@ -19,6 +19,8 @@ func ExampleNewMiddleware() {
 	}
 	defer limiter.Close()
 
+	// Install this after the middleware that authenticates X-API-Key. Before it,
+	// a client could send a new key, and get a new allowance, on every request.
 	mw, err := ratelimitinghttp.NewMiddleware(limiter,
 		ratelimitinghttp.FirstNonEmpty(
 			ratelimitinghttp.KeyByHeader("X-API-Key"),

@@ -85,3 +85,30 @@ func TestPeer(T *testing.T) {
 		test.EqOp(t, "", Peer(t.Context()))
 	})
 }
+
+func TestMaskIPv6(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		host         string
+		expected     string
+		prefixLength int
+	}{
+		{name: "IPv6 at /64", host: "2001:db8:1:2:aaaa::1", prefixLength: 64, expected: "2001:db8:1:2::/64"},
+		{name: "IPv6 at /48", host: "2001:db8:1:2:aaaa::1", prefixLength: 48, expected: "2001:db8:1::/48"},
+		{name: "IPv6 at /128", host: "2001:db8::1", prefixLength: 128, expected: "2001:db8::1/128"},
+		{name: "a zero length is the default", host: "2001:db8::1", prefixLength: 0, expected: "2001:db8::/64"},
+		{name: "a length past the end is the default", host: "2001:db8::1", prefixLength: 129, expected: "2001:db8::/64"},
+		{name: "a zone is dropped", host: "fe80::1%eth0", prefixLength: 64, expected: "fe80::/64"},
+		{name: "IPv4", host: "203.0.113.9", prefixLength: 64, expected: "203.0.113.9"},
+		{name: "IPv4 mapped into IPv6", host: "::ffff:203.0.113.9", prefixLength: 64, expected: "203.0.113.9"},
+		{name: "not an address", host: "@", prefixLength: 64, expected: "@"},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, tc.expected, MaskIPv6(tc.host, tc.prefixLength))
+		})
+	}
+}

@@ -14,6 +14,18 @@ import (
 // one parked too long has had capacity taken from it that was never scarce.
 const DefaultRetryAfter = time.Second
 
+// Header metadata describing the limit an RPC was counted against. They are the
+// HTTP middleware's RateLimit-* headers.
+const (
+	// RateLimitLimitMetadata is the limit.
+	RateLimitLimitMetadata = "ratelimit-limit"
+	// RateLimitRemainingMetadata is how much of the limit is left.
+	RateLimitRemainingMetadata = "ratelimit-remaining"
+	// RateLimitResetMetadata is the whole seconds from now until all of the
+	// limit is available again.
+	RateLimitResetMetadata = "ratelimit-reset"
+)
+
 type (
 	// Option configures the interceptor.
 	Option func(*config)
@@ -41,8 +53,8 @@ func newConfig(opts ...Option) *config {
 }
 
 // WithRetryAfter sets the RetryInfo delay attached when the limiter volunteers
-// none. A limiter implementing ratelimiting.RetryHinter answers for itself and
-// this is never used for it; the in-memory and Redis limiters both do.
+// none. A refusal whose Decision has a RetryAfter uses that, as those from the
+// in-memory and Redis limiters do.
 //
 // A non-positive duration leaves DefaultRetryAfter in place. To attach nothing
 // for unhinted refusals, use WithoutFallbackRetryAfter.

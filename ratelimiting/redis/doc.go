@@ -15,9 +15,12 @@ what is left, and admits by adding a member — all atomically, which is what ke
 two concurrent requests from both reading a count below the limit and both being
 allowed.
 
+The same round trip returns the whole ratelimiting.Decision, so a refusal costs
+no more than an admission.
+
 Every admitted request is stored, not merely counted: a window is a sorted set
-holding one member per request in it, so memory scales with the rate and not with
-the number of keys alone. Keys expire at
+holding one member per token spent in it, so memory scales with the rate and not
+with the number of keys alone. Keys expire at
 twice the window, so an idle key cleans itself up.
 
 # Every limiter needs its own name
@@ -28,6 +31,12 @@ limiters with different rates writing to the same key would erase and inflate
 each other's counts. Give each limiter on a Redis a different name, including
 limiters that belong to different services. Replicas of one limiter share its
 name, which is what makes them share its count.
+
+# The clock is Redis's
+
+The script reads the time with TIME, so replicas whose clocks disagree still
+enforce one limit. A script that reads the time and then writes needs Redis 5 or
+later.
 
 # Failure is reported, not decided
 
@@ -40,15 +49,12 @@ whatever is being protected, and this package will not make it silently.
 
 The limiter is configured as a rate and a burst, and turns that pair into a
 window: up to burst requests per window, where the window is how long a full
-burst takes to accrue at the steady rate. Both Allow and RetryAfter read the same
-derivation, so the hint always measures against the window the decision was made
-in.
+burst takes to accrue at the steady rate.
 
-RetryAfter reports when the oldest request in a saturated window falls out of it,
-and costs another round trip — worth making on the refusal path and not
-otherwise. Nothing reserves the slot it describes, so a client that waits exactly
-that long may still find it taken: the answer is a floor, not a promise. A window
-with room reports no hint at all rather than zero, which would invite a client
-back immediately for a token it was never refused.
+On a refusal, RetryAfter is when enough of the oldest entries in the window fall
+out of it to make room for the request. ResetAt is when the newest does, and the
+window is empty. Nothing reserves the room RetryAfter describes, so a client that
+waits exactly that long may still find it taken: the answer is a floor, not a
+promise.
 */
 package redis

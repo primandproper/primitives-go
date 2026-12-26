@@ -21,10 +21,16 @@ type stubLimiter struct {
 
 var _ ratelimiting.RateLimiter = (*stubLimiter)(nil)
 
-func (l *stubLimiter) Allow(_ context.Context, key string) (bool, error) {
+func (l *stubLimiter) Allow(
+	_ context.Context,
+	key string,
+	_ ...ratelimiting.AllowOption,
+) (ratelimiting.Decision, error) {
 	l.keys = append(l.keys, key)
 
-	return l.allow(key)
+	allowed, err := l.allow(key)
+
+	return ratelimiting.Decision{Allowed: allowed}, err
 }
 
 func (l *stubLimiter) Close() error { return nil }

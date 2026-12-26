@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/clientaddr"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -32,13 +32,55 @@ const (
 	metadataKeyPrefix = "md:"
 )
 
+// DefaultIPv6PrefixLength is how much of an IPv6 address the address-based key
+// functions keep.
+const DefaultIPv6PrefixLength = clientaddr.DefaultIPv6PrefixLength
+
+// AddressOption configures KeyByPeer.
+type AddressOption func(*addressConfig)
+
+type addressConfig struct {
+	ipv6PrefixLength int
+}
+
+func newAddressConfig(opts []AddressOption) addressConfig {
+	cfg := addressConfig{ipv6PrefixLength: DefaultIPv6PrefixLength}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return cfg
+}
+
+// WithIPv6PrefixLength sets how many leading bits of an IPv6 address identify a
+// client, in place of DefaultIPv6PrefixLength. All addresses that share those
+// bits share a bucket.
+//
+// Use a smaller length, such as 56 or 48, where clients are routed more than a
+// /64 and rotate through it. 128 gives every address its own bucket, which any
+// client with a /64 can use to avoid the limit. IPv4 addresses are not affected.
+//
+// A length outside 1 to 128 means DefaultIPv6PrefixLength.
+func WithIPv6PrefixLength(bits int) AddressOption {
+	return func(c *addressConfig) { c.ipv6PrefixLength = bits }
+}
+
 // KeyByPeer keys on the address the RPC's connection came from.
 //
 // It is the safe default and, with nothing in front of the server, the only
 // safe one: metadata is written by the caller. Behind a proxy every RPC
 // arrives from the proxy, so this pools all of them into one bucket — key on
 // whatever the proxy asserts instead, via KeyByMetadata.
-func KeyByPeer() KeyFunc {
+//
+// An IPv6 address is reduced to its /64, because a client is usually routed at
+// least that much and can open each connection from a different address in it.
+// See WithIPv6PrefixLength.
+func KeyByPeer(opts ...AddressOption) KeyFunc {
+	cfg := newAddressConfig(opts)
+
 	return func(ctx context.Context, _ *grpc.UnaryServerInfo) (string, error) {
 		p, ok := peer.FromContext(ctx)
 		if !ok || p.Addr == nil {
@@ -48,10 +90,7 @@ func KeyByPeer() KeyFunc {
 		// An address with no port to split off — a unix socket, say — keys on
 		// itself. That is a fallback, not a failure: the caller is still
 		// identified, and refusing to key it would exempt it from the limit.
-		addr := p.Addr.String()
-		if host, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
-			addr = host
-		}
+		addr := clientaddr.MaskIPv6(clientaddr.Host(p.Addr.String()), cfg.ipv6PrefixLength)
 
 		return peerKeyPrefix + addr, nil
 	}
@@ -68,6 +107,11 @@ func KeyByPeer() KeyFunc {
 //
 // Only the first value is read. Metadata is multi-valued, and a caller that
 // sends two would otherwise get a different key per ordering.
+//
+// Install the interceptor after whatever authenticates the metadata, and have
+// that reject a value it does not recognize. Before then the value is only what
+// the caller chose to send, and a different one on each RPC is a fresh bucket on
+// each RPC.
 func KeyByMetadata(name string) KeyFunc {
 	return func(ctx context.Context, _ *grpc.UnaryServerInfo) (string, error) {
 		values := metadata.ValueFromIncomingContext(ctx, name)

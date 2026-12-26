@@ -63,3 +63,14 @@ func TestWithMetricsProvider(T *testing.T) {
 		test.Nil(t, o.metricsProvider)
 	})
 }
+
+func TestWithClock(T *testing.T) {
+	T.Parallel()
+
+	T.Run("an absent or nil clock is the wall clock", func(t *testing.T) {
+		t.Parallel()
+
+		test.NotNil(t, newOptions(nil).clock)
+		test.NotNil(t, newOptions([]Option{WithClock(nil)}).clock)
+	})
+}

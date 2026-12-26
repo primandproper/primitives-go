@@ -17,12 +17,11 @@ func ExampleNewInMemoryRateLimiter() {
 	// have stopped arriving.
 	defer limiter.Close()
 
-	var allowed bool
-	allowed, err = limiter.Allow(context.Background(), "user-123")
+	decision, err := limiter.Allow(context.Background(), "user-123")
 	if err != nil {
 		panic(err)
 	}
 
-	fmt.Println(allowed)
-	// Output: true
+	fmt.Println(decision.Allowed, decision.Remaining)
+	// Output: true 4
 }

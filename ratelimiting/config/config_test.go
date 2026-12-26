@@ -97,9 +97,9 @@ func TestNewRateLimiter(T *testing.T) {
 		must.NoError(t, err)
 		must.NotNil(t, limiter)
 
-		allowed, err := limiter.Allow(context.Background(), "x")
+		decision, err := limiter.Allow(context.Background(), "x")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 	})
 
 	T.Run("memory provider returns in-memory limiter", func(t *testing.T) {
@@ -117,13 +117,13 @@ func TestNewRateLimiter(T *testing.T) {
 
 		t.Cleanup(func() { must.NoError(t, limiter.Close()) })
 
-		allowed, err := limiter.Allow(context.Background(), "x")
+		decision, err := limiter.Allow(context.Background(), "x")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(context.Background(), "x")
+		decision, err = limiter.Allow(context.Background(), "x")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 	})
 
 	// MaxLimiters reaches the memory provider, which is only observable through
@@ -149,13 +149,13 @@ func TestNewRateLimiter(T *testing.T) {
 
 		t.Cleanup(func() { must.NoError(t, limiter.Close()) })
 
-		allowed, err := limiter.Allow(ctx, "first")
+		decision, err := limiter.Allow(ctx, "first")
 		must.NoError(t, err)
-		must.True(t, allowed)
+		must.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "first")
+		decision, err = limiter.Allow(ctx, "first")
 		must.NoError(t, err)
-		must.False(t, allowed)
+		must.False(t, decision.Allowed)
 
 		// Two more keys, the second of which crosses the bound and drops the
 		// least recently seen — "first".
@@ -164,9 +164,9 @@ func TestNewRateLimiter(T *testing.T) {
 			must.NoError(t, err)
 		}
 
-		allowed, err = limiter.Allow(ctx, "first")
+		decision, err = limiter.Allow(ctx, "first")
 		must.NoError(t, err)
-		test.True(t, allowed, test.Sprint("the bound did not evict the least recently seen key"))
+		test.True(t, decision.Allowed, test.Sprint("the bound did not evict the least recently seen key"))
 	})
 
 	T.Run("redis provider returns redis limiter", func(t *testing.T) {

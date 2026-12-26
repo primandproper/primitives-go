@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/primandproper/primitives-go/v3/clock"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
@@ -41,6 +45,11 @@ func (m *mockRedisClient) Close() error {
 	return m.closeFunc()
 }
 
+// scriptResult is what slidingWindowScript returns.
+func scriptResult(allowed, remaining, retryMS, resetMS int64) []any {
+	return []any{allowed, remaining, retryMS, resetMS}
+}
+
 func buildTestRateLimiter(t *testing.T) (*RateLimiter, *mockRedisClient) {
 	t.Helper()
 
@@ -59,6 +68,7 @@ func buildTestRateLimiter(t *testing.T) (*RateLimiter, *mockRedisClient) {
 	return &RateLimiter{
 		o11y:            observability.NewObserver(redisName, nil, nil),
 		client:          client,
+		clock:           clock.NewClock(),
 		name:            "test",
 		requestsPerSec:  10,
 		burstSize:       20,
@@ -260,12 +270,12 @@ func Test_rateLimiter_Allow(T *testing.T) {
 		rl, client := buildTestRateLimiter(t)
 
 		cmd := redis.NewCmd(ctx)
-		cmd.SetVal(int64(1))
+		cmd.SetVal(scriptResult(1, 19, 0, 2000))
 		client.evalFunc = func(_ context.Context, _ string, _ []string, _ ...any) *redis.Cmd { return cmd }
 
-		allowed, err := rl.Allow(ctx, "test-key")
+		decision, err := rl.Allow(ctx, "test-key")
 		test.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
 		must.SliceLen(t, 1, client.evalCalls)
 		test.EqOp(t, slidingWindowScript, client.evalCalls[0].script)
@@ -279,12 +289,12 @@ func Test_rateLimiter_Allow(T *testing.T) {
 		rl, client := buildTestRateLimiter(t)
 
 		cmd := redis.NewCmd(ctx)
-		cmd.SetVal(int64(0))
+		cmd.SetVal(scriptResult(0, 0, 1500, 2000))
 		client.evalFunc = func(_ context.Context, _ string, _ []string, _ ...any) *redis.Cmd { return cmd }
 
-		allowed, err := rl.Allow(ctx, "test-key")
+		decision, err := rl.Allow(ctx, "test-key")
 		test.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 
 		must.SliceLen(t, 1, client.evalCalls)
 	})
@@ -303,22 +313,22 @@ func Test_rateLimiter_Allow(T *testing.T) {
 		must.NoError(t, err)
 
 		// 0.5 rps with a burst of 3: the old int64(0.5)=0 limit rejected everything.
-		rl := &RateLimiter{o11y: observability.NewObserver(redisName, nil, nil), client: client, requestsPerSec: 0.5, burstSize: 3, allowedCounter: allowed, rejectedCounter: rejected, errorCounter: errc}
+		rl := &RateLimiter{o11y: observability.NewObserver(redisName, nil, nil), client: client, clock: clock.NewClock(), requestsPerSec: 0.5, burstSize: 3, allowedCounter: allowed, rejectedCounter: rejected, errorCounter: errc}
 
 		cmd := redis.NewCmd(ctx)
-		cmd.SetVal(int64(1))
+		cmd.SetVal(scriptResult(1, 19, 0, 2000))
 		client.evalFunc = func(_ context.Context, _ string, _ []string, _ ...any) *redis.Cmd { return cmd }
 
-		ok, err := rl.Allow(ctx, "k")
+		decision, err := rl.Allow(ctx, "k")
 		test.NoError(t, err)
-		test.True(t, ok)
+		test.True(t, decision.Allowed)
 
 		must.SliceLen(t, 1, client.evalCalls)
 		args := client.evalCalls[0].args
-		// args: now, windowMS, limit, member
+		// args: windowMS, limit, cost, member
 		must.SliceLen(t, 4, args)
-		test.EqOp(t, int64(3), args[2].(int64))    // limit == burstSize, not floored to 0
-		test.EqOp(t, int64(6000), args[1].(int64)) // window == burst/rate = 3/0.5 = 6s
+		test.EqOp(t, int64(3), args[1].(int64))    // limit == burstSize, not floored to 0
+		test.EqOp(t, int64(6000), args[0].(int64)) // window == burst/rate = 3/0.5 = 6s
 	})
 
 	T.Run("with eval error", func(t *testing.T) {
@@ -331,9 +341,9 @@ func Test_rateLimiter_Allow(T *testing.T) {
 		cmd.SetErr(errors.New("redis error"))
 		client.evalFunc = func(_ context.Context, _ string, _ []string, _ ...any) *redis.Cmd { return cmd }
 
-		allowed, err := rl.Allow(ctx, "test-key")
+		decision, err := rl.Allow(ctx, "test-key")
 		test.Error(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 
 		must.SliceLen(t, 1, client.evalCalls)
 	})
@@ -351,21 +361,21 @@ func Test_rateLimiter_Allow(T *testing.T) {
 		rl, client := buildTestRateLimiter(t)
 
 		cmd := redis.NewCmd(ctx)
-		cmd.SetVal(int64(1))
+		cmd.SetVal(scriptResult(1, 19, 0, 2000))
 		client.evalFunc = func(_ context.Context, _ string, _ []string, _ ...any) *redis.Cmd { return cmd }
 
 		const calls = 1000
 		for range calls {
-			allowed, err := rl.Allow(ctx, "test-key")
+			decision, err := rl.Allow(ctx, "test-key")
 			test.NoError(t, err)
-			test.True(t, allowed)
+			test.True(t, decision.Allowed)
 		}
 
 		must.SliceLen(t, calls, client.evalCalls)
 
 		members := make(map[string]struct{}, calls)
 		for _, c := range client.evalCalls {
-			// args are: now, windowMS, limit, member
+			// args are: windowMS, limit, cost, member
 			must.SliceLen(t, 4, c.args)
 			member, ok := c.args[3].(string)
 			must.True(t, ok)
@@ -374,6 +384,103 @@ func Test_rateLimiter_Allow(T *testing.T) {
 
 		test.MapLen(t, calls, members)
 	})
+}
+
+func TestRateLimiter_Allow_Decision(T *testing.T) {
+	T.Parallel()
+
+	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
+
+	// build returns a limiter on a stopped clock whose script returns result.
+	build := func(t *testing.T, result any) (*RateLimiter, *mockRedisClient) {
+		t.Helper()
+
+		limiter, client := buildTestRateLimiter(t)
+		limiter.clock = &clockmock.ClockMock{NowFunc: func() time.Time { return now }}
+		client.evalFunc = func(ctx context.Context, _ string, _ []string, _ ...any) *redis.Cmd {
+			cmd := redis.NewCmd(ctx)
+			cmd.SetVal(result)
+
+			return cmd
+		}
+
+		return limiter, client
+	}
+
+	T.Run("a refusal is one Redis call that yields the whole decision", func(t *testing.T) {
+		t.Parallel()
+
+		limiter, client := build(t, scriptResult(0, 0, 1500, 2000))
+
+		decision, err := limiter.Allow(t.Context(), "key")
+		must.NoError(t, err)
+		test.Eq(t, ratelimiting.Decision{
+			Limit:      20,
+			RetryAfter: 1500 * time.Millisecond,
+			ResetAt:    now.Add(2 * time.Second),
+		}, decision)
+		test.SliceLen(t, 1, client.evalCalls)
+	})
+
+	T.Run("sends the cost, which is one by default", func(t *testing.T) {
+		t.Parallel()
+
+		limiter, client := build(t, scriptResult(1, 15, 0, 2000))
+
+		_, err := limiter.Allow(t.Context(), "key")
+		must.NoError(t, err)
+
+		_, err = limiter.Allow(t.Context(), "key", ratelimiting.WithCost(5))
+		must.NoError(t, err)
+
+		must.SliceLen(t, 2, client.evalCalls)
+		test.Eq(t, any(int64(1)), client.evalCalls[0].args[2])
+		test.Eq(t, any(int64(5)), client.evalCalls[1].args[2])
+	})
+
+	T.Run("an invalid cost never reaches Redis", func(t *testing.T) {
+		t.Parallel()
+
+		limiter, client := build(t, scriptResult(1, 20, 0, 0))
+
+		_, err := limiter.Allow(t.Context(), "key", ratelimiting.WithCost(0))
+		must.ErrorIs(t, err, ratelimiting.ErrInvalidCost)
+		test.SliceEmpty(t, client.evalCalls)
+	})
+
+	T.Run("a result of the wrong shape is an error", func(t *testing.T) {
+		t.Parallel()
+
+		limiter, _ := build(t, []any{int64(1)})
+
+		decision, err := limiter.Allow(t.Context(), "key")
+		must.Error(t, err)
+		test.False(t, decision.Allowed)
+	})
+}
+
+func TestRateLimiter_window(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		requestsPerSec float64
+		burstSize      int
+		limit          int64
+		windowMS       int64
+	}{
+		{name: "derives the window from the burst and the rate", requestsPerSec: 10, burstSize: 20, limit: 20, windowMS: 2000},
+		{name: "keeps a sub-1 rate from flooring the limit to zero", requestsPerSec: 0.5, burstSize: 1, limit: 1, windowMS: 2000},
+		{name: "substitutes a usable rate for a non-positive one", requestsPerSec: 0, burstSize: 3, limit: 3, windowMS: 3000},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			limit, windowMS := (&RateLimiter{requestsPerSec: tc.requestsPerSec, burstSize: tc.burstSize}).window()
+			test.EqOp(t, tc.limit, limit)
+			test.EqOp(t, tc.windowMS, windowMS)
+		})
+	}
 }
 
 func Test_rateLimiter_Close(T *testing.T) {

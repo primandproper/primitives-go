@@ -221,14 +221,14 @@ func TestInMemoryRateLimiter_idleEviction(T *testing.T) {
 			// The bucket the key left behind had refilled before it was dropped,
 			// so being handed a new one changes nothing it could observe.
 			for range burstSize {
-				allowed, err := limiter.Allow(t.Context(), "returning")
+				decision, err := limiter.Allow(t.Context(), "returning")
 				must.NoError(t, err)
-				test.True(t, allowed)
+				test.True(t, decision.Allowed)
 			}
 
-			allowed, err := limiter.Allow(t.Context(), "returning")
+			decision, err := limiter.Allow(t.Context(), "returning")
 			must.NoError(t, err)
-			test.False(t, allowed)
+			test.False(t, decision.Allowed)
 		})
 	})
 }
