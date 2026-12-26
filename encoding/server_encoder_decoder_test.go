@@ -2,7 +2,6 @@ package encoding
 
 import (
 	"bytes"
-	"encoding/gob"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/internal/cbormode"
@@ -41,11 +41,6 @@ type example struct {
 
 type broken struct {
 	Name json.Number `json:"name" xml:"name"`
-}
-
-func init() {
-	gob.Register(&example{})
-	gob.Register(&broken{})
 }
 
 type errReader struct{}
@@ -118,21 +113,6 @@ func TestServerEncoderDecoder_encodeResponse(T *testing.T) {
 		})
 	}
 
-	T.Run("emoji", func(t *testing.T) {
-		t.Parallel()
-
-		ex := &example{Name: "name"}
-		encoderDecoder := NewServerEncoderDecoder(ContentTypeEmoji)
-
-		ctx := t.Context()
-		res := httptest.NewRecorder()
-		res.Header().Set(ContentTypeHeaderKey, ContentTypeEmoji.String())
-
-		encoderDecoder.encodeResponse(ctx, res, ex, http.StatusOK)
-		actual := res.Body.String()
-		test.NotEq(t, "", actual)
-	})
-
 	T.Run("defaults to JSON", func(t *testing.T) {
 		t.Parallel()
 		expectation := "name"
@@ -188,6 +168,7 @@ func TestServerEncoderDecoder_encodeResponse(T *testing.T) {
 		res := httptest.NewRecorder()
 
 		encoderDecoder.encodeResponse(ctx, res, ex, http.StatusOK)
+		test.EqOp(t, http.StatusInternalServerError, res.Code)
 		test.EqOp(t, "", res.Body.String())
 
 		// Even though encoding failed, the status must still have been observed,
@@ -266,16 +247,6 @@ func TestServerEncoderDecoder_MustEncode(T *testing.T) {
 		})
 	}
 
-	T.Run("emoji", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		encoderDecoder := NewServerEncoderDecoder(ContentTypeEmoji)
-
-		actual := string(encoderDecoder.MustEncode(ctx, &example{Name: t.Name()}))
-		test.NotEq(t, "", actual)
-	})
-
 	// Asserted by round trip rather than by byte literal: the subtest's own
 	// name is the payload, so a literal here would be a copy of t.Name().
 	T.Run("cbor", func(t *testing.T) {
@@ -326,6 +297,20 @@ func TestServerEncoderDecoder_EncodeResponseWithStatus(T *testing.T) {
 	})
 }
 
+func TestServerEncoderDecoder_unmarshalableResponse(T *testing.T) {
+	T.Parallel()
+
+	T.Run("is a 500 whatever status was asked for", func(t *testing.T) {
+		t.Parallel()
+
+		res := httptest.NewRecorder()
+		NewServerEncoderDecoder(ContentTypeJSON).EncodeResponseWithStatus(t.Context(), res, struct{ C chan int }{}, http.StatusCreated)
+
+		test.EqOp(t, http.StatusInternalServerError, res.Code)
+		test.Zero(t, res.Body.Len())
+	})
+}
+
 func TestServerEncoderDecoder_DecodeRequest(T *testing.T) {
 	T.Parallel()
 
@@ -359,11 +344,6 @@ func TestServerEncoderDecoder_DecodeRequest(T *testing.T) {
 			expected:    `<example><name>name</name></example>`,
 			marshaller:  cbormode.Marshal,
 		},
-		"emoji": {
-			contentType: ContentTypeEmoji,
-			expected:    `<example><name>name</name></example>`,
-			marshaller:  marshalEmoji,
-		},
 	}
 
 	e := &example{Name: "name"}
@@ -390,6 +370,91 @@ func TestServerEncoderDecoder_DecodeRequest(T *testing.T) {
 			var x example
 			test.NoError(t, encoderDecoder.DecodeRequest(ctx, req, &x))
 			test.EqOp(t, e.Name, x.Name)
+		})
+	}
+}
+
+func TestServerEncoderDecoder_DecodeRequest_contentType(T *testing.T) {
+	T.Parallel()
+
+	const (
+		jsonBody = `{"name":"name"}`
+		yamlBody = "name: name\n"
+	)
+
+	cases := []struct {
+		name     string
+		body     string
+		headers  []string
+		accepted []ContentType
+		refused  bool
+	}{
+		{name: "no header", body: jsonBody},
+		{name: "its own type", body: jsonBody, headers: []string{"application/json"}},
+		{name: "its own type with a charset", body: jsonBody, headers: []string{"application/json; charset=utf-8"}},
+		{name: "text/plain", body: jsonBody, headers: []string{"text/plain"}, refused: true},
+		{name: "YAML", body: yamlBody, headers: []string{"application/yaml"}, refused: true},
+		{name: "a type this package does not implement", body: jsonBody, headers: []string{"application/x-ecoji"}, refused: true},
+		{name: "a header that does not parse", body: jsonBody, headers: []string{"application/json, text/plain"}, refused: true},
+		{name: "an empty header", body: jsonBody, headers: []string{""}, refused: true},
+		{name: "two headers", body: jsonBody, headers: []string{"application/json", "text/plain"}, refused: true},
+		{name: "YAML when accepted", body: yamlBody, headers: []string{"application/yaml"}, accepted: []ContentType{ContentTypeYAML}},
+		{name: "its own type when another is accepted", body: jsonBody, headers: []string{"application/json"}, accepted: []ContentType{ContentTypeYAML}},
+		{name: "no header when another is accepted", body: jsonBody, accepted: []ContentType{ContentTypeYAML}},
+		{name: "XML when only YAML is accepted", body: jsonBody, headers: []string{"application/xml"}, accepted: []ContentType{ContentTypeYAML}, refused: true},
+	}
+
+	for _, tc := range cases {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body))
+			for _, header := range tc.headers {
+				req.Header.Add(ContentTypeHeaderKey, header)
+			}
+
+			var dest example
+			err := NewServerEncoderDecoder(ContentTypeJSON, WithAcceptedContentTypes(tc.accepted...)).DecodeRequest(t.Context(), req, &dest)
+
+			if tc.refused {
+				test.ErrorIs(t, err, ErrUnsupportedContentType)
+				test.EqOp(t, "", dest.Name)
+
+				return
+			}
+
+			test.NoError(t, err)
+			test.EqOp(t, "name", dest.Name)
+		})
+	}
+}
+
+// Every format has to hand back the reader's own error, because that is what
+// tells an oversized body from a malformed one.
+func TestServerEncoderDecoder_DecodeRequest_keepsReadErrors(T *testing.T) {
+	T.Parallel()
+
+	bodies := map[ContentType]string{
+		ContentTypeJSON: `{"name":"`,
+		ContentTypeXML:  "<example><name>",
+		ContentTypeTOML: `name = "`,
+		ContentTypeYAML: "name: ",
+		// A map holding a text string that claims 2 MiB.
+		ContentTypeCBOR: "\xa1dname\x7a\x00\x20\x00\x00",
+	}
+
+	for _, ct := range ContentTypes {
+		T.Run(ct.String(), func(t *testing.T) {
+			t.Parallel()
+
+			body := strings.NewReader(bodies[ct] + strings.Repeat("a", 1<<16))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.MaxBytesReader(nil, io.NopCloser(body), 1<<10))
+
+			var dest example
+			err := NewServerEncoderDecoder(ct).DecodeRequest(t.Context(), req, &dest)
+
+			_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+			test.True(t, tooLarge, test.Sprintf("got %v", err))
 		})
 	}
 }
@@ -421,10 +486,6 @@ func Test_serverEncoderDecoder_DecodeBytes(T *testing.T) {
 		"cbor": {
 			data:        []byte("\xa1dnamedname"),
 			contentType: ContentTypeCBOR,
-		},
-		"emoji": {
-			data:        []byte("🍃🧁🌆🙍☔🌾🐯🦮💆🚂🚕🏏🧔✊🀄🏏☔🌊🥈🐾👥♓🙌🀄🀄🍧🦖📓♿😱🦨🐶🀄☕\n"),
-			contentType: ContentTypeEmoji,
 		},
 	}
 	goodDataExpectation := &example{Name: "name"}
@@ -475,37 +536,21 @@ func Test_tomlDecoder_Decode(T *testing.T) {
 	})
 }
 
-// The emoji path no longer has a streaming encoder of its own — every content
-// type marshals to bytes and writes them — so the cases that adapter carried
-// belong to Encoder.Encode now.
 func Test_clientEncoder_Encode_errors(T *testing.T) {
 	T.Parallel()
 
 	T.Run("with marshal error", func(t *testing.T) {
 		t.Parallel()
 
-		enc := NewClientEncoder(ContentTypeEmoji)
+		enc := NewClientEncoder(ContentTypeJSON)
 		test.Error(t, enc.Encode(t.Context(), &bytes.Buffer{}, make(chan int)))
 	})
 
 	T.Run("with write error", func(t *testing.T) {
 		t.Parallel()
 
-		enc := NewClientEncoder(ContentTypeEmoji)
+		enc := NewClientEncoder(ContentTypeJSON)
 		test.Error(t, enc.Encode(t.Context(), &errWriter{}, &example{Name: "test"}))
-	})
-}
-
-func Test_emojiDecoder_Decode(T *testing.T) {
-	T.Parallel()
-
-	T.Run("with read error", func(t *testing.T) {
-		t.Parallel()
-
-		d := newEmojiDecoder(&errReader{})
-
-		var dest example
-		test.Error(t, d.Decode(&dest))
 	})
 }
 

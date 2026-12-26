@@ -14,6 +14,8 @@ type Option func(*options)
 type options struct {
 	logger         logging.Logger
 	tracerProvider tracing.Provider
+
+	acceptedContentTypes []ContentType
 }
 
 func newOptions(opts []Option) *options {
@@ -36,6 +38,19 @@ func WithLogger(logger logging.Logger) Option {
 // encode and decode.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
+}
+
+// WithAcceptedContentTypes adds content types a server encoder's DecodeRequest
+// accepts besides its own, for the rare route that needs a second one. Each is
+// one of ContentTypes. Responses, and requests with no Content-Type header, stay
+// in the encoder's own type. Repeated uses add up.
+//
+// The client picks among the accepted decoders, and only JSON rejects unknown
+// fields: accepting YAML next to JSON lets a request skip that check.
+//
+// NewClientEncoder reads no requests and ignores it.
+func WithAcceptedContentTypes(contentTypes ...ContentType) Option {
+	return func(o *options) { o.acceptedContentTypes = append(o.acceptedContentTypes, contentTypes...) }
 }
 
 // WithPillars attaches a logger and tracer provider in one go, for the common

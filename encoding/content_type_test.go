@@ -111,29 +111,6 @@ func TestParseContentType(T *testing.T) {
 	})
 }
 
-func Test_contentTypeFromRequestHeader(T *testing.T) {
-	T.Parallel()
-
-	T.Run("resolves a known header", func(t *testing.T) {
-		t.Parallel()
-
-		test.EqOp(t, ContentTypeXML, contentTypeFromRequestHeader("application/xml"))
-	})
-
-	// Inbound HTTP keeps the JSON fallback: an unlabeled body is normal.
-	T.Run("falls back to JSON for a missing header", func(t *testing.T) {
-		t.Parallel()
-
-		test.EqOp(t, ContentTypeJSON, contentTypeFromRequestHeader(""))
-	})
-
-	T.Run("falls back to JSON for an unknown header", func(t *testing.T) {
-		t.Parallel()
-
-		test.EqOp(t, ContentTypeJSON, contentTypeFromRequestHeader("unknown"))
-	})
-}
-
 // TestUnsupportedContentTypeNeverBecomesJSON pins the contract stated on
 // ContentType: an encoding this package does not implement is reported, never
 // quietly served as JSON. The dispatches used to default to JSON, so a
@@ -186,9 +163,8 @@ func TestUnsupportedContentTypeNeverBecomesJSON(T *testing.T) {
 		test.Zero(t, res.Body.Len())
 	})
 
-	// The inbound fallback is the documented exception and stays: a request may
-	// legitimately arrive with no Content-Type at all.
-	T.Run("an unlabeled request body still decodes as JSON", func(t *testing.T) {
+	// A request may legitimately arrive with no Content-Type at all.
+	T.Run("an unlabeled request body decodes as the encoder's own type", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"a":"b"}`))

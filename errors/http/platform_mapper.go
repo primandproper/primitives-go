@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
 	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/idempotency"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
@@ -19,7 +20,7 @@ import (
 // It does not depend on any domain.
 //
 // "Platform" is a narrower word here than it looks. It means the primitives —
-// database, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
+// database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
 // search indexes, sms, and the platformerrors sentinels — and nothing built on
 // them.
 // The mappings for dataprivacy, links, operations and sessions used to live in
@@ -148,6 +149,10 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 		return ErrRecipientUnverified, "messaging is not fully provisioned for this deployment", true
 	case errors.Is(err, sms.ErrInvalidRecipient):
 		return ErrValidatingRequestInput, "invalid recipient phone number", true
+	// The message does not say which types are accepted: the header the client sent
+	// is its own, and the accepted one is in the API's document.
+	case errors.Is(err, encoding.ErrUnsupportedContentType):
+		return ErrUnsupportedMediaType, "unsupported content type", true
 	case errors.Is(err, platformerrors.ErrNilInputParameter),
 		errors.Is(err, platformerrors.ErrEmptyInputParameter),
 		errors.Is(err, platformerrors.ErrInvalidIDProvided),

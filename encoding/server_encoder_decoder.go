@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/internal/cbormode"
@@ -26,16 +27,11 @@ const (
 
 	contentTypeKey = "content_type"
 
-	contentTypeXML   = "application/xml"
-	contentTypeJSON  = "application/json"
-	contentTypeTOML  = "application/toml"
-	contentTypeYAML  = "application/yaml"
-	contentTypeCBOR  = "application/cbor"
-	contentTypeEmoji = "application/emoji"
-)
-
-var (
-	defaultContentType = ContentTypeJSON
+	contentTypeXML  = "application/xml"
+	contentTypeJSON = "application/json"
+	contentTypeTOML = "application/toml"
+	contentTypeYAML = "application/yaml"
+	contentTypeCBOR = "application/cbor"
 )
 
 type (
@@ -50,13 +46,16 @@ type (
 	}
 
 	// EncoderDecoder is our concrete implementation of ServerEncoderDecoder,
-	// speaking one ContentType for its whole life. It is exported, and returned
+	// speaking one ContentType for its whole life, and decoding requests in that
+	// one and any WithAcceptedContentTypes added. It is exported, and returned
 	// by NewServerEncoderDecoder, so a caller can depend on the encoder it built
 	// rather than on the ServerEncoderDecoder seam.
 	EncoderDecoder struct {
 		o11y        observability.Observer
 		panicker    panicking.Panicker
 		contentType ContentType
+		// accepted are the content types DecodeRequest takes besides contentType.
+		accepted []ContentType
 	}
 
 	decoder interface {
@@ -83,6 +82,32 @@ func (t *tomlDecoder) Decode(v any) error {
 	return toml.Unmarshal(x, v)
 }
 
+// jsonDecoder decodes a request or a DecodeBytes payload, strictly: this
+// module's own clients shape those, so an unknown field is a mistake.
+type jsonDecoder struct {
+	reader io.Reader
+}
+
+func (j *jsonDecoder) Decode(v any) error {
+	return decodeJSON(j.reader, rejectUnknownFields, v)
+}
+
+// yamlDecoder reads its input before parsing it. yaml.v3 flattens a read error
+// into a string, which would hide the *http.MaxBytesError that makes an
+// oversized body a 413 rather than a 400.
+type yamlDecoder struct {
+	reader io.Reader
+}
+
+func (y *yamlDecoder) Decode(v any) error {
+	x, err := io.ReadAll(y.reader)
+	if err != nil {
+		return err
+	}
+
+	return yaml.NewDecoder(bytes.NewReader(x)).Decode(v)
+}
+
 // decoderFor returns the streaming decoder for a content type.
 //
 // JSON is a case like any other rather than the default: a content type this
@@ -91,29 +116,22 @@ func (t *tomlDecoder) Decode(v any) error {
 func decoderFor(ct ContentType, r io.Reader) (decoder, error) {
 	switch ct {
 	case ContentTypeJSON:
-		dec := json.NewDecoder(r)
-
-		// Unknown fields are rejected rather than ignored, so a typo'd or stale
-		// field in a payload surfaces as a decode error instead of a zero value.
-		dec.DisallowUnknownFields()
-
-		return dec, nil
+		return &jsonDecoder{reader: r}, nil
 	case ContentTypeXML:
 		return xml.NewDecoder(r), nil
 	case ContentTypeTOML:
 		return newTomlDecoder(r), nil
 	case ContentTypeYAML:
-		return yaml.NewDecoder(r), nil
+		return &yamlDecoder{reader: r}, nil
 	case ContentTypeCBOR:
 		return cbormode.NewDecoder(r), nil
-	case ContentTypeEmoji:
-		return newEmojiDecoder(r), nil
 	default:
 		return nil, errors.Wrapf(ErrUnsupportedContentType, "decoding %q", ct)
 	}
 }
 
-// DecodeBytes decodes bytes into values.
+// DecodeBytes decodes bytes into values, in this encoder's own content type. JSON
+// is decoded as strictly as DecodeRequest decodes it.
 func (e *EncoderDecoder) DecodeBytes(ctx context.Context, data []byte, dest any) error {
 	_, op := e.o11y.Begin(ctx, observability.WithValue(keys.LengthKey, len(data)))
 	defer op.End()
@@ -126,32 +144,15 @@ func (e *EncoderDecoder) DecodeBytes(ctx context.Context, data []byte, dest any)
 	return d.Decode(dest)
 }
 
-type emojiDecoder struct {
-	r io.Reader
-}
-
-func newEmojiDecoder(r io.Reader) decoder {
-	return &emojiDecoder{r: r}
-}
-
-func (e *emojiDecoder) Decode(v any) error {
-	encodedContent, err := io.ReadAll(e.r)
-	if err != nil {
-		return err
-	}
-
-	return unmarshalEmoji(encodedContent, v)
-}
-
 // encodeResponse encodes responses.
 func (e *EncoderDecoder) encodeResponse(ctx context.Context, res http.ResponseWriter, v any, statusCode int) {
 	_, op := e.o11y.Begin(ctx, observability.WithValue(keys.ResponseStatusKey, statusCode))
 	defer op.End()
 
-	// Resolved before anything is written. A response this encoder cannot
+	// Marshaled before anything is written. A response this encoder cannot
 	// produce is a server fault, and a 200 with an empty body would tell the
 	// client the opposite — which is not recoverable once the status is out.
-	marshalFunc, err := marshalFuncFor(e.contentType)
+	out, err := e.marshal(v)
 	if err != nil {
 		op.Acknowledge(err, "encoding response")
 		res.WriteHeader(http.StatusInternalServerError)
@@ -164,16 +165,19 @@ func (e *EncoderDecoder) encodeResponse(ctx context.Context, res http.ResponseWr
 	res.Header().Set(ContentTypeHeaderKey, e.contentType.String())
 	res.WriteHeader(statusCode)
 
-	out, err := marshalFunc(v)
-	if err != nil {
-		op.Acknowledge(err, "encoding response")
-
-		return
-	}
-
 	if _, err = res.Write(out); err != nil {
 		op.Acknowledge(err, "writing response")
 	}
+}
+
+// marshal renders v in this encoder's content type.
+func (e *EncoderDecoder) marshal(v any) ([]byte, error) {
+	marshalFunc, err := marshalFuncFor(e.contentType)
+	if err != nil {
+		return nil, err
+	}
+
+	return marshalFunc(v)
 }
 
 func (e *EncoderDecoder) MustEncodeJSON(ctx context.Context, v any) []byte {
@@ -193,12 +197,7 @@ func (e *EncoderDecoder) MustEncode(ctx context.Context, v any) []byte {
 	_, op := e.o11y.Begin(ctx)
 	defer op.End()
 
-	marshalFunc, err := marshalFuncFor(e.contentType)
-	if err != nil {
-		e.panicker.Panic(errors.Wrapf(err, "encoding %s content", e.contentType))
-	}
-
-	out, err := marshalFunc(v)
+	out, err := e.marshal(v)
 	if err != nil {
 		e.panicker.Panic(errors.Wrapf(err, "encoding %s content", e.contentType))
 	}
@@ -215,6 +214,9 @@ func (e *EncoderDecoder) RespondWithData(ctx context.Context, res http.ResponseW
 }
 
 // EncodeResponseWithStatus encodes responses and writes the provided status to the response.
+//
+// A value that cannot be marshaled is answered 500 with no body, whatever status
+// was provided.
 func (e *EncoderDecoder) EncodeResponseWithStatus(ctx context.Context, res http.ResponseWriter, v any, statusCode int) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
@@ -222,7 +224,46 @@ func (e *EncoderDecoder) EncodeResponseWithStatus(ctx context.Context, res http.
 	e.encodeResponse(ctx, res, v, statusCode)
 }
 
+// requestContentType resolves the content type to decode a request body as.
+//
+// No Content-Type header means this encoder's own type: a request may
+// legitimately omit it. A header that is present has to name an accepted type,
+// exactly once. Reading anything else as this encoder's type would let a
+// cross-origin page send a body as text/plain, which browsers send without a
+// CORS preflight.
+func (e *EncoderDecoder) requestContentType(header http.Header) (ContentType, error) {
+	values := header.Values(ContentTypeHeaderKey)
+	if len(values) == 0 {
+		return e.contentType, nil
+	}
+
+	if len(values) > 1 {
+		return "", errors.Wrapf(ErrUnsupportedContentType, "request has %d Content-Type headers", len(values))
+	}
+
+	ct, err := ParseContentType(values[0])
+	if err != nil {
+		return "", err
+	}
+
+	if ct != e.contentType && !slices.Contains(e.accepted, ct) {
+		return "", errors.Wrapf(ErrUnsupportedContentType, "request body is %q", ct)
+	}
+
+	return ct, nil
+}
+
 // DecodeRequest decodes request bodies into values.
+//
+// It accepts this encoder's own content type, a request with no Content-Type
+// header, which is read as that type, and whatever WithAcceptedContentTypes
+// added. Any other header is ErrUnsupportedContentType, which errors/http maps
+// to 415, and the body is not read.
+//
+// JSON is decoded strictly: an unknown field is an error, and so is anything but
+// whitespace after the first value.
+//
+// It puts no limit on the body's size. The routing package does that.
 func (e *EncoderDecoder) DecodeRequest(ctx context.Context, req *http.Request, v any) error {
 	_, op := e.o11y.Begin(ctx)
 	defer op.End()
@@ -233,11 +274,12 @@ func (e *EncoderDecoder) DecodeRequest(ctx context.Context, req *http.Request, v
 		}
 	}()
 
-	// contentTypeFromRequestHeader only ever yields a supported ContentType — an
-	// unlabeled or unrecognized request body is JSON by documented, inbound-only
-	// design — so decoderFor cannot fail here. The error is still checked rather
-	// than dropped, because the day that stops being true it should say so.
-	d, err := decoderFor(contentTypeFromRequestHeader(req.Header.Get(ContentTypeHeaderKey)), req.Body)
+	ct, err := e.requestContentType(req.Header)
+	if err != nil {
+		return observability.PrepareError(err, op.Span(), "decoding request")
+	}
+
+	d, err := decoderFor(ct, req.Body)
 	if err != nil {
 		return observability.PrepareError(err, op.Span(), "decoding request")
 	}
@@ -262,5 +304,6 @@ func NewServerEncoderDecoder(contentType ContentType, opts ...Option) *EncoderDe
 			map[string]any{contentTypeKey: contentType.String()}),
 		panicker:    panicking.NewProductionPanicker(),
 		contentType: contentType,
+		accepted:    cfg.acceptedContentTypes,
 	}
 }

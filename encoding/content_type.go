@@ -29,8 +29,6 @@ const (
 	// smaller than JSON on the wire and readable outside Go. Struct tags carry
 	// over: a field with no cbor tag falls back to its json tag.
 	ContentTypeCBOR ContentType = contentTypeCBOR
-	// ContentTypeEmoji selects Ecoji-over-gob encoding.
-	ContentTypeEmoji ContentType = contentTypeEmoji
 )
 
 // ErrUnsupportedContentType is returned when a media type does not name one of
@@ -45,7 +43,6 @@ var ContentTypes = []ContentType{
 	ContentTypeTOML,
 	ContentTypeYAML,
 	ContentTypeCBOR,
-	ContentTypeEmoji,
 }
 
 // String returns the media type as it appears in a Content-Type header.
@@ -56,7 +53,7 @@ func (c ContentType) String() string {
 // Valid reports whether c is one of the content types this package implements.
 func (c ContentType) Valid() bool {
 	switch c {
-	case ContentTypeJSON, ContentTypeXML, ContentTypeTOML, ContentTypeYAML, ContentTypeCBOR, ContentTypeEmoji:
+	case ContentTypeJSON, ContentTypeXML, ContentTypeTOML, ContentTypeYAML, ContentTypeCBOR:
 		return true
 	default:
 		return false
@@ -84,20 +81,4 @@ func ParseContentType(val string) (ContentType, error) {
 	}
 
 	return "", platformerrors.Wrapf(ErrUnsupportedContentType, "parsing content type %q", val)
-}
-
-// contentTypeFromRequestHeader resolves a request's Content-Type header,
-// falling back to JSON.
-//
-// The fallback is deliberate and is scoped to inbound HTTP only: a request may
-// legitimately omit the header, and a server that refused every unlabeled body
-// would reject clients the rest of the ecosystem accepts. Configuration goes
-// through ParseContentType instead, where an unrecognized value is an error.
-func contentTypeFromRequestHeader(val string) ContentType {
-	ct, err := ParseContentType(val)
-	if err != nil {
-		return defaultContentType
-	}
-
-	return ct
 }

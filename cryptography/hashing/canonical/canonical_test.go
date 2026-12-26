@@ -424,7 +424,7 @@ func TestAppendJSONString_denotesWhatEncodingJSONDenotes(T *testing.T) {
 			"<script>alert('xss')&</script>",
 			"héllo",
 			"\u4e16\u754c", // CJK, escaped so the source stays ASCII
-			"\U0001f389 emoji \U0001f389",
+			"\U0001f389 party \U0001f389",
 			"line separator",
 			"paragraph separator",
 			"� already replacement",

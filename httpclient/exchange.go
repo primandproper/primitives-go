@@ -77,7 +77,7 @@ type NoContent struct{}
 // # The encoding is a choice, and JSON is only its default
 //
 // WithContentType names the encoding, over any content type the encoding
-// package implements — JSON, XML, TOML, YAML, CBOR, Ecoji. Unnamed, it is
+// package implements — JSON, XML, TOML, YAML, CBOR. Unnamed, it is
 // DefaultContentType, which is JSON because that is what the overwhelming
 // majority of these calls speak, not because this package treats JSON as the
 // encoding and the rest as exceptions.

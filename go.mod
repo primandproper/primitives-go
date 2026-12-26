@@ -48,7 +48,6 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/keighl/postmark v0.0.0-20190821160221-28358b1a94e3
-	github.com/keith-turner/ecoji/v2 v2.0.2
 	github.com/klauspost/compress v1.19.1
 	github.com/launchdarkly/go-sdk-common/v3 v3.5.0
 	github.com/launchdarkly/go-server-sdk-evaluation/v2 v2.0.2

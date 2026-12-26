@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -189,11 +191,7 @@ func TestRouter_MaxRequestBody(T *testing.T) {
 		// A negative bound is the same answer, deliberately: anything that is
 		// not a size means "no bound", so a caller forwarding a config field
 		// gets one reading rather than a route that is bounded at a nonsense
-		// number. resolveMaxRequestBody returns zero for both, which is why the
-		// test it does that with cannot distinguish the guard it is written
-		// with from one written `<= 0` — the two agree on every input, and a
-		// mutation report naming that line is reporting an equivalent mutant
-		// rather than a branch nothing asserts.
+		// number.
 		for _, bound := range []int64{0, -1} {
 			r := buildTestRouter(t, routing.WithDefaultMaxRequestBody(16))
 			documentRoute(r, routing.WithMaxRequestBody(bound))
@@ -210,7 +208,7 @@ func TestRouter_MaxRequestBody(T *testing.T) {
 		documentRoute(r)
 		must.NoError(t, r.Err())
 
-		oversized := strings.Repeat("x", int(routing.DefaultRawBodyLimit)+1)
+		oversized := strings.Repeat("x", int(routing.DefaultMaxRequestBody)+1)
 
 		test.EqOp(t, http.StatusRequestEntityTooLarge, doRequest(t, r, http.MethodPut, "/areas/12/geojson", oversized).Code)
 	})
@@ -235,6 +233,144 @@ func TestRouter_MaxRequestBody(T *testing.T) {
 		var got flatError
 		must.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		test.EqOp(t, "too big", got.Error)
+	})
+}
+
+// countingBody reports how much of a request body was read.
+type countingBody struct {
+	io.Reader
+	read int64
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read += int64(n)
+
+	return n, err
+}
+
+func TestRouter_DefaultMaxRequestBody(T *testing.T) {
+	T.Parallel()
+
+	const size = 8 << 20
+
+	post := func(t *testing.T, opts ...routing.RouterOption) (rec *httptest.ResponseRecorder, body *countingBody) {
+		t.Helper()
+
+		r := buildTestRouter(t, opts...)
+		routing.Post(r, "/orgs/{orgID:uint64}/users", func(_ context.Context, in createUserInput) (userOutput, error) {
+			return userOutput{ID: uint64(len(in.Name))}, nil
+		}, routing.WithEnvelope(false))
+		must.NoError(t, r.Err())
+
+		body = &countingBody{Reader: strings.NewReader(`{"name":"` + strings.Repeat("a", size) + `"}`)}
+
+		return serveRaw(t, r, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orgs/7/users", body)), body
+	}
+
+	T.Run("a decoded body nobody bounded is a 413, and not read in full", func(t *testing.T) {
+		t.Parallel()
+
+		rec, body := post(t)
+
+		test.EqOp(t, http.StatusRequestEntityTooLarge, rec.Code)
+		test.LessEq(t, 2*routing.DefaultMaxRequestBody, body.read)
+	})
+
+	T.Run("a zero default is no bound", func(t *testing.T) {
+		t.Parallel()
+
+		rec, _ := post(t, routing.WithDefaultMaxRequestBody(0))
+
+		test.EqOp(t, http.StatusCreated, rec.Code)
+
+		var got userOutput
+		must.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		test.EqOp(t, uint64(size), got.ID)
+	})
+
+	T.Run("a zero default unbounds a raw body too", func(t *testing.T) {
+		t.Parallel()
+
+		r := buildTestRouter(t, routing.WithDefaultMaxRequestBody(0))
+		documentRoute(r)
+		must.NoError(t, r.Err())
+
+		oversized := strings.Repeat("x", int(routing.DefaultMaxRequestBody)+1)
+
+		test.EqOp(t, http.StatusOK, doRequest(t, r, http.MethodPut, "/areas/12/geojson", oversized).Code)
+	})
+
+	T.Run("whitespace after the value counts towards the bound", func(t *testing.T) {
+		t.Parallel()
+
+		r := buildTestRouter(t, routing.WithDefaultMaxRequestBody(1<<10))
+		routing.Post(r, "/orgs/{orgID:uint64}/users", func(_ context.Context, _ createUserInput) (userOutput, error) {
+			return userOutput{}, nil
+		})
+		must.NoError(t, r.Err())
+
+		rec := doRequest(t, r, http.MethodPost, "/orgs/7/users", `{}`+strings.Repeat(" ", 1<<16))
+		test.EqOp(t, http.StatusRequestEntityTooLarge, rec.Code)
+	})
+}
+
+func TestRouter_RequestContentType(T *testing.T) {
+	T.Parallel()
+
+	for contentType, expected := range map[string]int{
+		"":                                http.StatusCreated,
+		"application/json":                http.StatusCreated,
+		"application/json; charset=utf-8": http.StatusCreated,
+		"text/plain":                      http.StatusUnsupportedMediaType,
+		"application/yaml":                http.StatusUnsupportedMediaType,
+		"application/x-ecoji":             http.StatusUnsupportedMediaType,
+	} {
+		T.Run("content type "+contentType, func(t *testing.T) {
+			t.Parallel()
+
+			var ran bool
+
+			r := buildTestRouter(t)
+			routing.Post(r, "/orgs/{orgID:uint64}/users", func(_ context.Context, _ createUserInput) (userOutput, error) {
+				ran = true
+
+				return userOutput{}, nil
+			})
+			must.NoError(t, r.Err())
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orgs/7/users", strings.NewReader(`{"name":"Ada"}`))
+			if contentType != "" {
+				req.Header.Set("Content-Type", contentType)
+			}
+
+			rec := serveRaw(t, r, req)
+			test.EqOp(t, expected, rec.Code)
+			test.EqOp(t, expected == http.StatusCreated, ran)
+
+			if expected == http.StatusUnsupportedMediaType {
+				var got envelope[userOutput]
+				must.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+				must.NotNil(t, got.Error)
+				test.EqOp(t, string(httpx.ErrUnsupportedMediaType), got.Error.Code)
+			}
+		})
+	}
+}
+
+func TestRouter_UnmarshalableResponse(T *testing.T) {
+	T.Parallel()
+
+	T.Run("is a 500", func(t *testing.T) {
+		t.Parallel()
+
+		// any, because the reflector refuses to document a channel.
+		r := buildTestRouter(t)
+		routing.Get(r, "/broken", func(context.Context, struct{}) (any, error) {
+			return struct{ C chan int }{}, nil
+		})
+
+		test.EqOp(t, http.StatusInternalServerError, doRequest(t, r, http.MethodGet, "/broken", "").Code)
 	})
 }
 

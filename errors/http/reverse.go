@@ -4,6 +4,7 @@ import (
 	"database/sql"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/idempotency"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
@@ -32,6 +33,7 @@ var codeToError = map[ErrorCode]error{
 	ErrResourceConflict:       platformerrors.ErrResourceInUse,
 	ErrSearchWindowExceeded:   textsearch.ErrResultWindowExceeded,
 	ErrTooManyRequests:        ratelimiting.ErrRateLimited,
+	ErrUnsupportedMediaType:   encoding.ErrUnsupportedContentType,
 	ErrUserIsNotAuthorized:    platformerrors.ErrPermissionDenied,
 }
 
