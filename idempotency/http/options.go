@@ -59,8 +59,7 @@ type (
 	TransportOption func(*transport)
 
 	config struct {
-		principal   func(*http.Request) (string, error)
-		fingerprint func(*http.Request, []byte) (idempotency.Fingerprint, error)
+		fingerprint func(*http.Request, string, []byte) (idempotency.Fingerprint, error)
 
 		logger          logging.Logger
 		tracerProvider  tracing.Provider
@@ -122,27 +121,16 @@ func WithMethods(methods ...string) Option {
 	}
 }
 
-// WithPrincipalExtractor supplies the caller identity to fold into the
-// fingerprint.
-//
-// There is no platform-wide notion of a principal to read from, so this is how
-// one gets in. Supplying it matters for multi-tenant APIs: without it, two
-// users who send the same key for the same request would share a record, and
-// the second would be handed the first's response.
-func WithPrincipalExtractor(extract func(*http.Request) (string, error)) Option {
-	return func(c *config) {
-		if extract != nil {
-			c.principal = extract
-		}
-	}
-}
-
 // WithFingerprint replaces how a request is fingerprinted.
 //
 // Use it when the default is too strict — most usefully to canonicalize a JSON
 // body, since the default hashes raw bytes and a client that re-serializes
 // before retrying would otherwise be reported as reusing its key.
-func WithFingerprint(fn func(req *http.Request, body []byte) (idempotency.Fingerprint, error)) Option {
+//
+// fn is handed the principal the middleware extracted, empty under
+// idempotency.NoPrincipal. Leaving it out of the fingerprint is safe: records
+// are already kept apart by principal.
+func WithFingerprint(fn func(req *http.Request, principal string, body []byte) (idempotency.Fingerprint, error)) Option {
 	return func(c *config) {
 		if fn != nil {
 			c.fingerprint = fn

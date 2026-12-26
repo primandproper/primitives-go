@@ -197,6 +197,9 @@ type DoOption func(*doOptions)
 // option set to a zero value.
 type doOptions struct {
 	ttl *time.Duration
+	// principal needs no pointer: an empty one and an absent one both name the
+	// shared key space.
+	principal string
 }
 
 // newDoOptions applies opts, ignoring nil entries.
@@ -222,5 +225,18 @@ func WithCallTTL(ttl time.Duration) DoOption {
 		if ttl > 0 {
 			o.ttl = &ttl
 		}
+	}
+}
+
+// WithPrincipal scopes this call's key to the caller it came from, so that two
+// principals using the same key hold two records and cannot be answered with
+// each other's results.
+//
+// The transport adapters always pass it. A direct caller of Do should too,
+// whenever the key was chosen by a client. An empty principal is the same as
+// none: the key space every unscoped call shares.
+func WithPrincipal(principal string) DoOption {
+	return func(o *doOptions) {
+		o.principal = principal
 	}
 }

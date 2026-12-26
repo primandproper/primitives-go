@@ -277,7 +277,7 @@ func newManagerOver(
 func seed(t *testing.T, m *Manager[payload], key Key, record *Record[payload], expiry time.Duration) {
 	t.Helper()
 
-	must.NoError(t, m.store.Set(t.Context(), m.storeKey(key), record, cache.WithExpiry(expiry)))
+	must.NoError(t, m.store.Set(t.Context(), m.storeKey(scopeKey("", key)), record, cache.WithExpiry(expiry)))
 }
 
 // completed builds a finished record for fingerprint.

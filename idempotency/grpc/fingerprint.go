@@ -13,8 +13,8 @@ import (
 // fingerprint identifies the request a key is being used for.
 //
 // The full method goes in so one key cannot answer calls to two different
-// RPCs, and the principal so two tenants sending the same key for the same
-// call do not share a record.
+// RPCs. The principal goes in too, though it is already part of the record's
+// key: a record is then self-evidently the caller's own.
 //
 // The request is marshaled deterministically. Without that, a message with a
 // map field serializes differently on every attempt, and an ordinary retry
