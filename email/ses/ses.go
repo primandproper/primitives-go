@@ -139,16 +139,32 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
+	if err := details.Validate(); err != nil {
+		return op.Error(err, "validating email")
+	}
+
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
 
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return op.Error(err, "formatting from address")
+	}
+
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return op.Error(err, "formatting reply-to address")
+	}
+
 	if e.circuitBreaker.CannotProceed() {
 		return circuitbreaking.ErrCircuitBroken
 	}
-
-	from := email.FormatAddress(details.FromName, details.FromAddress)
-	to := email.FormatAddress(details.ToName, details.ToAddress)
 
 	msg := &Message{
 		From:     from,
@@ -157,7 +173,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 		HTMLBody: details.HTMLContent,
 	}
 
-	if replyTo := details.ReplyTo(); replyTo != "" {
+	if replyTo != "" {
 		msg.ReplyTo = []string{replyTo}
 	}
 

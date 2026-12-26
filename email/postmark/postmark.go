@@ -99,24 +99,39 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
-	if details == nil {
-		return platformerrors.New("nil outbound email message")
+	if err := details.Validate(); err != nil {
+		return op.Error(err, "validating email")
 	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
 
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return op.Error(err, "formatting from address")
+	}
+
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return op.Error(err, "formatting reply-to address")
+	}
+
 	if e.circuitBreaker.CannotProceed() {
 		return circuitbreaking.ErrCircuitBroken
 	}
 
 	pmEmail := postmark.Email{
-		From:     email.FormatAddress(details.FromName, details.FromAddress),
-		To:       email.FormatAddress(details.ToName, details.ToAddress),
+		From:     from,
+		To:       to,
 		Subject:  details.Subject,
 		HTMLBody: details.HTMLContent,
-		ReplyTo:  details.ReplyTo(),
+		ReplyTo:  replyTo,
 	}
 
 	resp, err := e.client.SendEmail(ctx, pmEmail)

@@ -98,6 +98,10 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
+	if err := details.Validate(); err != nil {
+		return op.Error(err, "validating email")
+	}
+
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress).Set(keys.EmailSubjectKey, details.Subject)
@@ -109,7 +113,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	to := mail.NewEmail(details.ToName, details.ToAddress)
 	from := mail.NewEmail(details.FromName, details.FromAddress)
 	message := mail.NewSingleEmail(from, details.Subject, to, "", details.HTMLContent)
-	if details.ReplyToAddress != "" {
+	if details.HasReplyTo() {
 		message.SetReplyTo(mail.NewEmail(details.ReplyToName, details.ReplyToAddress))
 	}
 

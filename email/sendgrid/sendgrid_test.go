@@ -60,9 +60,9 @@ func testEmailMessage(t *testing.T) *email.OutboundEmailMessage {
 	t.Helper()
 
 	return &email.OutboundEmailMessage{
-		ToAddress:   t.Name(),
+		ToAddress:   "recipient@example.com",
 		ToName:      t.Name(),
-		FromAddress: t.Name(),
+		FromAddress: "sender@example.com",
 		FromName:    t.Name(),
 		Subject:     t.Name(),
 		HTMLContent: t.Name(),

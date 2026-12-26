@@ -55,9 +55,9 @@ func testEmailMessage(t *testing.T) *email.OutboundEmailMessage {
 	t.Helper()
 
 	return &email.OutboundEmailMessage{
-		ToAddress:   t.Name(),
+		ToAddress:   "recipient@example.com",
 		ToName:      t.Name(),
-		FromAddress: t.Name(),
+		FromAddress: "sender@example.com",
 		FromName:    t.Name(),
 		Subject:     t.Name(),
 		HTMLContent: t.Name(),
@@ -150,9 +150,9 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		}
 		must.NoError(t, c.SendEmail(t.Context(), details))
 
-		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), gotBody.From)
+		test.EqOp(t, `"Sender Name" <sender@example.com>`, gotBody.From)
 		must.SliceLen(t, 1, gotBody.To)
-		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), gotBody.To[0])
+		test.EqOp(t, `"Recipient Name" <recipient@example.com>`, gotBody.To[0])
 		test.EqOp(t, details.Subject, gotBody.Subject)
 		test.EqOp(t, details.HTMLContent, gotBody.Html)
 	})

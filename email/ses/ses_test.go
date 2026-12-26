@@ -154,10 +154,10 @@ func TestEmailer_SendEmail(T *testing.T) {
 		must.NoError(t, e.SendEmail(t.Context(), details))
 
 		must.NotNil(t, mock.input)
-		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), mock.input.From)
+		test.EqOp(t, `"Sender Name" <sender@example.com>`, mock.input.From)
 
 		must.SliceLen(t, 1, mock.input.To)
-		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), mock.input.To[0])
+		test.EqOp(t, `"Recipient Name" <recipient@example.com>`, mock.input.To[0])
 
 		test.EqOp(t, details.Subject, mock.input.Subject)
 		test.EqOp(t, details.HTMLContent, mock.input.HTMLBody)
