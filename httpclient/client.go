@@ -56,7 +56,7 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 	}
 
 	// The middlewares wrap inside-out, so this reads bottom-up: the signer is
-	// nearest the wire and the response cache is outermost. The nesting is
+	// nearest the wire and the credential is outermost. The nesting is
 	// fixed rather than following the order the options were passed, because
 	// only one arrangement of them is correct and a caller who got it wrong
 	// would have a client that looks protected and is not.
@@ -115,7 +115,17 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		layered = true
 	}
 
-	// Above even the cache, and only when there is something for it to
+	// The credential above the cache, which is the point of it: the cache keys on
+	// the Authorization header it sees, and one added below it would leave two
+	// tenants' requests looking identical.
+	if c.authorization != nil {
+		c.authorization.base = transport
+		c.authorization.obs = obs
+		transport = c.authorization
+		layered = true
+	}
+
+	// Above even the credential, and only when there is something for it to
 	// describe: a client with no middleware has nothing between the caller and
 	// the tracing transport, so a second span would only duplicate the one
 	// otelhttp already emits.

@@ -8,6 +8,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/cache"
@@ -55,6 +58,12 @@ type cacheTransport struct {
 	store cache.Cache[CachedResponse]
 	clock clock.Clock
 	obs   *transportObserver
+
+	// partition and keyHeaders extend the key beyond what the transport reads
+	// off the request by itself. keyHeaders is canonicalized, sorted, and free
+	// of duplicates.
+	partition  func(context.Context) string
+	keyHeaders []string
 
 	ttl        time.Duration
 	maxBody    int64
@@ -136,6 +145,64 @@ func WithCacheAuthorized(enabled bool) CacheOption {
 	return func(t *cacheTransport) { t.authorized = enabled }
 }
 
+// WithCachePartition mixes the value partition returns into every cache key, so
+// requests in different partitions never share an entry.
+//
+// It is for a credential the cache cannot see: one added by a transport handed
+// to WithTransport, which runs below the cache. Return whatever that credential
+// is chosen by, usually the tenant:
+//
+//	httpclient.WithCachePartition(func(ctx context.Context) string {
+//		return tenantFrom(ctx)
+//	})
+//
+// Where the credential can move, prefer WithAuthorization, which the cache can
+// see for itself.
+//
+// The function gets the request's context, runs on every cacheable request,
+// hits included, and must be safe for concurrent use. The empty string is a
+// partition like any other: all requests that yield it share entries, so a
+// context with no tenant must be one that sends no tenant's credential. The
+// value is hashed before it reaches the store. A nil function is ignored.
+//
+// Partitioning changes what a write costs. See WithHTTPCache.
+func WithCachePartition(partition func(context.Context) string) CacheOption {
+	return func(t *cacheTransport) {
+		if partition != nil {
+			t.partition = partition
+		}
+	}
+}
+
+// WithCacheKeyHeaders makes the values of the named request headers part of
+// every cache key, for an identity that travels in a header other than
+// Authorization: Cookie, X-API-Key, a tenant header.
+//
+// An origin that varies on such a header should say so with Vary, and many do
+// not. Unlike Vary, which retains one variant per URL, each distinct value here
+// gets an entry of its own.
+//
+// Only headers present when the request reaches the cache count: ones set on
+// the request itself, or a cookie jar's. One added by a transport handed to
+// WithTransport is invisible here, and needs WithCachePartition. Naming
+// Authorization does not make authorized requests cacheable; that is
+// WithCacheAuthorized's decision, and it already extends the key.
+//
+// Names are case-insensitive, and repeated uses accumulate. Partitioning
+// changes what a write costs. See WithHTTPCache.
+func WithCacheKeyHeaders(names ...string) CacheOption {
+	return func(t *cacheTransport) {
+		for _, name := range names {
+			if name != "" {
+				t.keyHeaders = append(t.keyHeaders, http.CanonicalHeaderKey(name))
+			}
+		}
+
+		slices.Sort(t.keyHeaders)
+		t.keyHeaders = slices.Compact(t.keyHeaders)
+	}
+}
+
 // newCacheTransport resolves the cache options into an unattached transport.
 // buildClient fills in the base and the observer.
 func newCacheTransport(store cache.Cache[CachedResponse], opts []CacheOption) *cacheTransport {
@@ -162,7 +229,12 @@ func (t *cacheTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !t.cacheableRequest(req) {
 		t.record(req, cacheOutcomeUncacheable)
 
-		return t.base.RoundTrip(req)
+		resp, err := t.base.RoundTrip(req)
+		if err == nil && invalidates(req, resp) {
+			t.invalidate(req, resp)
+		}
+
+		return resp, err
 	}
 
 	key := t.key(req)
@@ -199,8 +271,11 @@ func (t *cacheTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.maybeStore(ctx, req, resp, key), nil
 }
 
-// key derives the cache key: the method and URL, plus the credential when the
-// caller has opted authenticated requests in.
+// key derives the cache key: the URL, then the method and everything else that
+// distinguishes one caller's copy from another's.
+//
+// The two halves are hashed separately so that every entry for a URL shares a
+// prefix, which is what lets invalidate find the ones it cannot name.
 //
 // The URL is hashed rather than spelled out. Keys are visible wherever the
 // cache lives — a Redis SCAN, a slow-log line, an eviction metric — and a URL
@@ -208,17 +283,96 @@ func (t *cacheTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // enough that putting them in a shared keyspace is not a risk worth taking for
 // legibility. Hashing also keeps the key bounded, which a URL is not.
 func (t *cacheTransport) key(req *http.Request) string {
-	// Separated rather than concatenated, so no two different requests can
-	// hash the same bytes by having their parts run together.
-	material := req.Method + "\x00" + req.URL.String()
+	material := []string{req.Method}
 
 	if credential := req.Header.Get("Authorization"); credential != "" {
-		material += "\x00" + credential
+		material = append(material, "authorization", credential)
 	}
 
-	sum := sha256.Sum256([]byte(material))
+	if t.partition != nil {
+		material = append(material, "partition", t.partition(req.Context()))
+	}
 
-	return cacheKeyPrefix + hex.EncodeToString(sum[:])
+	for _, name := range t.keyHeaders {
+		values := req.Header.Values(name)
+
+		// The count is part of the key, so where one header's values end and
+		// the next header begins is never in doubt.
+		material = append(material, "header", name, strconv.Itoa(len(values)))
+		material = append(material, values...)
+	}
+
+	return urlKeyPrefix(req.URL) + digest(material...)
+}
+
+// urlKeyPrefix begins the key of every entry stored for a URL.
+func urlKeyPrefix(u *url.URL) string {
+	return cacheKeyPrefix + digest(targetURL(u).String()) + ":"
+}
+
+// digest hashes parts so that no two different lists can hash the same bytes.
+// Each is preceded by its length rather than followed by a separator, because a
+// partition is an arbitrary string and could contain any separator chosen.
+func digest(parts ...string) string {
+	var material []byte
+
+	for _, part := range parts {
+		material = strconv.AppendInt(material, int64(len(part)), 10)
+		material = append(material, ':')
+		material = append(material, part...)
+	}
+
+	sum := sha256.Sum256(material)
+
+	return hex.EncodeToString(sum[:])
+}
+
+// invalidate drops the stored reads a successful write has made suspect.
+//
+// It drops every caller's copy and not only the writer's: the resource changed
+// for all of them. Without anything partitioning the key a URL has one entry
+// per cacheable method, and those are deleted by name. With it, the other
+// partitions' keys cannot be derived from this request, so they are found by
+// prefix, which costs a shared store a scan.
+func (t *cacheTransport) invalidate(req *http.Request, resp *http.Response) {
+	partitioned := t.authorized || t.partition != nil || len(t.keyHeaders) > 0
+
+	var prefixes, stale []string
+
+	for _, u := range invalidatedURLs(req, resp) {
+		prefix := urlKeyPrefix(u)
+
+		// Content-Location commonly restates the URL written to, and one scan
+		// for it is enough.
+		if slices.Contains(prefixes, prefix) {
+			continue
+		}
+
+		prefixes = append(prefixes, prefix)
+
+		if partitioned {
+			t.reportInvalidation(req, t.store.DeleteByPrefix(req.Context(), prefix))
+
+			continue
+		}
+
+		for _, method := range cacheableMethods {
+			stale = append(stale, prefix+digest(method))
+		}
+	}
+
+	if len(stale) > 0 {
+		t.reportInvalidation(req, t.store.DeleteMany(req.Context(), stale))
+	}
+}
+
+// reportInvalidation logs a failure to drop stale entries. The write itself
+// succeeded, so the caller still gets its response; but unlike a failed lookup
+// this one can cost correctness rather than hit rate, so it is not a debug line.
+func (t *cacheTransport) reportInvalidation(req *http.Request, err error) {
+	if err != nil {
+		t.obs.o11y.Logger().WithRequest(req).Error("invalidating cached responses after a write", err)
+	}
 }
 
 // lookup reads the entry for this request, or nil when there is none to use.

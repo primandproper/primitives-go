@@ -152,11 +152,30 @@ variant per URL is retained: an entry records the request-header values named by
 the response's Vary, and a request whose values differ is a miss rather than a
 wrong answer.
 
+A successful write drops what it changed. A POST, PUT, PATCH, or DELETE answered
+with a 2xx or 3xx removes the stored GET and HEAD for its URL, and for a
+Location or Content-Location on the same origin, whichever caller stored them.
+Only writes made through a client sharing the store are seen.
+
 Retention and freshness are separate knobs on purpose. The cache's own default
 expiry decides how long an entry is kept; the headers above decide when it must
 be revalidated. Keeping an entry past its freshness is what makes a 304
 possible, so a store that expires entries the moment they go stale gives up the
 cheaper half of this.
+
+# Credentials and the cache
+
+The cache decides from the request as it reaches the cache. A credential added
+by an inner transport, meaning one handed to WithTransport, is added below that
+point and is invisible: two tenants' requests look identical, and with a shared
+store the second is served the first's response. There are three ways to say
+otherwise, in order of preference:
+
+	WithAuthorization(fn)          // sets Authorization above the cache, which applies its rules for one
+	WithCachePartition(fn)         // mixes a value into every key, for a credential that cannot move
+	WithCacheKeyHeaders("Cookie")  // keys on headers already on the request
+
+A client with one identity and a store of its own needs none of them.
 
 # What is never cached
 
@@ -215,12 +234,15 @@ string is where a token ends up.
 
 # The nesting is fixed
 
-Outermost to innermost: observability, response cache, circuit breaker, retry,
+Outermost to innermost: observability, authorization, response cache, circuit breaker, retry,
 rate limit, request signing, tracing, base transport. Option order does not
 change it, because only one arrangement of these layers is right and a caller
 who got it wrong would hold a client that looks protected and is not.
 
-The cache is outermost because a hit is not a request. It reaches no wire, so it
+Authorization is above the cache so that the cache can see the credential it has
+to key on.
+
+The cache is above the rest because a hit is not a request. It reaches no wire, so it
 must not report an outcome to a circuit breaker or spend a token from a budget
 that counts requests the origin actually saw. A miss or a revalidation passes
 through all three resilience layers exactly as an uncached request would.
