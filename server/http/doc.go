@@ -69,13 +69,26 @@ otherwise validate clean and serve nothing.
 # TLS
 
 The server serves HTTPS when Config names both SSL certificate files, and
-plaintext otherwise. Over TLS it is TLS 1.2 or better, and the key exchange is
-post-quantum wherever the client can manage it: the server offers the hybrid
-ML-KEM exchanges and crypto/tls prefers them, falling back to X25519 or P-256
-for a client that has neither. A session with such a client can be recorded now
-and decrypted later; refusing it is a breaking change and waits for a major
-version. A server behind a TLS-terminating proxy is not the one doing the key
-exchange, and none of this reaches it. server/grpc serves on the same policy.
+plaintext otherwise. Over TLS the floor is TLS 1.3: a client that cannot speak it
+fails the handshake.
+
+A TLS-terminating load balancer in front of the server is itself the client, so
+it must speak TLS 1.3 to its backends. Config.AllowTLS12 lowers the floor to TLS
+1.2, with ECDHE AEAD cipher suites only, for one that cannot. The common case is
+an AWS Application Load Balancer, which offers its targets TLS 1.3 only if one of
+its HTTPS listeners uses a TLS 1.3 security policy; without that, its traffic and
+its HTTPS health checks both fail against the default floor.
+
+The key exchange is post-quantum wherever the client can manage it: the server
+offers the hybrid ML-KEM exchanges and crypto/tls prefers them, falling back to
+X25519 or P-256 for a client that has neither. A session with such a client can
+be recorded now and decrypted later. Config.RequirePostQuantumKeyExchange refuses
+that client instead, which suits a deployment that controls both ends. The
+hybrids are TLS 1.3 only, so setting it together with AllowTLS12 fails
+validation.
+
+None of this says anything about the certificate, which is whatever the
+deployment supplies. server/grpc serves on the same policy.
 
 # Shutdown
 
