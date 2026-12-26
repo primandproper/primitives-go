@@ -117,6 +117,18 @@ func TestSchema_Tables(T *testing.T) {
 		test.Eq(t, []string{"widget_items", "widget_totals"}, wrapped.Tables(""))
 	})
 
+	T.Run("reads a quoted name", func(t *testing.T) {
+		t.Parallel()
+
+		quoted := Schema{
+			Component: "widget",
+			Postgres:  `CREATE TABLE IF NOT EXISTS "{{PREFIX}}Widgets" (id TEXT);`,
+			MySQL:     "CREATE TABLE `{{PREFIX}}Widgets` (id TEXT);",
+		}
+
+		test.Eq(t, []string{"ddb_Widgets"}, quoted.Tables("ddb"))
+	})
+
 	T.Run("is a subset of the identifiers the same schema renders", func(t *testing.T) {
 		t.Parallel()
 

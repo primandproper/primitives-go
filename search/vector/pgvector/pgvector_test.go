@@ -82,7 +82,7 @@ func provideTestIndex(t *testing.T, client database.Client, indexName string, di
 		Dimension: dim,
 		Metric:    distanceMetric,
 	}
-	im, err := NewIndexManager[doc](t.Context(), cfg, client, indexName, cbnoop.NewCircuitBreaker())
+	im, err := NewIndexManager[doc](t.Context(), cfg, client, indexName, cbnoop.NewCircuitBreaker(), WithCreateSchema())
 	must.NoError(t, err)
 	must.NotNil(t, im)
 	return im
@@ -90,7 +90,7 @@ func provideTestIndex(t *testing.T, client database.Client, indexName string, di
 
 // newRecordingIndex builds an indexManager with a RecordingObserver swapped in, so
 // a test can drive an operation and assert which fields it observed. It bypasses
-// NewIndexManager (and therefore the container-backed schema migration) by building
+// NewIndexManager (and therefore the schema check, which needs a container) by building
 // the struct directly, which the in-package test can do.
 func newRecordingIndex(t *testing.T) (*IndexManager[doc], *observability.RecordingObserver) {
 	t.Helper()
@@ -106,7 +106,6 @@ func newRecordingIndex(t *testing.T) (*IndexManager[doc], *observability.Recordi
 		queryCounter:   metricnoop.Int64Counter{},
 		errCounter:     metricnoop.Int64Counter{},
 		latencyHist:    metricnoop.Float64Histogram{},
-		indexName:      t.Name(),
 		dimension:      3,
 	}
 
@@ -126,7 +125,7 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.NoError(t, im.Upsert(t.Context()))
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 	})
 
@@ -138,7 +137,7 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.NoError(t, im.Delete(t.Context()))
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 	})
 
@@ -159,7 +158,7 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.Error(t, err)
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 		must.SliceLen(t, 1, op.Errors)
 	})
@@ -569,6 +568,7 @@ func TestPgvectorIndex_Container(T *testing.T) {
 		client := &testDBClient{db: pg.DB}
 
 		runFilterTests(T, client)
+		runSchemaTests(T, client)
 
 		T.Run("Upsert and Query roundtrip", func(t *testing.T) {
 			t.Parallel()

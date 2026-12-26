@@ -5,6 +5,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/search/vector/pgvector"
 )
 
 // Option configures how NewIndex assembles its index.
@@ -21,6 +22,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	pgvector        []pgvector.Option
 }
 
 // newOptions applies opts, ignoring nil entries.
@@ -60,4 +62,11 @@ func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 // its pillars and then override one of them.
 func WithPillars(p *observability.Pillars) Option {
 	return func(o *options) { o.logger, o.tracerProvider, o.metricsProvider = p.Deps() }
+}
+
+// WithPgvectorOptions passes opts to the pgvector constructor, which applies them
+// after the options it derives from configuration — so a caller can override
+// anything. Every other provider ignores them.
+func WithPgvectorOptions(opts ...pgvector.Option) Option {
+	return func(o *options) { o.pgvector = append(o.pgvector, opts...) }
 }

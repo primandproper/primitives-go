@@ -40,6 +40,12 @@ func (m *IndexManager[T]) Index(ctx context.Context, id string, value any) (err 
 	}
 
 	op.Set(idKey, id)
+
+	if id == "" {
+		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
+		return op.Error(platformerrors.ErrInvalidIDProvided, "indexing value")
+	}
+
 	op.Logger().Debug("adding to index")
 
 	jsonEncoded, err := json.Marshal(value)
@@ -54,11 +60,16 @@ func (m *IndexManager[T]) Index(ctx context.Context, id string, value any) (err 
 		return op.Error(err, "decoding value for indexing")
 	}
 
-	// we make a huge, albeit safe assumption here.
-	newValue[objectIDKey] = newValue[idKey]
-	delete(newValue, idKey)
+	newValue[objectIDKey] = id
 
-	if _, err = m.client.SaveObject(newValue); err != nil {
+	// Search fills a missing id from the object ID, so one that says the same thing
+	// is not stored twice. One that says something else is the document's own data.
+	if valueID, ok := newValue[idKey].(string); ok && valueID == id {
+		delete(newValue, idKey)
+	}
+
+	_, err = m.client.SaveObject(newValue, ctx)
+	if err = withContextError(ctx, err); err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return op.Error(err, "indexing value")
@@ -101,7 +112,7 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	}
 
 	hitsPerPage := textsearch.EffectiveLimit(req.Limit, maxSearchLimit)
-	searchOpts := []any{opt.Page(page), opt.HitsPerPage(hitsPerPage)}
+	searchOpts := []any{ctx, opt.Page(page), opt.HitsPerPage(hitsPerPage)}
 
 	if !req.Filter.IsZero() {
 		filters, filterErr := renderFilter(req.Filter)
@@ -116,7 +127,7 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	op.Set("search.page", page).Set("search.hitsPerPage", hitsPerPage)
 
 	res, err := m.client.Search(req.Query, searchOpts...)
-	if err != nil {
+	if err = withContextError(ctx, err); err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return nil, op.Error(err, "searching index")
@@ -126,14 +137,25 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	// that it is unwell.
 	m.circuitBreaker.Succeeded()
 
+	// Algolia serves only the first paginationLimitedTo hits of a query, and answers
+	// a page past them with no hits rather than an error. nbPages counts the pages it
+	// will serve and nbHits every match, so matches those pages have no room for are
+	// ones paging cannot reach.
+	windowExceeded := res.NbHits > res.NbPages*hitsPerPage
+	if page >= res.NbPages && windowExceeded {
+		return nil, op.Error(textsearch.ErrResultWindowExceeded, "paginating beyond the result window")
+	}
+
 	results := []*T{}
 
 	for _, hit := range res.Hits {
 		var x *T
 
-		// we make the same assumption here, sort of
-		if _, ok := hit[objectIDKey]; ok {
-			hit[idKey] = hit[objectIDKey]
+		if objectID, ok := hit[objectIDKey]; ok {
+			// Index leaves id out when it is the object ID, and keeps one that differs.
+			if _, hasID := hit[idKey]; !hasID {
+				hit[idKey] = objectID
+			}
 			delete(hit, objectIDKey)
 		}
 
@@ -157,13 +179,24 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	// NbPages is authoritative for whether another page exists; a short page is
 	// not the signal, since Algolia can return fewer hits than hitsPerPage and
 	// still have more pages behind it.
-	if next := page + 1; len(results) > 0 && next < res.NbPages {
+	//
+	// When the last page Algolia will serve is not the end of the matches, it gets a
+	// cursor too. An empty one would say that was everything; this one is answered
+	// with ErrResultWindowExceeded.
+	if next := page + 1; len(results) > 0 && (next < res.NbPages || windowExceeded) {
 		if out.NextCursor, err = textsearch.EncodeCursor(backendName, next); err != nil {
 			return nil, op.Error(err, "encoding next cursor")
 		}
 	}
 
 	return out, nil
+}
+
+// withContextError adds ctx's error, if it has one, to what the SDK returned. The SDK
+// flattens a cancellation to text, and returns no error at all when the context ends
+// just as a response arrives, even though it has not read that response.
+func withContextError(ctx context.Context, err error) error {
+	return platformerrors.Join(err, ctx.Err())
 }
 
 // isMissingObjectID accepts, for circuitbreaking.Report, the SDK's refusal to
@@ -186,7 +219,8 @@ func (m *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 
 	op.Set(idKey, id)
 
-	if _, err = m.client.DeleteObject(id); err != nil {
+	_, err = m.client.DeleteObject(id, ctx)
+	if err = withContextError(ctx, err); err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err, isMissingObjectID)
 
 		return op.Error(err, "removing from index")
@@ -211,7 +245,8 @@ func (m *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 		return op.Error(circuitbreaking.ErrCircuitBroken, "wiping index")
 	}
 
-	if _, err = m.client.ClearObjects(); err != nil {
+	_, err = m.client.ClearObjects(ctx)
+	if err = withContextError(ctx, err); err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return op.Error(err, "wiping index")

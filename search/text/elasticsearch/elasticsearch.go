@@ -23,6 +23,9 @@ const serviceName = "elasticsearch_index"
 
 var (
 	_ textsearch.Index[any] = (*IndexManager[any])(nil)
+
+	// ErrNilConfig indicates a nil Config was passed to NewIndexManager.
+	ErrNilConfig = errors.New("nil elasticsearch config provided")
 )
 
 type (
@@ -60,6 +63,10 @@ func provideElasticsearchClient(cfg *Config) (*elasticsearch.Client, error) {
 }
 
 func NewIndexManager[T any](ctx context.Context, cfg *Config, indexName string, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*IndexManager[T], error) {
+	if cfg == nil {
+		return nil, ErrNilConfig
+	}
+
 	c, err := provideElasticsearchClient(cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "initializing search client")

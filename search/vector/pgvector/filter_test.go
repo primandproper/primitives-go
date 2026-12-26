@@ -74,7 +74,7 @@ func runFilterTests(t *testing.T, client database.Client) {
 	t.Run("filters", func(t *testing.T) {
 		t.Parallel()
 
-		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "filters_"+identifiers.New(), cbnoop.NewCircuitBreaker())
+		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "filters_"+identifiers.New(), cbnoop.NewCircuitBreaker(), WithCreateSchema())
 		must.NoError(t, err)
 
 		for _, document := range filtertest.Documents() {
@@ -99,7 +99,7 @@ func runFilterTests(t *testing.T, client database.Client) {
 	t.Run("a filter for few rows still fills the page", func(t *testing.T) {
 		t.Parallel()
 
-		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "sparse_"+identifiers.New(), cbnoop.NewCircuitBreaker())
+		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "sparse_"+identifiers.New(), cbnoop.NewCircuitBreaker(), WithCreateSchema())
 		must.NoError(t, err)
 
 		// Every one of tenant b's vectors is nearer the query than any of tenant
@@ -151,7 +151,7 @@ func runFilterTests(t *testing.T, client database.Client) {
 	t.Run("a filter can use an index on its field", func(t *testing.T) {
 		t.Parallel()
 
-		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "gin_"+identifiers.New(), cbnoop.NewCircuitBreaker())
+		idx, err := NewIndexManager[filtertest.Document](t.Context(), &Config{Dimension: 3}, client, "gin_"+identifiers.New(), cbnoop.NewCircuitBreaker(), WithCreateSchema())
 		must.NoError(t, err)
 		_, err = client.Writer().ExecContext(t.Context(), `CREATE INDEX field_idx ON `+idx.quotedIndex+` USING gin ((metadata -> 'tenant_id'))`)
 		must.NoError(t, err)

@@ -23,6 +23,7 @@ func TestNewOptions(T *testing.T) {
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
 		test.Nil(t, o.metricsProvider)
+		test.False(t, o.createSchema)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -41,12 +42,14 @@ func TestNewOptions(T *testing.T) {
 			WithLogger(loggingnoop.NewLogger()),
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
+			WithCreateSchema(),
 		})
 
 		must.NotNil(t, o)
 		test.NotNil(t, o.logger)
 		test.NotNil(t, o.tracerProvider)
 		test.NotNil(t, o.metricsProvider)
+		test.True(t, o.createSchema)
 	})
 }
 
