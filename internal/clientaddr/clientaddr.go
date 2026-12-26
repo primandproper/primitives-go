@@ -7,6 +7,7 @@ package clientaddr
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -45,6 +46,17 @@ func FromForwardedFor(req *http.Request, hops int) (string, bool) {
 	}
 
 	return "", false
+}
+
+// Host returns the host portion of a RemoteAddr, or the value unchanged when it
+// carries no port to split off, as one taken from X-Forwarded-For does not.
+func Host(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return remoteAddr
+	}
+
+	return host
 }
 
 type peerContextKey struct{}

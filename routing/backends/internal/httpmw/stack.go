@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/cors"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.41.0"
 )
 
 // StackConfig carries the configuration the shared middleware stack needs. Each
@@ -56,11 +57,12 @@ func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler
 // standard HTTP server metrics (duration, in-flight, response size) are
 // recorded. Health checks are skipped to avoid probe noise. The span name is
 // the HTTP method; per-route naming would require route information the generic
-// otelhttp wrapper does not have.
+// otelhttp wrapper does not have. The span's client address is corrected by
+// SpanClientAddress.
 func otelMiddleware(cfg *StackConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return otelhttp.NewHandler(
-			next,
+			SpanClientAddress(semconv.ClientAddressKey)(next),
 			cfg.ServiceName,
 			otelhttp.WithTracerProvider(tracing.EnsureTracerProvider(cfg.TracerProvider)),
 			otelhttp.WithMeterProvider(cfg.MeterProvider),

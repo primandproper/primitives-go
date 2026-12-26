@@ -4,6 +4,9 @@ import (
 	"net/http"
 
 	"github.com/primandproper/primitives-go/v3/internal/clientaddr"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ClientAddress builds a middleware that settles which address a request came
@@ -22,6 +25,23 @@ func ClientAddress(trustedProxyHops int) func(http.Handler) http.Handler {
 			if addr, ok := clientaddr.FromForwardedFor(req, trustedProxyHops); ok {
 				req.RemoteAddr = addr
 			}
+
+			next.ServeHTTP(res, req)
+		})
+	}
+}
+
+// SpanClientAddress builds a middleware that sets key on the current span to the
+// request's RemoteAddr, without its port. It goes directly inside the
+// OpenTelemetry step, and after ClientAddress.
+//
+// The instrumentation libraries fill that attribute from the leftmost
+// X-Forwarded-For entry, which the client writes, and have no option to change
+// it. A sampler still sees their value, because it runs when the span starts.
+func SpanClientAddress(key attribute.Key) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			trace.SpanFromContext(req.Context()).SetAttributes(key.String(clientaddr.Host(req.RemoteAddr)))
 
 			next.ServeHTTP(res, req)
 		})

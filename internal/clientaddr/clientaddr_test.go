@@ -47,6 +47,29 @@ func TestFromForwardedFor(T *testing.T) {
 	}
 }
 
+func TestHost(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		expected   string
+	}{
+		{name: "IPv4 with a port", remoteAddr: "203.0.113.9:4711", expected: "203.0.113.9"},
+		{name: "bare IPv4", remoteAddr: "203.0.113.9", expected: "203.0.113.9"},
+		{name: "IPv6 with a port", remoteAddr: "[2001:db8::1]:4711", expected: "2001:db8::1"},
+		{name: "bare IPv6", remoteAddr: "2001:db8::1", expected: "2001:db8::1"},
+		{name: "a unix socket peer", remoteAddr: "@", expected: "@"},
+		{name: "empty", remoteAddr: "", expected: ""},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, tc.expected, Host(tc.remoteAddr))
+		})
+	}
+}
+
 func TestPeer(T *testing.T) {
 	T.Parallel()
 

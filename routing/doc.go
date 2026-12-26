@@ -161,6 +161,11 @@ header. When the header has too few entries, or the chosen one is not an IP
 address, RemoteAddr stays the peer address. X-Real-IP and True-Client-IP are
 never read.
 
+Server spans record the same address, without a port: chi's as http.client_ip,
+the other backends' as client.address. A trace sampler is the exception. It runs
+before the address is corrected, so it sees the first X-Forwarded-For entry and
+must not trust it.
+
 An address taken from the header has no port, so RemoteAddr is then a bare IP.
 PeerAddress returns the connection's own address either way, so an audit log can
 record both.

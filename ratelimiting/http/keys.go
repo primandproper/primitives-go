@@ -3,7 +3,6 @@ package http
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"strings"
 
@@ -51,7 +50,7 @@ const (
 // has not been told about it.
 func KeyByRemoteAddr() KeyFunc {
 	return func(req *http.Request) (string, error) {
-		return ipKeyPrefix + remoteIP(req), nil
+		return ipKeyPrefix + clientaddr.Host(req.RemoteAddr), nil
 	}
 }
 
@@ -82,7 +81,7 @@ func KeyByForwardedFor(trustedProxies int) KeyFunc {
 			return ipKeyPrefix + addr, nil
 		}
 
-		return ipKeyPrefix + remoteIP(req), nil
+		return ipKeyPrefix + clientaddr.Host(req.RemoteAddr), nil
 	}
 }
 
@@ -141,15 +140,4 @@ func FirstNonEmpty(fns ...KeyFunc) KeyFunc {
 
 		return "", nil
 	}
-}
-
-// remoteIP returns the host portion of the connection's address, falling back
-// to the raw value when it carries no port to split off.
-func remoteIP(req *http.Request) string {
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
-	if err != nil {
-		return req.RemoteAddr
-	}
-
-	return host
 }
