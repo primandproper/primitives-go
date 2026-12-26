@@ -2,7 +2,9 @@ package paseto
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
@@ -11,14 +13,14 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 
-	"github.com/o1egl/paseto/v2"
+	"aidanwoods.dev/go-paseto"
 )
 
 const (
 	name = "paseto_signer"
 
-	// signingKeyLength is what v2.local's XChaCha20-Poly1305 takes, and is fixed
-	// by the algorithm rather than chosen here.
+	// signingKeyLength is what v4.local takes, and is fixed by the protocol
+	// rather than chosen here.
 	signingKeyLength = 32
 )
 
@@ -29,10 +31,14 @@ type (
 	// returned by NewSigner, so a caller who has chosen PASETO can depend on that
 	// choice rather than on the interface every token format shares.
 	Signer struct {
-		o11y       observability.Observer
-		issuer     string
-		audience   string
-		signingKey []byte
+		o11y     observability.Observer
+		issuer   string
+		audience string
+
+		// implicit is the implicit assertion every token is minted and parsed
+		// under; see implicitAssertion.
+		implicit   []byte
+		signingKey paseto.V4SymmetricKey
 	}
 )
 
@@ -41,10 +47,9 @@ type (
 // An empty signingKey is rejected: a zero-length key is not a secret, and the
 // tokens minted under one are forgeable by anyone who notices.
 //
-// Any other length is rejected too, because v2.local seals tokens with
-// XChaCha20-Poly1305 and that cipher takes exactly 32 bytes. A 16- or 64-byte
-// key built a Signer that looked configured and failed at the first IssueToken,
-// which moves a startup mistake into the first request that needed a token.
+// Any other length is rejected too, because a v4.local key is exactly 32 bytes,
+// and a startup mistake belongs at startup rather than in the first request that
+// needed a token.
 func NewSigner(issuer, audience string, signingKey []byte, opts ...Option) (*Signer, error) {
 	if len(signingKey) == 0 {
 		return nil, platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "PASETO signing key")
@@ -55,16 +60,43 @@ func NewSigner(issuer, audience string, signingKey []byte, opts ...Option) (*Sig
 			"PASETO signing key is %d bytes, must be %d", len(signingKey), signingKeyLength)
 	}
 
+	// On error the library returns a random key beside it, which would mint
+	// tokens nothing else can read. Never use the key without checking.
+	key, err := paseto.V4SymmetricKeyFromBytes(signingKey)
+	if err != nil {
+		return nil, platformerrors.Wrap(err, "building PASETO signing key")
+	}
+
 	o := newOptions(opts)
 
 	s := &Signer{
 		issuer:     issuer,
 		audience:   audience,
-		signingKey: signingKey,
+		implicit:   implicitAssertion(issuer, audience),
+		signingKey: key,
 		o11y:       observability.NewObserver(name, o.logger, o.tracerProvider),
 	}
 
 	return s, nil
+}
+
+// implicitAssertion encodes the issuer and audience as the data v4.local
+// authenticates without carrying it in the token.
+//
+// Each part is prefixed with its length in bytes so the two cannot run together:
+// without that, issuer "ab" with audience "c" and issuer "a" with audience "bc"
+// would authenticate each other's tokens.
+//
+// This is wire format. Changing it invalidates every outstanding token.
+func implicitAssertion(issuer, audience string) []byte {
+	var out []byte
+	for _, part := range []string{issuer, audience} {
+		out = strconv.AppendInt(out, int64(len(part)), 10)
+		out = append(out, ':')
+		out = append(out, part...)
+	}
+
+	return out
 }
 
 // IssueToken issues a new PASETO token. The issuer owns the standard claims
@@ -103,12 +135,14 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		payload[k] = v
 	}
 
-	tokenStr, err = paseto.NewV2().Encrypt(s.signingKey, payload, "footer")
-	if err != nil {
-		return "", "", fmt.Errorf("signing token: %w", err)
+	token := paseto.NewToken()
+	for k, v := range payload {
+		if err = token.Set(k, v); err != nil {
+			return "", "", fmt.Errorf("encoding token claims: %w", err)
+		}
 	}
 
-	return tokenStr, jti, nil
+	return token.V4Encrypt(s.signingKey, s.implicit), jti, nil
 }
 
 // ParseToken parses and decrypts a PASETO token and returns its claims.
@@ -125,16 +159,22 @@ func (s *Signer) ParseToken(ctx context.Context, providedToken string) (tokens.C
 }
 
 func (s *Signer) decryptToken(op observability.Operation, providedToken string) (map[string]any, error) {
-	var (
-		parsedToken map[string]any
-		footer      string
-	)
-	if err := paseto.NewV2().Decrypt(providedToken, s.signingKey, &parsedToken, &footer); err != nil {
+	// No parser rules: the library's own check only exp by default and report
+	// its errors rather than the tokens sentinels.
+	token, err := paseto.NewParserWithoutExpiryCheck().ParseV4Local(s.signingKey, providedToken, s.implicit)
+	if err != nil {
 		return nil, op.Error(err, "parsing PASETO token")
 	}
 
-	// Decrypting into a map performs authenticated decryption only — it does
-	// NOT validate registered claims. Validate them explicitly so an expired,
+	// Not token.Claims(), which panics on a claim that is valid JSON but does
+	// not fit a Go value, such as the number 1e999.
+	var parsedToken map[string]any
+	if err = json.Unmarshal(token.ClaimsJSON(), &parsedToken); err != nil {
+		return nil, op.Error(err, "decoding PASETO token claims")
+	}
+
+	// Parsing without rules is authenticated decryption only — it does NOT
+	// validate registered claims. Validate them explicitly so an expired,
 	// not-yet-valid, or wrong-audience token is rejected, matching the JWT
 	// backend's behavior.
 	now := time.Now().UTC()
@@ -162,20 +202,20 @@ func (s *Signer) decryptToken(op observability.Operation, providedToken string) 
 	return parsedToken, nil
 }
 
-// claimTime extracts a time-valued claim, accepting both a native time.Time
-// (set at mint time) and the RFC3339 string it round-trips to through the
-// PASETO payload's JSON encoding.
+// claimTime extracts a time-valued claim, which PASETO carries as an RFC 3339
+// string.
 func claimTime(claims map[string]any, key string) (time.Time, bool) {
-	switch v := claims[key].(type) {
-	case time.Time:
-		return v.UTC(), true
-	case string:
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return t.UTC(), true
-		}
+	v, ok := claims[key].(string)
+	if !ok {
+		return time.Time{}, false
 	}
 
-	return time.Time{}, false
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}, false
+	}
+
+	return t.UTC(), true
 }
 
 // pasetoClaims adapts a PASETO payload map to tokens.Claims.
