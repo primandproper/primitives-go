@@ -7,7 +7,8 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
-// Option configures how NewTokenIssuer assembles its issuer.
+// Option configures how NewTokenIssuer and NewTokenVerifier assemble what they
+// build.
 //
 // The observability dependencies are options rather than parameters because
 // every one of them is genuinely optional: an absent logger logs nowhere, an
@@ -46,7 +47,7 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
 }
 
-// WithMetricsProvider attaches a metrics provider, enabling the issuer's per-key
+// WithMetricsProvider attaches a metrics provider, enabling the per-key
 // parse counters. An absent metrics provider records nothing, which also means
 // nothing shows whether tokens minted under an old key are still arriving.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {

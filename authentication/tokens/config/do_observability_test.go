@@ -36,4 +36,19 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 		must.Error(t, err)
 		test.ErrorIs(t, err, errBuild)
 	})
+
+	T.Run("RegisterTokenVerifier", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterTokenVerifier(i)
+
+		_, err := do.Invoke[tokens.Verifier](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
 }

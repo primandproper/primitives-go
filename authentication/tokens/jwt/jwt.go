@@ -31,8 +31,8 @@ const (
 var _ tokens.IssuerVerifier = (*Issuer)(nil)
 
 type (
-	// Issuer is the JWT tokens.IssuerVerifier implementation. It is exported, and
-	// returned by NewIssuer, so a caller who has chosen JWT can depend on that
+	// Issuer is the HS256 tokens.IssuerVerifier implementation. It is exported, and
+	// returned by NewIssuer, so a caller who has chosen HS256 can depend on that
 	// choice rather than on the interface every token format shares.
 	Issuer struct {
 		o11y     observability.Observer
@@ -42,7 +42,7 @@ type (
 	}
 )
 
-// NewIssuer builds a JWT-backed tokens.IssuerVerifier that mints under current
+// NewIssuer builds an HS256 tokens.IssuerVerifier that mints under current
 // and verifies under any key in keyset.
 //
 // current has to name one of them. Every key must be at least 32 bytes, not only
@@ -87,6 +87,29 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	_, op := i.o11y.Begin(ctx)
 	defer op.End()
 
+	key := i.ring.Current()
+
+	return issueToken(op, &signer{
+		method:   jwt.SigningMethodHS256,
+		key:      key.Material,
+		keyID:    key.ID,
+		issuer:   i.issuer,
+		audience: i.audience,
+	}, subject, expiry, extraClaims)
+}
+
+// signer is what issueToken needs to know about whoever is minting.
+type signer struct {
+	method jwt.SigningMethod
+	// key is in whichever type method signs with.
+	key      any
+	keyID    tokens.KeyID
+	issuer   string
+	audience string
+}
+
+// issueToken is IssueToken for every issuer in this package.
+func issueToken(op observability.Operation, s *signer, subject string, expiry time.Duration, extraClaims map[string]any) (tokenStr, jti string, err error) {
 	if expiry <= 0 {
 		expiry = time.Minute * 10
 	}
@@ -94,8 +117,8 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	jti = identifiers.New()
 
 	op.Set(keys.UserIDKey, subject).
-		Set("token.issuer", i.issuer).
-		Set("token.audience", i.audience).
+		Set("token.issuer", s.issuer).
+		Set("token.audience", s.audience).
 		Set("token.jti", jti).
 		Set("token.ttl", expiry.String())
 
@@ -103,8 +126,8 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		"exp": jwt.NewNumericDate(time.Now().Add(expiry).UTC()),           /* expiration time */
 		"nbf": jwt.NewNumericDate(time.Now().Add(-1 * time.Minute).UTC()), /* not before */
 		"iat": jwt.NewNumericDate(time.Now().UTC()),                       /* issued at */
-		"aud": i.audience,                                                 /* audience, i.e. server address */
-		"iss": i.issuer,                                                   /* issuer */
+		"aud": s.audience,                                                 /* audience, i.e. server address */
+		"iss": s.issuer,                                                   /* issuer */
 		"sub": subject,                                                    /* subject */
 		"jti": jti,                                                        /* JWT ID */
 	}
@@ -115,13 +138,12 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		claims[k] = v
 	}
 
-	key := i.ring.Current()
-	op.Set(keyring.IDAttribute, string(key.ID))
+	op.Set(keyring.IDAttribute, string(s.keyID))
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	token.Header[keyIDHeader] = string(key.ID)
+	token := jwt.NewWithClaims(s.method, claims)
+	token.Header[keyIDHeader] = string(s.keyID)
 
-	tokenStr, err = token.SignedString(key.Material)
+	tokenStr, err = token.SignedString(s.key)
 	if err != nil {
 		return "", "", err
 	}
@@ -138,8 +160,29 @@ func (i *Issuer) ParseToken(ctx context.Context, tokenString string) (tokens.Cla
 	defer op.End()
 	defer op.Time(ctx, nil, i.ring.Latency())()
 
-	claims, key, err := i.parseToken(tokenString)
-	i.ring.CountParse(ctx, key, err)
+	return parseToken(ctx, op, i.ring.VerifyRing, isHMAC, i.issuer, i.audience, tokenString)
+}
+
+// isHMAC reports whether method is one an Issuer accepts.
+func isHMAC(method jwt.SigningMethod) bool {
+	_, ok := method.(*jwt.SigningMethodHMAC)
+	return ok
+}
+
+// parseToken is ParseToken for everything in this package that parses.
+//
+// accepts reports whether a signing method belongs to the one family the keys in
+// ring are for. A token chooses its own alg, so this is what stops one from
+// having a public key used as an HMAC secret.
+func parseToken[K any](
+	ctx context.Context,
+	op observability.Operation,
+	ring *keyring.VerifyRing[K],
+	accepts func(jwt.SigningMethod) bool,
+	issuer, audience, tokenString string,
+) (tokens.Claims, error) {
+	claims, key, err := verifyToken(ring, accepts, issuer, audience, tokenString)
+	ring.CountParse(ctx, key, err)
 
 	if key != nil {
 		op.Set(keyring.IDAttribute, string(key.ID))
@@ -152,16 +195,20 @@ func (i *Issuer) ParseToken(ctx context.Context, tokenString string) (tokens.Cla
 	return jwtClaims{inner: claims}, nil
 }
 
-// parseToken returns the key the token named alongside the outcome. The key is
+// verifyToken returns the key the token named alongside the outcome. The key is
 // nil when none was selected, and is returned on failure too.
-func (i *Issuer) parseToken(tokenString string) (jwt.MapClaims, *keyring.Key[[]byte], error) {
+func verifyToken[K any](
+	ring *keyring.VerifyRing[K],
+	accepts func(jwt.SigningMethod) bool,
+	issuer, audience, tokenString string,
+) (jwt.MapClaims, *keyring.Key[K], error) {
 	var (
 		claims = jwt.MapClaims{}
-		key    *keyring.Key[[]byte]
+		key    *keyring.Key[K]
 	)
 
 	_, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if !accepts(token.Method) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 
@@ -171,14 +218,14 @@ func (i *Issuer) parseToken(tokenString string) (jwt.MapClaims, *keyring.Key[[]b
 		}
 
 		var err error
-		if key, err = i.ring.Select(tokens.KeyID(keyID)); err != nil {
+		if key, err = ring.Select(tokens.KeyID(keyID)); err != nil {
 			return nil, err
 		}
 
 		return key.Material, nil
 	},
-		jwt.WithAudience(i.audience),
-		jwt.WithIssuer(i.issuer),
+		jwt.WithAudience(audience),
+		jwt.WithIssuer(issuer),
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
