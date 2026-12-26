@@ -22,7 +22,7 @@ func TestProviderGatesPlatforms(T *testing.T) {
 	T.Parallel()
 
 	completeAPNs := func() *apns.Config {
-		return &apns.Config{AuthKeyPath: "/keys/apns.p8", KeyID: "K1", TeamID: "T1", BundleID: "com.example.app"}
+		return &apns.Config{AuthKeyPath: "/keys/apns.p8", KeyID: "K1", TeamID: "T1", BundleID: "com.example.app", Environment: apns.EnvironmentSandbox}
 	}
 
 	T.Run("fcm alone validates with no FCM block at all", func(t *testing.T) {

@@ -115,6 +115,7 @@ func TestMultiPlatformPushSender_SendPush(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
+			Environment: apns.EnvironmentSandbox,
 		}
 		apnsSender, err := apns.NewSender(ctx, apnsCfg)
 		must.NoError(t, err)

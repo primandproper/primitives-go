@@ -144,5 +144,5 @@ func (i *recordingInvalidator) InvalidateDeviceToken(_ context.Context, platform
 func apnsConfigForTest(t *testing.T) *apns.Config {
 	t.Helper()
 
-	return &apns.Config{AuthKeyPath: createTestP8File(t), KeyID: "K1", TeamID: "T1", BundleID: "com.example.app"}
+	return &apns.Config{AuthKeyPath: createTestP8File(t), KeyID: "K1", TeamID: "T1", BundleID: "com.example.app", Environment: apns.EnvironmentSandbox}
 }
