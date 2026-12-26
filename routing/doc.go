@@ -131,6 +131,15 @@ Path parameters use an inline typed syntax — "/users/{id:uint64}" — which dr
 both runtime binding and the generated parameter schema. Query, header, cookie,
 and body values are bound from struct tags on the typed input.
 
+A field with a path, query, header, or cookie tag is set from that parameter and
+nothing else. A body that names the field is ignored, so a field whose parameter
+is absent or empty holds its zero value.
+
+A slice-typed query field takes every occurrence of its key, in order, skipping
+empty ones: "?tag=a&tag=b" binds []string{"a", "b"}. A parameter field of a type
+that cannot be bound — a map, a struct that does not parse itself from text, a
+slice anywhere but the query — panics at registration, as []byte does.
+
 A path parameter may carry reserved characters. "{name}" is a single segment, so
 a value containing a slash goes on the wire percent-escaped — "a/b" as "a%2Fb" —
 or the URL addresses something else. Every Backend matches on the escaped path,
