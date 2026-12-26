@@ -121,7 +121,9 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 
 	resp, err := e.client.SendEmail(ctx, pmEmail)
 	if err != nil {
-		circuitbreaking.Report(e.circuitBreaker, err)
+		// net/http returns the context's cause in place of context.Canceled, so a
+		// cancellation that carries one is only recognizable from ctx.
+		circuitbreaking.Report(e.circuitBreaker, platformerrors.Join(err, ctx.Err()))
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}

@@ -3,6 +3,7 @@ package postmark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -398,5 +399,54 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		c, _, _ := newOutcomeEmailer(t, ts)
 
 		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), context.Canceled)
+	})
+
+	// net/http returns the context's cause in place of context.Canceled, so these
+	// pin that a cancellation is still recognized when it carries one.
+	T.Run("with a context already cancelled with a cause", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int64
+		ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			requests.Add(1)
+		}))
+		t.Cleanup(ts.Close)
+
+		c, _, outcome := newOutcomeEmailer(t, ts)
+
+		cause := errors.New("shutting down")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(cause)
+
+		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), cause)
+
+		test.EqOp(t, int64(0), requests.Load())
+		test.SliceEmpty(t, outcome.breaker.FailedCalls())
+		test.SliceLen(t, 1, outcome.breaker.SucceededCalls())
+		test.SliceLen(t, 1, outcome.errors.AddCalls())
+	})
+
+	T.Run("cancelling with a cause does not count a send in flight as a failure", func(t *testing.T) {
+		t.Parallel()
+
+		cause := errors.New("shutting down")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		t.Cleanup(func() { cancel(nil) })
+
+		ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			_, err := io.Copy(io.Discard, req.Body)
+			test.NoError(t, err)
+			cancel(cause)
+			<-req.Context().Done()
+		}))
+		t.Cleanup(ts.Close)
+
+		c, _, outcome := newOutcomeEmailer(t, ts)
+
+		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), cause)
+
+		test.SliceEmpty(t, outcome.breaker.FailedCalls())
+		test.SliceLen(t, 1, outcome.breaker.SucceededCalls())
+		test.SliceLen(t, 1, outcome.errors.AddCalls())
 	})
 }
