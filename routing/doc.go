@@ -139,6 +139,32 @@ decoded value, so a route bound to such a value reads the same on every backend:
 		return store.Fetch(ctx, in.Key) // in.Key == "reports/2026/q1.csv"
 	})
 
+# Client address
+
+A request's RemoteAddr is the address of the connection it arrived on, and
+forwarding headers are ignored, because any client can send them. A server
+behind proxies says how many with TrustedProxyHops in the config package, or
+WithTrustedProxyHops on a backend. It is a count of the proxies that append to
+X-Forwarded-For, and RemoteAddr becomes the entry that many from the right.
+
+	Directly exposed           0, the default: RemoteAddr is the peer
+	Behind one load balancer   1: RemoteAddr is the last X-Forwarded-For entry
+
+With one load balancer, a client at 198.51.100.7 that forges a header arrives as
+"X-Forwarded-For: 6.6.6.6, 198.51.100.7". The balancer wrote the last entry, so
+the client address is 198.51.100.7. A CDN in front of the balancer makes it 2.
+
+A count higher than the real one reads an entry the client wrote. The count also
+trusts every connection, so when it is above 0 the server must be reachable only
+through those proxies: a client that connects directly can write the whole
+header. When the header has too few entries, or the chosen one is not an IP
+address, RemoteAddr stays the peer address. X-Real-IP and True-Client-IP are
+never read.
+
+An address taken from the header has no port, so RemoteAddr is then a bare IP.
+PeerAddress returns the connection's own address either way, so an audit log can
+record both.
+
 # Security
 
 The router does not model security, in either direction.

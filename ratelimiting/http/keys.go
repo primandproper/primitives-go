@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/clientaddr"
 )
 
 // ErrNilKeyFunc indicates NewMiddleware was called without a key function.
@@ -35,14 +36,19 @@ const (
 	headerKeyPrefix = "hdr:"
 )
 
-// KeyByRemoteAddr keys on the address the connection actually came from,
-// ignoring every forwarding header.
+// KeyByRemoteAddr keys on the request's RemoteAddr and reads no header itself.
+//
+// Under net/http, and under this module's routing backends by default, that is
+// the address the connection actually came from. A backend configured with
+// trusted proxy hops has already replaced it with the client address those
+// proxies recorded, so this is the right extractor there too.
 //
 // This is the safe default, and the only one that is safe with nothing in front
 // of the server: X-Forwarded-For is written by the client on a direct
 // connection, so a limiter keyed on it can be defeated by sending a different
 // value each request — which is precisely the traffic a limiter exists to
-// catch. Use KeyByForwardedFor only behind a proxy you control.
+// catch. Use KeyByForwardedFor only behind a proxy you control, when the router
+// has not been told about it.
 func KeyByRemoteAddr() KeyFunc {
 	return func(req *http.Request) (string, error) {
 		return ipKeyPrefix + remoteIP(req), nil
@@ -55,7 +61,7 @@ func KeyByRemoteAddr() KeyFunc {
 // trustedProxies is a count, not a list, and getting it right is the whole
 // security of this extractor. Each proxy in the chain appends the address it
 // received the request from, so the rightmost trustedProxies entries were
-// written by infrastructure you control and the one before them is the client.
+// written by infrastructure you control and the leftmost of those is the client.
 // A client that sends its own X-Forwarded-For only pushes its forged entries
 // further left, where this never looks.
 //
@@ -63,7 +69,8 @@ func KeyByRemoteAddr() KeyFunc {
 // one. Counting too high reads an entry the client wrote and hands it the
 // ability to mint a fresh bucket per request; counting too low pools everyone
 // behind one proxy into a single bucket. A header with fewer entries than
-// expected falls back to the connection's own address rather than guessing.
+// expected, or an entry that is not an IP address, falls back to RemoteAddr
+// rather than guessing.
 //
 // trustedProxies below 1 is a misconfiguration — there is no proxy to trust —
 // and is treated as 1.
@@ -71,14 +78,11 @@ func KeyByForwardedFor(trustedProxies int) KeyFunc {
 	hops := max(trustedProxies, 1)
 
 	return func(req *http.Request) (string, error) {
-		parts := forwardedFor(req)
-
-		index := len(parts) - hops
-		if index < 0 || parts[index] == "" {
-			return ipKeyPrefix + remoteIP(req), nil
+		if addr, ok := clientaddr.FromForwardedFor(req, hops); ok {
+			return ipKeyPrefix + addr, nil
 		}
 
-		return ipKeyPrefix + parts[index], nil
+		return ipKeyPrefix + remoteIP(req), nil
 	}
 }
 
@@ -148,18 +152,4 @@ func remoteIP(req *http.Request) string {
 	}
 
 	return host
-}
-
-// forwardedFor returns the trimmed entries of every X-Forwarded-For header on
-// the request, in order. Multiple header lines are equivalent to one
-// comma-joined line, and proxies emit both spellings.
-func forwardedFor(req *http.Request) []string {
-	var parts []string
-	for _, header := range req.Header.Values("X-Forwarded-For") {
-		for part := range strings.SplitSeq(header, ",") {
-			parts = append(parts, strings.TrimSpace(part))
-		}
-	}
-
-	return parts
 }

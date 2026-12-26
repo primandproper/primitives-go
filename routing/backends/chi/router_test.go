@@ -88,6 +88,7 @@ func Test_buildChiMux_CORS(T *testing.T) {
 		observability.NewObserverForTest(T.Name()),
 		metricsnoop.NewMetricsProvider(),
 		&Config{ValidDomains: []string{"example.com"}, EnableCORSForLocalhost: true},
+		0,
 	)
 	mux.Get("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 

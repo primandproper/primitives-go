@@ -100,6 +100,7 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
 			ServiceName:            cfg.ServiceName,
 			ValidDomains:           cfg.ValidDomains,
+			TrustedProxyHops:       o.trustedProxyHops,
 			EnableCORSForLocalhost: cfg.EnableCORSForLocalhost,
 			SilenceRouteLogging:    cfg.SilenceRouteLogging,
 		}),

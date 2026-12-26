@@ -43,6 +43,11 @@ type Config struct {
 	HTTPRouter *httprouter.Config `env:",init"    envPrefix:"HTTPROUTER_"   json:"httpRouterConfig,omitempty" yaml:"httpRouterConfig,omitempty"`
 	Gin        *gin.Config        `env:",init"    envPrefix:"GIN_"          json:"ginConfig,omitempty"        yaml:"ginConfig,omitempty"`
 	Provider   string             `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
+
+	// TrustedProxyHops is how many proxies in front of the server append to
+	// X-Forwarded-For. 0, the default, ignores forwarding headers. See the
+	// routing package's docs for choosing a value.
+	TrustedProxyHops int `env:"TRUSTED_PROXY_HOPS" json:"trustedProxyHops,omitempty" yaml:"trustedProxyHops,omitempty"`
 }
 
 // providers are every backend this package implements. Validation and NewBackend
@@ -78,6 +83,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 
 			return nil
 		})),
+		validation.Field(&cfg.TrustedProxyHops, validation.Min(0)),
 		validation.Field(&cfg.Chi, validation.Skip.When(provider != ProviderChi), validation.Required),
 		validation.Field(&cfg.Stdlib, validation.Skip.When(provider != ProviderStdlib), validation.Required),
 		validation.Field(&cfg.HTTPRouter, validation.Skip.When(provider != ProviderHTTPRouter), validation.Required),
@@ -106,13 +112,13 @@ func NewBackend(ctx context.Context, cfg *Config, opts ...Option) (routing.Backe
 
 	switch provider {
 	case ProviderChi:
-		return chi.NewBackend(cfg.Chi, chi.WithLogger(logger), chi.WithTracerProvider(tracerProvider), chi.WithMetricsProvider(metricProvider)), nil
+		return chi.NewBackend(cfg.Chi, chi.WithLogger(logger), chi.WithTracerProvider(tracerProvider), chi.WithMetricsProvider(metricProvider), chi.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
 	case ProviderStdlib:
-		return stdlib.NewBackend(cfg.Stdlib, stdlib.WithLogger(logger), stdlib.WithTracerProvider(tracerProvider), stdlib.WithMetricsProvider(metricProvider)), nil
+		return stdlib.NewBackend(cfg.Stdlib, stdlib.WithLogger(logger), stdlib.WithTracerProvider(tracerProvider), stdlib.WithMetricsProvider(metricProvider), stdlib.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
 	case ProviderHTTPRouter:
-		return httprouter.NewBackend(cfg.HTTPRouter, httprouter.WithLogger(logger), httprouter.WithTracerProvider(tracerProvider), httprouter.WithMetricsProvider(metricProvider)), nil
+		return httprouter.NewBackend(cfg.HTTPRouter, httprouter.WithLogger(logger), httprouter.WithTracerProvider(tracerProvider), httprouter.WithMetricsProvider(metricProvider), httprouter.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
 	case ProviderGin:
-		return gin.NewBackend(cfg.Gin, gin.WithLogger(logger), gin.WithTracerProvider(tracerProvider), gin.WithMetricsProvider(metricProvider)), nil
+		return gin.NewBackend(cfg.Gin, gin.WithLogger(logger), gin.WithTracerProvider(tracerProvider), gin.WithMetricsProvider(metricProvider), gin.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", cfg.Provider)
 	}

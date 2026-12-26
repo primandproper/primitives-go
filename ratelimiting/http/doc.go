@@ -37,7 +37,9 @@ authenticated API on addresses pools a whole office behind one bucket; keying a
 public one on a client-supplied header hands out a fresh bucket per request.
 
 KeyByRemoteAddr is the only extractor that is safe with nothing in front of the
-server. Behind a proxy, KeyByForwardedFor(n) reads the client address out of
+server. It is also the one to use behind a proxy when the routing backend is
+configured with TrustedProxyHops, which makes RemoteAddr the client address.
+Behind a proxy the router was not told about, KeyByForwardedFor(n) reads the client address out of
 X-Forwarded-For, counting n trusted appending hops from the right — a CDN in
 front of a load balancer is two, not one. KeyByHeader hashes what it reads,
 because a limiter key becomes a Redis key and an API key that lands in a

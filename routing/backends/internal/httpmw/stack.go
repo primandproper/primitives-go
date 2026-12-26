@@ -21,12 +21,13 @@ type StackConfig struct {
 	MeterProvider          metric.MeterProvider
 	ServiceName            string
 	ValidDomains           []string
+	TrustedProxyHops       int
 	EnableCORSForLocalhost bool
 	SilenceRouteLogging    bool
 }
 
 // Standard returns the ordered middleware the stdlib, httprouter and gin
-// backends install around their mux: request ID and real client IP first (so
+// backends install around their mux: request ID and client address first (so
 // logs and spans see them), then recovery, OpenTelemetry tracing/metrics,
 // request logging, a request timeout, and CORS. The slice is ordered
 // outermost-first for Chain.
@@ -39,10 +40,10 @@ type StackConfig struct {
 // normalize via their redirect options).
 func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler) http.Handler {
 	return []func(http.Handler) http.Handler{
-		// RequestID and RealIP must run before the observability middleware so that
-		// logs and spans see the request ID and the real client IP, not the proxy's.
+		// RequestID and ClientAddress must run before the observability middleware so
+		// that logs and spans see the request ID and the client address.
 		chimiddleware.RequestID,
-		chimiddleware.RealIP,
+		ClientAddress(cfg.TrustedProxyHops),
 		Recovery(o11y),
 		otelMiddleware(cfg),
 		Logging(o11y, cfg.SilenceRouteLogging),
