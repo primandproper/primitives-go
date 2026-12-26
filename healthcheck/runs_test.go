@@ -260,4 +260,68 @@ func TestCheckerRegistry_CheckTimeout(T *testing.T) {
 			time.Sleep(time.Minute)
 		})
 	})
+
+	T.Run("a checker that always overruns is never up", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int64
+
+			const delay = 8 * time.Second
+
+			registry := newTestRegistry(t)
+			registry.Register(countingChecker("slow", &calls, delay))
+
+			// Often enough to land before, on and after the call's return.
+			for range 30 {
+				test.EqOp(t, StatusDown, registry.CheckAll(t.Context()).Status)
+				time.Sleep(time.Second)
+			}
+
+			test.Greater(t, 1, calls.Load())
+
+			// Let the last call finish before the bubble closes.
+			time.Sleep(delay)
+		})
+	})
+
+	T.Run("a late failure is not reported once the checker can be called again", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int64
+
+			const (
+				timeout = 5 * time.Second
+				unwind  = 2 * time.Second
+			)
+
+			registry, err := NewRegistry(WithCheckTimeout(timeout))
+			must.NoError(t, err)
+
+			// Down for the first call only, which takes a while to give up.
+			registry.Register(&mockChecker{name: "recovers", checkFn: func(ctx context.Context) error {
+				if calls.Add(1) > 1 {
+					return nil
+				}
+
+				<-ctx.Done()
+				time.Sleep(unwind)
+
+				return ctx.Err()
+			}})
+
+			test.EqOp(t, StatusDown, registry.CheckAll(t.Context()).Status)
+
+			// Still unwinding: down, and without waiting to be told so.
+			time.Sleep(DefaultMinInterval)
+			start := time.Now()
+			test.EqOp(t, StatusDown, registry.CheckAll(t.Context()).Status)
+			test.EqOp(t, 0, time.Since(start))
+
+			time.Sleep(unwind)
+			test.EqOp(t, StatusUp, registry.CheckAll(t.Context()).Status)
+			test.EqOp(t, 2, calls.Load())
+		})
+	})
 }

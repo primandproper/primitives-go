@@ -198,15 +198,22 @@ type registration struct {
 }
 
 // checkCall is one call to a checker. err is written before done is closed.
+//
+// The deadline belongs to the call rather than to whoever is waiting on it.
+// Waiters who each brought their own would eventually be there when a call that
+// overran came back, and a checker that always overruns would alternate between
+// down and up.
 type checkCall struct {
-	err  error
-	done chan struct{}
+	err     error
+	expired <-chan struct{}
+	done    chan struct{}
+	timeout time.Duration
 }
 
 // call starts the check, or joins the one still running. Joining is what bounds a
 // checker that ignores its context to a single stuck goroutine, rather than one
 // more per run.
-func (reg *registration) call(ctx context.Context) *checkCall {
+func (reg *registration) call(ctx context.Context, timeout time.Duration) *checkCall {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 
@@ -214,11 +221,18 @@ func (reg *registration) call(ctx context.Context) *checkCall {
 		return reg.inFlight
 	}
 
-	c := &checkCall{done: make(chan struct{})}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	c := &checkCall{expired: callCtx.Done(), done: make(chan struct{}), timeout: timeout}
 	reg.inFlight = c
 
 	go func() {
-		c.err = panicking.Contain(func() error { return readable(reg.checker.Check(ctx)) })
+		// Runs after done is closed, so that a waiter woken by it finds the result.
+		defer cancel()
+
+		c.err = panicking.Contain(func() error { return readable(reg.checker.Check(callCtx)) })
+		if c.err == nil && callCtx.Err() != nil {
+			c.err = c.overran()
+		}
 
 		reg.mu.Lock()
 		reg.inFlight = nil
@@ -228,6 +242,30 @@ func (reg *registration) call(ctx context.Context) *checkCall {
 	}()
 
 	return c
+}
+
+// wait returns what the check found, or that it overran as soon as it has. For a
+// call that overran before the waiter arrived, that is immediately.
+func (c *checkCall) wait() error {
+	select {
+	case <-c.done:
+		return c.err
+	case <-c.expired:
+	}
+
+	// expired also closes when the call finishes, after done does.
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return c.overran()
+	}
+}
+
+// overran is the failure of a call that outlived its deadline, whatever it went on
+// to answer.
+func (c *checkCall) overran() error {
+	return platformerrors.Wrapf(context.DeadlineExceeded, "health check did not finish within %s", c.timeout)
 }
 
 // readable returns err having read it the ways its later readers will: rendered,
@@ -398,19 +436,7 @@ func (r *CheckerRegistry) check(ctx context.Context, reg *registration) outcome 
 
 	op.SpanOnly(componentKey, reg.name)
 
-	checkCtx, cancel := context.WithTimeout(ctx, r.checkTimeout)
-	defer cancel()
-
-	var err error
-
-	call := reg.call(checkCtx)
-	select {
-	case <-call.done:
-		err = call.err
-	case <-checkCtx.Done():
-		err = platformerrors.Wrapf(checkCtx.Err(), "health check did not finish within %s", r.checkTimeout)
-	}
-
+	err := reg.call(ctx, r.checkTimeout).wait()
 	if err == nil {
 		op.SpanOnly(statusKey, string(StatusUp))
 
