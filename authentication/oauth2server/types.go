@@ -123,7 +123,9 @@ type Client struct {
 
 	// RedirectURIs are the exact URIs this client may receive an authorization
 	// code at. Matched exactly, byte for byte, as OAuth 2.1 requires: no
-	// prefix matching, no wildcard, no ignored query string.
+	// prefix matching, no wildcard, no ignored query string. The one exception
+	// is the port of an http URI on 127.0.0.1 or [::1], which a request may
+	// vary (RFC 8252 §7.3).
 	RedirectURIs []string
 
 	// GrantTypes and ResponseTypes are what the registration asked for,

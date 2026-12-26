@@ -222,6 +222,12 @@ and awkward afterwards.
 Redirect URIs are matched exactly, byte for byte, against the ones the client
 registered — at /authorize, and again at /token against the URI the code was
 issued for. Not a prefix, not "same host", not "ignoring the query string".
+The one exception is RFC 8252 §7.3's: at /authorize, a registered http URI on
+127.0.0.1 or [::1] matches a request naming any port, because a native client
+listens on whichever one the operating system gives it. Everything else about
+the URI still has to be identical, "localhost" does not get the exception, and
+the code is redeemable only with the port it was issued for.
+
 Where the registered URIs are stored and never read again, any redirect_uri a
 request supplies receives an authorization code; PKCE keeps whoever receives it
 from redeeming it, so that is a leak rather than a takeover, but registration

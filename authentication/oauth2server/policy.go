@@ -120,7 +120,8 @@ func defaultRegistrationPolicy(_ context.Context, req *RegistrationRequest) erro
 //
 //   - https, for anything reachable over a network;
 //   - http on a loopback host, for a native client that spins up a listener on
-//     an ephemeral port;
+//     an ephemeral port. Register 127.0.0.1 or [::1] for that: /authorize lets
+//     the port vary on those, and matches "localhost" exactly;
 //   - a private-use scheme with a dot in it (com.example.app:/callback), for a
 //     mobile client the operating system routes by scheme.
 //

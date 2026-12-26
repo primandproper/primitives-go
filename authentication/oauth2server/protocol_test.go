@@ -3,6 +3,7 @@ package oauth2server_test
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
@@ -102,6 +103,128 @@ func TestAuthorize_RedirectURI(T *testing.T) {
 		test.EqOp(t, http.StatusBadRequest, out.status)
 		test.EqOp(t, oauth2server.ErrorCodeInvalidGrant, out.Error)
 	})
+}
+
+// RFC 8252 §7.3: a native client binds whatever port the operating system gives
+// it, so the port of a loopback IP redirect is the one thing a request may vary.
+func TestAuthorize_LoopbackRedirectURI(T *testing.T) {
+	T.Parallel()
+
+	// seed stores a public client with a fixed identifier, as a deployment with
+	// dynamic registration off does for its own command-line tool.
+	seed := func(t *testing.T, h *harness, redirectURI string) *registration {
+		t.Helper()
+
+		const clientID = "seeded-cli"
+
+		must.NoError(t, h.store.CreateClient(t.Context(), &oauth2server.Client{
+			ID:                      clientID,
+			TokenEndpointAuthMethod: oauth2server.AuthMethodNone,
+			RedirectURIs:            []string{redirectURI},
+		}))
+
+		return &registration{ClientID: clientID}
+	}
+
+	authorize := func(h *harness, reg *registration, redirectURI string) *http.Response {
+		params := authorizeParams(reg.ClientID)
+		params.Set("redirect_uri", redirectURI)
+
+		return h.authorize(params, login())
+	}
+
+	redeem := func(h *harness, reg *registration, code, redirectURI string) *tokenResponse {
+		return h.token(reg.ClientID, "", url.Values{
+			"grant_type":    {oauth2server.GrantTypeAuthorizationCode},
+			"code":          {code},
+			"redirect_uri":  {redirectURI},
+			"code_verifier": {testVerifier},
+		})
+	}
+
+	for _, tc := range []struct{ registered, requested string }{
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:1/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1/cb"},
+		{"http://127.0.0.1:8080/cb", "http://127.0.0.1:51234/cb"},
+		{"http://127.0.0.1:8080/cb", "http://127.0.0.1/cb"},
+		{"http://127.0.0.1", "http://127.0.0.1:51234"},
+		{"http://127.0.0.1/cb?a=b", "http://127.0.0.1:51234/cb?a=b"},
+		{"http://[::1]/cb", "http://[::1]:51234/cb"},
+		{"http://[::1]/cb", "http://[::1]:1/cb"},
+	} {
+		T.Run(tc.registered+" accepts "+tc.requested, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			reg := seed(t, h, tc.registered)
+
+			res := authorize(h, reg, tc.requested)
+			code := h.codeFrom(res)
+
+			requested, err := url.Parse(tc.requested)
+			must.NoError(t, err)
+			location, err := url.Parse(res.Header.Get("Location"))
+			must.NoError(t, err)
+			test.EqOp(t, requested.Host, location.Host)
+
+			test.EqOp(t, http.StatusOK, redeem(h, reg, code, tc.requested).status)
+		})
+	}
+
+	for _, tc := range []struct{ registered, requested string }{
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/cb"},
+		{"http://[::1]/cb", "http://[::1]:51234/cb"},
+	} {
+		// The registered URI is refused at /token too: the code is bound to the
+		// URI the request carried, not to the registration it matched.
+		for _, presented := range []string{tc.registered, strings.Replace(tc.requested, "51234", "51235", 1)} {
+			T.Run("a code issued for "+tc.requested+" is not redeemable with "+presented, func(t *testing.T) {
+				t.Parallel()
+
+				h := newHarness(t)
+				reg := seed(t, h, tc.registered)
+
+				out := redeem(h, reg, h.codeFrom(authorize(h, reg, tc.requested)), presented)
+				test.EqOp(t, http.StatusBadRequest, out.status)
+				test.EqOp(t, oauth2server.ErrorCodeInvalidGrant, out.Error)
+			})
+		}
+	}
+
+	for _, tc := range []struct{ registered, requested string }{
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/other"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/cb/"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/%63b"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/cb?a=b"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234/cb#f"},
+		{"http://127.0.0.1/cb", "https://127.0.0.1:51234/cb"},
+		{"http://127.0.0.1/cb", "http://[::1]:51234/cb"},
+		{"http://127.0.0.1/cb", "http://localhost:51234/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.2:51234/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1.attacker.example/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1@attacker.example/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:51234@attacker.example/cb"},
+		{"http://127.0.0.1/cb", "http://user@127.0.0.1:51234/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:65536/cb"},
+		{"http://127.0.0.1/cb", "http://127.0.0.1:port/cb"},
+		{"http://localhost/cb", "http://localhost:51234/cb"},
+		{"https://127.0.0.1/cb", "https://127.0.0.1:51234/cb"},
+		{"https://client.example/cb", "https://client.example:51234/cb"},
+		{"com.example.app://callback", "com.example.app://callback:51234"},
+	} {
+		T.Run(tc.registered+" refuses "+tc.requested, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			reg := seed(t, h, tc.registered)
+
+			res := authorize(h, reg, tc.requested)
+			test.EqOp(t, http.StatusBadRequest, res.StatusCode)
+			test.EqOp(t, "", res.Header.Get("Location"))
+		})
+	}
 }
 
 // Client authentication at /token is the check whose absence makes registration
