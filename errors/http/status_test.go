@@ -24,6 +24,7 @@ func TestHTTPStatusForCode(T *testing.T) {
 		ErrIdempotencyKeyInFlight:     http.StatusConflict,
 		ErrIdempotencyKeyReused:       http.StatusUnprocessableEntity,
 		ErrResourceConflict:           http.StatusConflict,
+		ErrUnsupportedMediaType:       http.StatusUnsupportedMediaType,
 		// unmapped / server-side codes fall back to 500.
 		ErrNothingSpecific:         http.StatusInternalServerError,
 		ErrTalkingToDatabase:       http.StatusInternalServerError,

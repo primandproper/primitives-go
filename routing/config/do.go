@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/routing"
 
@@ -33,11 +34,19 @@ func RegisterRouter(i do.Injector) {
 			return nil, err
 		}
 
+		cfg := do.MustInvoke[*Config](i)
+		if cfg == nil {
+			return nil, errors.ErrNilInputParameter
+		}
+
+		resolved := cfg.WithDefaults()
+
 		return routing.New(
 			do.MustInvoke[routing.Backend](i),
 			do.MustInvoke[encoding.ServerEncoderDecoder](i),
 			routing.WithLogger(pillars.Logger),
 			routing.WithTracerProvider(pillars.TracerProvider),
+			routing.WithDefaultMaxRequestBody(*resolved.MaxRequestBody),
 		), nil
 	})
 }

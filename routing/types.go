@@ -38,7 +38,7 @@ type (
 	// The bytes are unvalidated and the request's Content-Type is not checked
 	// against anything; the point of the type is that the router forms no
 	// opinion about them. What it does enforce is size: see WithMaxRequestBody,
-	// which defaults to DefaultRawBodyLimit for a route that has one of these.
+	// which defaults to DefaultMaxRequestBody.
 	RawBody []byte
 
 	// Route is the descriptor returned by a registration call. It records the concrete

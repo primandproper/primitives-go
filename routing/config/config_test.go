@@ -1,15 +1,21 @@
 package routingcfg
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/routing"
 	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
 	"github.com/primandproper/primitives-go/v3/routing/backends/gin"
 	"github.com/primandproper/primitives-go/v3/routing/backends/httprouter"
 	"github.com/primandproper/primitives-go/v3/routing/backends/stdlib"
 
+	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -72,6 +78,16 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		backend, err := NewBackend(t.Context(), cfg)
 		test.Nil(t, backend)
 		test.Error(t, err)
+	})
+
+	T.Run("a request body bound must not be negative", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderChi, Chi: &chi.Config{ServiceName: "svc"}, MaxRequestBody: new(int64(0))}
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.MaxRequestBody = new(int64(-1))
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("with invalid provider", func(t *testing.T) {
@@ -148,5 +164,111 @@ func TestNewRouter(T *testing.T) {
 		router, err := NewRouter(t.Context(), cfg, testEncoder())
 		test.Nil(t, router)
 		test.ErrorIs(t, err, platformerrors.ErrUnknownProvider)
+	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("bounds request bodies when nothing was said", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		resolved := cfg.WithDefaults()
+
+		must.NotNil(t, resolved.MaxRequestBody)
+		test.EqOp(t, routing.DefaultMaxRequestBody, *resolved.MaxRequestBody)
+		test.Nil(t, cfg.MaxRequestBody)
+	})
+
+	T.Run("keeps an explicit zero", func(t *testing.T) {
+		t.Parallel()
+
+		resolved := Config{MaxRequestBody: new(int64(0))}.WithDefaults()
+
+		must.NotNil(t, resolved.MaxRequestBody)
+		test.EqOp(t, int64(0), *resolved.MaxRequestBody)
+	})
+}
+
+// TestMaxRequestBody covers both ways a router is built from a Config, since each
+// has to pass the bound on.
+func TestMaxRequestBody(T *testing.T) {
+	T.Parallel()
+
+	type input struct {
+		Name string `json:"name"`
+	}
+
+	builders := map[string]func(t *testing.T, cfg *Config) *routing.Router{
+		"NewRouter": func(t *testing.T, cfg *Config) *routing.Router {
+			t.Helper()
+
+			router, err := NewRouter(t.Context(), cfg, testEncoder())
+			must.NoError(t, err)
+
+			return router
+		},
+		"RegisterRouter": func(t *testing.T, cfg *Config) *routing.Router {
+			t.Helper()
+
+			i := do.New()
+			do.ProvideValue(i, t.Context())
+			do.ProvideValue(i, cfg)
+			do.ProvideValue(i, testEncoder())
+			RegisterRouter(i)
+
+			router, err := do.Invoke[*routing.Router](i)
+			must.NoError(t, err)
+
+			return router
+		},
+	}
+
+	overDefault := int(routing.DefaultMaxRequestBody) + 1
+
+	cases := []struct {
+		bound    *int64
+		name     string
+		size     int
+		expected int
+	}{
+		{name: "unset, over the default", size: overDefault, expected: http.StatusRequestEntityTooLarge},
+		{name: "zero is no bound", bound: new(int64(0)), size: overDefault, expected: http.StatusCreated},
+		{name: "over the configured bound", bound: new(int64(16)), size: 64, expected: http.StatusRequestEntityTooLarge},
+		{name: "within the configured bound", bound: new(int64(1 << 10)), size: 64, expected: http.StatusCreated},
+	}
+
+	for builder, build := range builders {
+		for _, tc := range cases {
+			T.Run(builder+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				router := build(t, &Config{Provider: ProviderChi, Chi: &chi.Config{ServiceName: "svc"}, MaxRequestBody: tc.bound})
+				routing.Post(router, "/things", func(context.Context, input) (routing.Empty, error) {
+					return routing.Empty{}, nil
+				})
+				must.NoError(t, router.Err())
+
+				rec := httptest.NewRecorder()
+				router.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/things",
+					strings.NewReader(`{"name":"`+strings.Repeat("a", tc.size)+`"}`)))
+
+				test.EqOp(t, tc.expected, rec.Code)
+			})
+		}
+	}
+
+	T.Run("RegisterRouter refuses a nil config", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.ProvideValue(i, t.Context())
+		do.ProvideValue[*Config](i, nil)
+		do.ProvideValue(i, testEncoder())
+		RegisterRouter(i)
+
+		_, err := do.Invoke[*routing.Router](i)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
 	})
 }

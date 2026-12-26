@@ -3,7 +3,6 @@ package encoding
 import (
 	"bytes"
 	"context"
-	"encoding/gob"
 	"encoding/json"
 	"encoding/xml"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/BurntSushi/toml"
-	"github.com/keith-turner/ecoji/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -91,8 +89,6 @@ func marshalFuncFor(ct ContentType) (func(v any) ([]byte, error), error) {
 		return yaml.Marshal, nil
 	case ContentTypeCBOR:
 		return cbormode.Marshal, nil
-	case ContentTypeEmoji:
-		return marshalEmoji, nil
 	default:
 		return nil, errors.Wrapf(ErrUnsupportedContentType, "marshaling %q", ct)
 	}
@@ -103,7 +99,7 @@ func marshalFuncFor(ct ContentType) (func(v any) ([]byte, error), error) {
 func unmarshalFuncFor(ct ContentType) (func(data []byte, v any) error, error) {
 	switch ct {
 	case ContentTypeJSON:
-		return json.Unmarshal, nil
+		return unmarshalJSON, nil
 	case ContentTypeXML:
 		return xml.Unmarshal, nil
 	case ContentTypeTOML:
@@ -112,13 +108,21 @@ func unmarshalFuncFor(ct ContentType) (func(data []byte, v any) error, error) {
 		return yaml.Unmarshal, nil
 	case ContentTypeCBOR:
 		return cbormode.Unmarshal, nil
-	case ContentTypeEmoji:
-		return unmarshalEmoji, nil
 	default:
 		return nil, errors.Wrapf(ErrUnsupportedContentType, "unmarshaling %q", ct)
 	}
 }
 
+// unmarshalJSON is the JSON half of Encoder.Unmarshal.
+func unmarshalJSON(data []byte, v any) error {
+	return decodeJSON(bytes.NewReader(data), ignoreUnknownFields, v)
+}
+
+// Unmarshal parses data, in this encoder's content type, into v.
+//
+// JSON fields v has no place for are ignored, since this is what reads documents
+// other parties extend. Anything but whitespace after the first JSON value is an
+// error. Decode and DecodeJSON are the strict counterparts.
 func (e *Encoder) Unmarshal(ctx context.Context, data []byte, v any) error {
 	_, op := e.o11y.Begin(ctx, observability.WithValue("data_length", len(data)))
 	defer op.End()
@@ -171,33 +175,6 @@ func (e *Encoder) Encode(ctx context.Context, dest io.Writer, data any) error {
 	}
 
 	return nil
-}
-
-func marshalEmoji(v any) ([]byte, error) {
-	var gobWriter bytes.Buffer
-	if err := gob.NewEncoder(&gobWriter).Encode(v); err != nil {
-		return nil, errors.Wrap(err, "encoding to gob")
-	}
-
-	r := bytes.NewBuffer(gobWriter.Bytes())
-	w := bytes.NewBuffer([]byte{})
-
-	// lord help me, I don't know why it's 76 here
-	if err := ecoji.EncodeV2(r, w, 76); err != nil {
-		return nil, errors.Wrap(err, "encoding to emoji")
-	}
-
-	return w.Bytes(), nil
-}
-
-func unmarshalEmoji(data []byte, v any) error {
-	w := bytes.NewBuffer([]byte{})
-
-	if err := ecoji.Decode(bytes.NewReader(data), w); err != nil {
-		return errors.Wrap(err, "decoding emoji")
-	}
-
-	return gob.NewDecoder(w).Decode(v)
 }
 
 func tomlMarshalFunc(v any) ([]byte, error) {

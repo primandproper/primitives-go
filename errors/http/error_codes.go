@@ -28,6 +28,7 @@ var (
 		string(ErrSearchWindowExceeded):       ErrSearchWindowExceeded,
 		string(ErrRecipientOptedOut):          ErrRecipientOptedOut,
 		string(ErrRecipientUnverified):        ErrRecipientUnverified,
+		string(ErrUnsupportedMediaType):       ErrUnsupportedMediaType,
 	}
 )
 
@@ -182,4 +183,9 @@ const (
 	// it as bad input would send an operator to look at the phone number instead
 	// of at the billing page, which is where the fix is.
 	ErrRecipientUnverified ErrorCode = "E125"
+	// ErrUnsupportedMediaType is returned when a request's Content-Type names an
+	// encoding the endpoint does not accept. It is not ErrDecodingRequestInput:
+	// the body was never read, and the remedy is the header rather than the
+	// document.
+	ErrUnsupportedMediaType ErrorCode = "E126"
 )

@@ -59,7 +59,8 @@ var codeToStatus = map[ErrorCode]int{
 	// perform. ErrRecipientUnverified is deliberately absent from this table and
 	// so resolves to 500: see its own documentation for why a trial account is
 	// the deployment's failure rather than the request's.
-	ErrRecipientOptedOut: http.StatusConflict, // E124
+	ErrRecipientOptedOut:    http.StatusConflict,             // E124
+	ErrUnsupportedMediaType: http.StatusUnsupportedMediaType, // E126
 }
 
 // HTTPStatusForCode returns the HTTP status code that corresponds to an ErrorCode.

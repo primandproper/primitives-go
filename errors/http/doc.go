@@ -14,7 +14,7 @@ branch on that nobody promised.
 # Which direction the imports run
 
 This package imports the packages whose sentinels PlatformMapper maps —
-circuitbreaking, database, idempotency, ratelimiting, requestsigning, and the two
+circuitbreaking, database, encoding, idempotency, ratelimiting, requestsigning, and the two
 search indexes. Every one of them is a primitive, and that is the whole of the
 list on purpose: this package is a primitive too, so nothing built on those may
 appear in it.

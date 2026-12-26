@@ -119,17 +119,34 @@ func TestRouter_HandleRequestBodyBound(T *testing.T) {
 		test.EqOp(t, int64(16), tooLarge.Limit)
 	})
 
-	T.Run("a Router with no default leaves a Handle route unbounded", func(t *testing.T) {
+	T.Run("a Router given no default bounds a Handle route at DefaultMaxRequestBody", func(t *testing.T) {
 		t.Parallel()
 
 		r := buildTestRouter(t)
 		rr := &rawRoute{}
 		r.Handle(http.MethodPost, "/raw", rr)
 
-		rec := declared(t, r, oversizedBody)
-
-		test.EqOp(t, http.StatusTeapot, rec.Code)
+		test.EqOp(t, http.StatusTeapot, declared(t, r, oversizedBody).Code)
 		test.EqOp(t, oversizedBody, rr.body)
+
+		rr.ran = false
+		overDefault := strings.Repeat("a", int(routing.DefaultMaxRequestBody)+1)
+
+		test.EqOp(t, http.StatusRequestEntityTooLarge, declared(t, r, overDefault).Code)
+		test.False(t, rr.ran)
+	})
+
+	T.Run("a Router with a zero default leaves a Handle route unbounded", func(t *testing.T) {
+		t.Parallel()
+
+		r := buildTestRouter(t, routing.WithDefaultMaxRequestBody(0))
+		rr := &rawRoute{}
+		r.Handle(http.MethodPost, "/raw", rr)
+
+		overDefault := strings.Repeat("a", int(routing.DefaultMaxRequestBody)+1)
+
+		test.EqOp(t, http.StatusTeapot, declared(t, r, overDefault).Code)
+		test.EqOp(t, len(overDefault), len(rr.body))
 	})
 
 	T.Run("the bound goes on outside the route's own middleware", func(t *testing.T) {

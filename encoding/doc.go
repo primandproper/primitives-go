@@ -26,6 +26,24 @@ Encode and Decode return errors, MustEncode and MustDecode panic, and each has
 a JSON-pinned variant (EncodeJSON, DecodeJSON, and so on) for callers whose
 wire format is fixed rather than configurable.
 
+# Which content types a request may use
+
+A server encoder decodes requests in the content type it was built for, and reads
+a request with no Content-Type header as that type. Any other header is
+ErrUnsupportedContentType, a 415. WithAcceptedContentTypes opts into more.
+
+# How strictly JSON is decoded
+
+Every JSON decode here goes through one function. Data after the first value is
+always an error. Unknown fields depend on who writes the document:
+
+  - DecodeRequest, DecodeBytes, Decode, DecodeJSON and their Must variants reject
+    them. This module's own clients shape that input, so one is a mistake.
+  - Encoder.Unmarshal ignores them, and so do files.Decode, the config loader and
+    httpclient.Exchange, which use it. Other parties extend those documents.
+
+The other formats have no such setting: unknown fields are ignored.
+
 # This package does not alter the marshaler's output
 
 Every encode path routes through one byte-oriented marshaler per content type,

@@ -38,6 +38,11 @@ const (
 type Config struct {
 	_ struct{} `json:"-" yaml:"-"`
 
+	// MaxRequestBody bounds, in bytes, the request body of every route that does
+	// not set its own bound. Nil means routing.DefaultMaxRequestBody, and zero
+	// means no bound.
+	MaxRequestBody *int64 `env:"MAX_REQUEST_BODY" json:"maxRequestBody,omitempty" yaml:"maxRequestBody,omitempty"`
+
 	Chi        *chi.Config        `env:",init"    envPrefix:"CHI_"          json:"chiConfig,omitempty"        yaml:"chiConfig,omitempty"`
 	Stdlib     *stdlib.Config     `env:",init"    envPrefix:"STDLIB_"       json:"stdlibConfig,omitempty"     yaml:"stdlibConfig,omitempty"`
 	HTTPRouter *httprouter.Config `env:",init"    envPrefix:"HTTPROUTER_"   json:"httpRouterConfig,omitempty" yaml:"httpRouterConfig,omitempty"`
@@ -56,7 +61,16 @@ var providers = []string{ProviderChi, ProviderStdlib, ProviderHTTPRouter, Provid
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a router config struct.
+// WithDefaults returns a copy of cfg with every unset field given its default.
+func (cfg Config) WithDefaults() Config {
+	if cfg.MaxRequestBody == nil {
+		cfg.MaxRequestBody = new(routing.DefaultMaxRequestBody)
+	}
+
+	return cfg
+}
+
+// ValidateWithContext validates a router config struct with its defaults applied.
 //
 // Provider is Required as well as constrained: ozzo's In skips empty values, so
 // without it an unset provider validated cleanly and then matched no dispatch
@@ -71,23 +85,25 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // validates any non-nil pointer to a Validatable once a field's rules have run,
 // and `env:",init"` leaves all four non-nil.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	provider := cfgnorm.Provider(cfg.Provider)
+	resolved := cfg.WithDefaults()
+	provider := cfgnorm.Provider(resolved.Provider)
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
 			// Checked normalized, matching dispatch. Dispatch itself compared
 			// the raw string, so "Chi" reached neither.
 			if !slices.Contains(providers, provider) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", cfg.Provider)
+				return errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&cfg.TrustedProxyHops, validation.Min(0)),
-		validation.Field(&cfg.Chi, validation.Skip.When(provider != ProviderChi), validation.Required),
-		validation.Field(&cfg.Stdlib, validation.Skip.When(provider != ProviderStdlib), validation.Required),
-		validation.Field(&cfg.HTTPRouter, validation.Skip.When(provider != ProviderHTTPRouter), validation.Required),
-		validation.Field(&cfg.Gin, validation.Skip.When(provider != ProviderGin), validation.Required),
+		validation.Field(&resolved.TrustedProxyHops, validation.Min(0)),
+		validation.Field(&resolved.MaxRequestBody, validation.Min(int64(0))),
+		validation.Field(&resolved.Chi, validation.Skip.When(provider != ProviderChi), validation.Required),
+		validation.Field(&resolved.Stdlib, validation.Skip.When(provider != ProviderStdlib), validation.Required),
+		validation.Field(&resolved.HTTPRouter, validation.Skip.When(provider != ProviderHTTPRouter), validation.Required),
+		validation.Field(&resolved.Gin, validation.Skip.When(provider != ProviderGin), validation.Required),
 	)
 }
 
@@ -101,7 +117,9 @@ func NewBackend(ctx context.Context, cfg *Config, opts ...Option) (routing.Backe
 		return nil, errors.ErrNilInputParameter
 	}
 
-	provider, err := cfgnorm.SelectProvider(cfg.Provider, providers, "routing provider")
+	resolved := cfg.WithDefaults()
+
+	provider, err := cfgnorm.SelectProvider(resolved.Provider, providers, "routing provider")
 	if err != nil {
 		return nil, err
 	}
@@ -112,20 +130,21 @@ func NewBackend(ctx context.Context, cfg *Config, opts ...Option) (routing.Backe
 
 	switch provider {
 	case ProviderChi:
-		return chi.NewBackend(cfg.Chi, chi.WithLogger(logger), chi.WithTracerProvider(tracerProvider), chi.WithMetricsProvider(metricProvider), chi.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
+		return chi.NewBackend(resolved.Chi, chi.WithLogger(logger), chi.WithTracerProvider(tracerProvider), chi.WithMetricsProvider(metricProvider), chi.WithTrustedProxyHops(resolved.TrustedProxyHops)), nil
 	case ProviderStdlib:
-		return stdlib.NewBackend(cfg.Stdlib, stdlib.WithLogger(logger), stdlib.WithTracerProvider(tracerProvider), stdlib.WithMetricsProvider(metricProvider), stdlib.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
+		return stdlib.NewBackend(resolved.Stdlib, stdlib.WithLogger(logger), stdlib.WithTracerProvider(tracerProvider), stdlib.WithMetricsProvider(metricProvider), stdlib.WithTrustedProxyHops(resolved.TrustedProxyHops)), nil
 	case ProviderHTTPRouter:
-		return httprouter.NewBackend(cfg.HTTPRouter, httprouter.WithLogger(logger), httprouter.WithTracerProvider(tracerProvider), httprouter.WithMetricsProvider(metricProvider), httprouter.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
+		return httprouter.NewBackend(resolved.HTTPRouter, httprouter.WithLogger(logger), httprouter.WithTracerProvider(tracerProvider), httprouter.WithMetricsProvider(metricProvider), httprouter.WithTrustedProxyHops(resolved.TrustedProxyHops)), nil
 	case ProviderGin:
-		return gin.NewBackend(cfg.Gin, gin.WithLogger(logger), gin.WithTracerProvider(tracerProvider), gin.WithMetricsProvider(metricProvider), gin.WithTrustedProxyHops(cfg.TrustedProxyHops)), nil
+		return gin.NewBackend(resolved.Gin, gin.WithLogger(logger), gin.WithTracerProvider(tracerProvider), gin.WithMetricsProvider(metricProvider), gin.WithTrustedProxyHops(resolved.TrustedProxyHops)), nil
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", cfg.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", resolved.Provider)
 	}
 }
 
 // NewRouter provides a fully-wired *routing.Router from a routing config: it
-// selects the backend by provider and layers the declarative Router on top.
+// selects the backend by provider and layers the declarative Router on top,
+// bounding request bodies at cfg.MaxRequestBody.
 func NewRouter(
 	ctx context.Context,
 	cfg *Config,
@@ -139,7 +158,13 @@ func NewRouter(
 		return nil, err
 	}
 
-	routerOpts := append([]routing.RouterOption{routing.WithLogger(o.logger), routing.WithTracerProvider(o.tracerProvider)}, o.router...)
+	resolved := cfg.WithDefaults()
+
+	routerOpts := append([]routing.RouterOption{
+		routing.WithLogger(o.logger),
+		routing.WithTracerProvider(o.tracerProvider),
+		routing.WithDefaultMaxRequestBody(*resolved.MaxRequestBody),
+	}, o.router...)
 
 	return routing.New(backend, enc, routerOpts...), nil
 }

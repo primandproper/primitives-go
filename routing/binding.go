@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/primandproper/primitives-go/v3/encoding"
 	httpx "github.com/primandproper/primitives-go/v3/errors/http"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -311,13 +312,15 @@ func readRawBody(res http.ResponseWriter, req *http.Request, limit int64) ([]byt
 	return raw, nil
 }
 
-// bodyError renders a failed body read as a binding failure, separating the one
-// cause that is not a malformed request from the ones that are.
+// bodyError renders a failed body read as a binding failure, separating the two
+// causes that are not a malformed document from the ones that are.
 //
 // An over-limit body is answered 413 rather than the 400 its code maps to. The
 // distinction is the whole point of having a limit: 400 tells a client its
 // document was wrong, and it will send the same document again; 413 tells it the
 // document was too big, which is the only thing it can act on.
+//
+// A content type the encoder does not accept is a 415 for the same reason.
 func bodyError(err error, limit int64, msg string) error {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return &bindError{
@@ -326,6 +329,10 @@ func bodyError(err error, limit int64, msg string) error {
 			msg:    tooLargeMessage(limit),
 			err:    err,
 		}
+	}
+
+	if errors.Is(err, encoding.ErrUnsupportedContentType) {
+		return &bindError{code: httpx.ErrUnsupportedMediaType, msg: "unsupported request content type", err: err}
 	}
 
 	return &bindError{code: httpx.ErrDecodingRequestInput, msg: msg, err: err}

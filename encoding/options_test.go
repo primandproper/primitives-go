@@ -89,3 +89,19 @@ func TestWithTracerProvider(T *testing.T) {
 		test.Nil(t, o.tracerProvider)
 	})
 }
+
+func TestWithAcceptedContentTypes(T *testing.T) {
+	T.Parallel()
+
+	T.Run("repeated uses add up", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{
+			WithAcceptedContentTypes(ContentTypeYAML),
+			WithAcceptedContentTypes(ContentTypeXML, ContentTypeCBOR),
+		})
+
+		must.NotNil(t, o)
+		test.Eq(t, []ContentType{ContentTypeYAML, ContentTypeXML, ContentTypeCBOR}, o.acceptedContentTypes)
+	})
+}
