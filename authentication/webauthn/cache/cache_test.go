@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,14 +79,17 @@ func TestSessionStore_Save(T *testing.T) {
 		store, err := NewSessionStore(c)
 		must.NoError(t, err)
 
-		must.NoError(t, store.Save(t.Context(), testSession("keyed"), time.Minute))
+		challenge := newChallenge(t)
+		must.NoError(t, store.Save(t.Context(), testSession(challenge), time.Minute))
 
-		// Keyed by the challenge and nothing else, which is what lets a Finish
-		// on another replica find it from what the client echoes back.
-		entry, getErr := c.Get(t.Context(), "keyed")
+		// Keyed by the prefix and the challenge and nothing else, which is what
+		// lets a Finish on another replica find it from what the client echoes
+		// back. The prefix is spelled out because changing it orphans every
+		// ceremony in flight.
+		entry, getErr := c.Get(t.Context(), "webauthn:ceremony:"+challenge)
 		must.NoError(t, getErr)
 		must.NotNil(t, entry)
-		test.EqOp(t, "keyed", entry.Challenge)
+		test.EqOp(t, challenge, entry.Challenge)
 	})
 
 	T.Run("reports a cache that refuses the write", func(t *testing.T) {
@@ -94,13 +98,13 @@ func TestSessionStore_Save(T *testing.T) {
 		store, err := NewSessionStore(&failingCache{Cache: newTestCache(t), setErr: errBoom})
 		must.NoError(t, err)
 
-		test.ErrorIs(t, store.Save(t.Context(), testSession("unwritable"), time.Minute), errBoom)
+		test.ErrorIs(t, store.Save(t.Context(), testSession(newChallenge(t)), time.Minute), errBoom)
 	})
 
 	T.Run("stores nothing for an unusable ceremony", func(t *testing.T) {
 		t.Parallel()
 
-		c := newTestCache(t)
+		c := &recordingCache{Cache: newTestCache(t)}
 		store, err := NewSessionStore(c)
 		must.NoError(t, err)
 
@@ -108,14 +112,13 @@ func TestSessionStore_Save(T *testing.T) {
 
 		test.ErrorIs(t, store.Save(ctx, nil, time.Minute), webauthn.ErrNilSession)
 		test.ErrorIs(t, store.Save(ctx, &webauthn.SessionData{}, time.Minute), webauthn.ErrChallengeRequired)
-		test.ErrorIs(t, store.Save(ctx, testSession("unstored"), 0), webauthn.ErrNonPositiveTTL)
+		test.ErrorIs(t, store.Save(ctx, testSession(newChallenge(t)), 0), webauthn.ErrNonPositiveTTL)
 
-		kindless := testSession("unstored")
+		kindless := testSession(newChallenge(t))
 		kindless.Ceremony = ""
 		test.ErrorIs(t, store.Save(ctx, kindless, time.Minute), webauthn.ErrUnknownCeremony)
 
-		_, getErr := c.Get(ctx, "unstored")
-		test.ErrorIs(t, getErr, cache.ErrNotFound)
+		test.SliceEmpty(t, c.sets)
 	})
 }
 
@@ -159,15 +162,16 @@ func TestSessionStore_Consume(T *testing.T) {
 		must.NoError(t, err)
 
 		ctx := t.Context()
-		must.NoError(t, store.Save(ctx, testSession("once"), time.Minute))
+		challenge := newChallenge(t)
+		must.NoError(t, store.Save(ctx, testSession(challenge), time.Minute))
 
-		session, consumeErr := store.Consume(ctx, "once")
+		session, consumeErr := store.Consume(ctx, challenge)
 		must.NoError(t, consumeErr)
-		test.EqOp(t, "once", session.Challenge)
+		test.EqOp(t, challenge, session.Challenge)
 
 		// The entry is gone from the cache itself, not merely from this
 		// store's answer: a replay a moment later has nothing to find.
-		_, getErr := c.Get(ctx, "once")
+		_, getErr := c.Get(ctx, keyPrefix+challenge)
 		test.ErrorIs(t, getErr, cache.ErrNotFound)
 	})
 
@@ -180,7 +184,7 @@ func TestSessionStore_Consume(T *testing.T) {
 		// Not folded into ErrSessionNotFound. A cache that is down would
 		// otherwise report every ceremony as never begun, which reads as a
 		// client bug rather than as the outage it is.
-		session, consumeErr := store.Consume(t.Context(), "anything")
+		session, consumeErr := store.Consume(t.Context(), newChallenge(t))
 		test.ErrorIs(t, consumeErr, errBoom)
 		test.False(t, stderrors.Is(consumeErr, webauthn.ErrSessionNotFound))
 		test.Nil(t, session)
@@ -194,12 +198,13 @@ func TestSessionStore_Consume(T *testing.T) {
 		must.NoError(t, err)
 
 		ctx := t.Context()
-		must.NoError(t, store.Save(ctx, testSession("undeletable"), time.Minute))
+		challenge := newChallenge(t)
+		must.NoError(t, store.Save(ctx, testSession(challenge), time.Minute))
 
 		// A ceremony this store cannot remove is a challenge that could be
 		// answered again, and the only thing that prevents that is refusing the
 		// ceremony. The user retries; the replay does not.
-		session, consumeErr := store.Consume(ctx, "undeletable")
+		session, consumeErr := store.Consume(ctx, challenge)
 		test.ErrorIs(t, consumeErr, errBoom)
 		test.Nil(t, session)
 	})
@@ -212,7 +217,7 @@ func TestSessionStore_Consume(T *testing.T) {
 		store, err := NewSessionStore(&nilCache{Cache: newTestCache(t)})
 		must.NoError(t, err)
 
-		session, consumeErr := store.Consume(t.Context(), "nil-entry")
+		session, consumeErr := store.Consume(t.Context(), newChallenge(t))
 		test.ErrorIs(t, consumeErr, webauthn.ErrSessionNotFound)
 		test.Nil(t, session)
 	})
@@ -225,6 +230,116 @@ func TestSessionStore_Consume(T *testing.T) {
 
 		_, consumeErr := store.Consume(t.Context(), "")
 		test.ErrorIs(t, consumeErr, webauthn.ErrChallengeRequired)
+	})
+
+	T.Run("touches only prefixed keys", func(t *testing.T) {
+		t.Parallel()
+
+		c := &recordingCache{Cache: newTestCache(t)}
+		store, err := NewSessionStore(c)
+		must.NoError(t, err)
+
+		ctx := t.Context()
+		challenge := newChallenge(t)
+		must.NoError(t, store.Save(ctx, testSession(challenge), time.Minute))
+
+		_, err = store.Consume(ctx, challenge)
+		must.NoError(t, err)
+
+		want := []string{"webauthn:ceremony:" + challenge}
+		test.Eq(t, want, c.sets)
+		test.Eq(t, want, c.gets)
+		test.Eq(t, want, c.deletes)
+	})
+
+	T.Run("answers a malformed challenge without touching the cache", func(t *testing.T) {
+		t.Parallel()
+
+		valid := newChallenge(t)
+
+		for name, challenge := range map[string]string{
+			"another component's key": "ratelimit:203.0.113.7",
+			"one character short":     valid[:len(valid)-1],
+			"one character long":      valid + "A",
+			"padded":                  valid + "=",
+			"standard alphabet":       "+/" + valid[2:],
+			"not base64 at all":       strings.Repeat("!", len(valid)),
+			// The decoder skips newlines, so this decodes, to 31 bytes.
+			"embedded newline": strings.Repeat("A", len(valid)-1) + "\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				c := &recordingCache{Cache: newTestCache(t)}
+				store, err := NewSessionStore(c)
+				must.NoError(t, err)
+
+				session, consumeErr := store.Consume(t.Context(), challenge)
+				test.ErrorIs(t, consumeErr, webauthn.ErrSessionNotFound)
+				test.Nil(t, session)
+				test.SliceEmpty(t, c.gets)
+				test.SliceEmpty(t, c.deletes)
+			})
+		}
+	})
+
+	T.Run("leaves another component's entry alone", func(t *testing.T) {
+		t.Parallel()
+
+		// Two typed views of one keyspace, which is what two redis caches with
+		// no namespace are.
+		shared := map[string][]byte{}
+		sessions := &sharedCache[webauthn.SessionData]{entries: shared, codec: cache.NewDefaultCodec[webauthn.SessionData]()}
+		counters := &sharedCache[counter]{entries: shared, codec: cache.NewDefaultCodec[counter]()}
+
+		ctx := t.Context()
+		challenge := newChallenge(t)
+		must.NoError(t, counters.Set(ctx, challenge, &counter{Count: 7}))
+
+		// The hazard is real: the foreign entry reads as a session, no error.
+		foreign, err := sessions.Get(ctx, challenge)
+		must.NoError(t, err)
+		must.EqOp(t, "", foreign.Challenge)
+
+		c := &recordingCache{Cache: sessions}
+		store, err := NewSessionStore(c)
+		must.NoError(t, err)
+
+		_, err = store.Consume(ctx, challenge)
+		test.ErrorIs(t, err, webauthn.ErrSessionNotFound)
+		test.SliceNotContains(t, c.gets, challenge)
+		test.SliceEmpty(t, c.deletes)
+
+		kept, err := counters.Get(ctx, challenge)
+		must.NoError(t, err)
+		test.EqOp(t, 7, kept.Count)
+	})
+
+	T.Run("does not delete a session for another challenge", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		challenge := newChallenge(t)
+
+		for name, stored := range map[string]*webauthn.SessionData{
+			"another ceremony":     testSession(newChallenge(t)),
+			"not a session at all": {},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				c := &recordingCache{Cache: newTestCache(t)}
+				must.NoError(t, c.Set(ctx, keyPrefix+challenge, stored))
+
+				store, err := NewSessionStore(c)
+				must.NoError(t, err)
+
+				session, consumeErr := store.Consume(ctx, challenge)
+				test.ErrorIs(t, consumeErr, webauthn.ErrSessionNotFound)
+				test.Nil(t, session)
+				test.SliceEmpty(t, c.deletes)
+			})
+		}
 	})
 }
 
@@ -277,6 +392,89 @@ type nilCache struct {
 
 func (c *nilCache) Get(context.Context, string) (*webauthn.SessionData, error) {
 	return nil, nil
+}
+
+// recordingCache notes the key of every operation the store performs. It is not
+// safe for concurrent use.
+type recordingCache struct {
+	cache.Cache[webauthn.SessionData]
+
+	sets    []string
+	gets    []string
+	deletes []string
+}
+
+func (c *recordingCache) Set(
+	ctx context.Context,
+	key string,
+	value *webauthn.SessionData,
+	opts ...cache.WriteOption,
+) error {
+	c.sets = append(c.sets, key)
+
+	return c.Cache.Set(ctx, key, value, opts...)
+}
+
+func (c *recordingCache) Get(ctx context.Context, key string) (*webauthn.SessionData, error) {
+	c.gets = append(c.gets, key)
+
+	return c.Cache.Get(ctx, key)
+}
+
+func (c *recordingCache) Delete(ctx context.Context, key string) error {
+	c.deletes = append(c.deletes, key)
+
+	return c.Cache.Delete(ctx, key)
+}
+
+// counter stands in for a value some other component caches.
+type counter struct {
+	Count int
+}
+
+// sharedCache is a serializing cache over a map the test owns, so that caches
+// of two types can share one keyspace the way they do on a networked provider.
+type sharedCache[T any] struct {
+	cache.Cache[T]
+
+	entries map[string][]byte
+	codec   cache.Codec[T]
+}
+
+func (c *sharedCache[T]) Set(_ context.Context, key string, value *T, _ ...cache.WriteOption) error {
+	encoded, err := c.codec.Encode(value)
+	if err != nil {
+		return err
+	}
+
+	c.entries[key] = encoded
+
+	return nil
+}
+
+func (c *sharedCache[T]) Get(_ context.Context, key string) (*T, error) {
+	encoded, ok := c.entries[key]
+	if !ok {
+		return nil, cache.ErrNotFound
+	}
+
+	return c.codec.Decode(encoded)
+}
+
+func (c *sharedCache[T]) Delete(_ context.Context, key string) error {
+	delete(c.entries, key)
+
+	return nil
+}
+
+// newChallenge is a challenge as a Begin issues one.
+func newChallenge(tb testing.TB) string {
+	tb.Helper()
+
+	challenge, err := protocol.CreateChallenge()
+	must.NoError(tb, err)
+
+	return challenge.String()
 }
 
 // newTestCache is a memory cache, which is what this store is for in tests and

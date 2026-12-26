@@ -10,6 +10,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -125,11 +126,13 @@ func TestNewSessionStore(T *testing.T) {
 		test.Eq(t, testConfig(), cfg)
 
 		// It is a store that works, not merely one that was constructed.
-		must.NoError(t, store.Save(t.Context(), testSession("built"), time.Minute))
-
-		session, err := store.Consume(t.Context(), "built")
+		challenge, err := protocol.CreateChallenge()
 		must.NoError(t, err)
-		test.EqOp(t, "built", session.Challenge)
+		must.NoError(t, store.Save(t.Context(), testSession(challenge.String()), time.Minute))
+
+		session, err := store.Consume(t.Context(), challenge.String())
+		must.NoError(t, err)
+		test.EqOp(t, challenge.String(), session.Challenge)
 	})
 
 	T.Run("refuses a nil config", func(t *testing.T) {

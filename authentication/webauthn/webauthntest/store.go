@@ -1,6 +1,8 @@
 package webauthntest
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -46,9 +48,9 @@ const (
 // and cannot pass by inheriting another case's leftovers.
 //
 // A store whose backing outlives the value (a table, a redis server) needs no
-// cleaning between subtests: every challenge the suite uses carries a unique
-// suffix, so one server can serve every subtest, every parallel run, and every
-// rerun without collisions.
+// cleaning between subtests: every challenge the suite uses is derived from a
+// fresh identifier, so one server can serve every subtest, every parallel run,
+// and every rerun without collisions.
 type Factory func(tb testing.TB) webauthn.SessionStore
 
 // Option declares where an implementation stops honoring the full SessionStore
@@ -344,9 +346,15 @@ func newSession(challenge string) *webauthn.SessionData {
 	}
 }
 
-// uniqueChallenge suffixes a name so that subtests sharing one backend — a
-// table, a redis server — cannot collide with each other, and a rerun cannot
-// inherit a challenge an earlier run left behind.
+// uniqueChallenge derives a challenge from a name and a fresh identifier, so
+// that subtests sharing one backend — a table, a redis server — cannot collide
+// with each other, and a rerun cannot inherit a challenge an earlier run left
+// behind.
+//
+// It has the shape of an issued challenge, 32 bytes as unpadded base64url,
+// because a store may refuse to look up anything else.
 func uniqueChallenge(name string) string {
-	return "webauthntest_" + name + "_" + identifiers.New()
+	sum := sha256.Sum256([]byte("webauthntest_" + name + "_" + identifiers.New()))
+
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
