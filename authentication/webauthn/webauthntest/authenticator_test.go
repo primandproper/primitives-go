@@ -217,3 +217,28 @@ func TestWithoutUserVerification(T *testing.T) {
 		test.EqOp(t, byte(0), flags&userVerified)
 	})
 }
+
+func TestWithoutSignCount(T *testing.T) {
+	T.Parallel()
+
+	T.Run("reports zero however often it asserts", func(t *testing.T) {
+		t.Parallel()
+
+		authenticator := webauthntest.NewAuthenticator(t, "example.com", "https://example.com", webauthntest.WithoutSignCount())
+		stored := authenticator.Credential(t)
+		test.EqOp(t, uint32(0), stored.Authenticator.SignCount)
+
+		for range 2 {
+			test.EqOp(t, uint32(0), signedCounter(t, authenticator.Assert(t, "challenge", nil)))
+		}
+
+		test.EqOp(t, uint32(0), authenticator.SignCount())
+	})
+
+	T.Run("survives a clone", func(t *testing.T) {
+		t.Parallel()
+
+		clone := webauthntest.NewAuthenticator(t, "example.com", "https://example.com", webauthntest.WithoutSignCount()).Clone()
+		test.EqOp(t, uint32(0), signedCounter(t, clone.Assert(t, "challenge", nil)))
+	})
+}

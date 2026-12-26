@@ -32,6 +32,15 @@ Storing credentials is likewise the application's: a [Credential] returned by
 FinishRegistration is a value to persist, and the sign count on the one
 returned by FinishLogin is a value to write back.
 
+# A cloned authenticator is a warning unless you say otherwise
+
+A signature counter that fails to advance past the stored one suggests the
+credential's private key has been copied. By default such a login succeeds, with
+Authenticator.CloneWarning set on the returned [Credential], a logged warning,
+and a count on webauthn_clone_warnings. A caller either reads that flag and acts
+on it or builds the relying party with [WithCloneRejection], which fails the
+login with [ErrClonedAuthenticator].
+
 # One deadline
 
 Config.CeremonyTimeout is the only expiry knob, and it lands in three places

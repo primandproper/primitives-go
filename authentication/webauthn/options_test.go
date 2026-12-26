@@ -25,6 +25,7 @@ func TestNewOptions(T *testing.T) {
 		must.Nil(t, o.logger)
 		must.Nil(t, o.tracerProvider)
 		must.Nil(t, o.metricsProvider)
+		must.False(t, o.rejectClones)
 	})
 
 	T.Run("ignores a nil option", func(t *testing.T) {
@@ -52,11 +53,13 @@ func TestNewOptions(T *testing.T) {
 			WithLogger(loggingnoop.NewLogger()),
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
+			WithCloneRejection(),
 		})
 
 		must.NotNil(t, o.clock)
 		must.NotNil(t, o.logger)
 		must.NotNil(t, o.tracerProvider)
 		must.NotNil(t, o.metricsProvider)
+		must.True(t, o.rejectClones)
 	})
 }

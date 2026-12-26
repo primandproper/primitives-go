@@ -70,6 +70,12 @@ var (
 	// did not name.
 	ErrCredentialNotAllowed = platformerrors.New("webauthn assertion was made with a credential that is not allowed")
 
+	// ErrClonedAuthenticator indicates a relying party built with
+	// WithCloneRejection was given a valid assertion whose signature counter
+	// did not advance past the stored one, which is how a second copy of the
+	// credential's private key shows itself.
+	ErrClonedAuthenticator = platformerrors.New("webauthn authenticator may be cloned")
+
 	// ErrNilStore indicates NewRelyingParty was called without a session
 	// store. It wraps errors.ErrNilInputParameter, so a caller may check
 	// either.

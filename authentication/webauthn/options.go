@@ -17,6 +17,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	rejectClones    bool
 }
 
 // newOptions applies opts over the defaults, ignoring nil entries.
@@ -52,6 +53,19 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 // latency histogram. An absent provider records nothing.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
+}
+
+// WithCloneRejection makes a login whose signature counter suggests a cloned
+// authenticator fail with ErrClonedAuthenticator instead of succeeding with a
+// warning on the credential.
+//
+// It is off by default because the counter is evidence rather than proof: an
+// authenticator that malfunctions, or a stored count that ran ahead of it, looks
+// the same as a clone, and rejecting locks that passkey out until its counter
+// passes the stored one. An authenticator that always reports zero, as synced
+// passkeys commonly do, is not affected either way.
+func WithCloneRejection() Option {
+	return func(o *options) { o.rejectClones = true }
 }
 
 // WithClock swaps the clock a ceremony's remaining life is measured against
