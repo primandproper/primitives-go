@@ -9,7 +9,7 @@ import (
 // once for every call the breaker let through, on every path out of that call:
 // a breaker that limits how many trial calls a half-open circuit admits counts
 // one as outstanding until it hears an outcome, so a path that reports nothing
-// can leave the circuit refusing for good.
+// can leave the circuit refusing long after the backend has recovered.
 //
 //   - A nil err is a success.
 //   - An err any of the answered predicates accepts is a success. Pass one for
