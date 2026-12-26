@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
+	"github.com/primandproper/primitives-go/v3/internal/requesttimeout"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
 
-	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric"
@@ -20,37 +22,47 @@ import (
 type StackConfig struct {
 	TracerProvider         tracing.Provider
 	MeterProvider          metric.MeterProvider
+	SecurityHeaders        *routing.SecurityHeaders
 	ServiceName            string
 	ValidDomains           []string
+	RequestTimeout         time.Duration
 	TrustedProxyHops       int
 	EnableCORSForLocalhost bool
 	SilenceRouteLogging    bool
 }
 
 // Standard returns the ordered middleware the stdlib, httprouter and gin
-// backends install around their mux: request ID and client address first (so
-// logs and spans see them), then recovery, OpenTelemetry tracing/metrics,
-// request logging, a request timeout, and CORS. The slice is ordered
-// outermost-first for Chain.
+// backends install around their mux: security headers first (so every response
+// has them), request ID and client address (so logs and spans see them), then
+// recovery, OpenTelemetry tracing/metrics, request logging, a request timeout,
+// CORS, and ExactPath. The slice is ordered outermost-first for Chain.
 //
-// The chi backend builds the same order itself, because two of the steps differ
-// for it: otelMiddleware below is otelchi there, and chi adds CleanPath, which
-// requires chi's own RouteContext in the request context and panics under any
-// other mux. The backends here delegate path normalization to the underlying
-// router instead (net/http.ServeMux redirects unclean paths; httprouter and gin
-// normalize via their redirect options).
+// The chi backend builds the same order itself, because otelMiddleware below is
+// otelchi there.
 func Standard(o11y observability.Observer, cfg *StackConfig) []func(http.Handler) http.Handler {
 	return []func(http.Handler) http.Handler{
-		// RequestID and ClientAddress must run before the observability middleware so
-		// that logs and spans see the request ID and the client address.
-		chimiddleware.RequestID,
+		SecurityHeaders(cfg.SecurityHeaders),
+		// AssignRequestID and ClientAddress must run before the observability
+		// middleware so that logs and spans see the request ID and the client address.
+		AssignRequestID,
 		ClientAddress(cfg.TrustedProxyHops),
 		Recovery(o11y),
 		otelMiddleware(cfg),
 		Logging(o11y, cfg.SilenceRouteLogging),
-		chimiddleware.Timeout(MaxTimeout),
+		requesttimeout.Limit(cfg.RequestTimeout),
 		CORS(o11y, cfg.ValidDomains, cfg.EnableCORSForLocalhost),
+		ExactPath,
 	}
+}
+
+// SecurityHeaders builds the middleware that sets headers, or one that does
+// nothing when headers is nil.
+func SecurityHeaders(headers *routing.SecurityHeaders) func(http.Handler) http.Handler {
+	if headers == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+
+	return headers.Middleware()
 }
 
 // otelMiddleware wraps a handler with otelhttp so requests are traced and the
@@ -105,6 +117,8 @@ func CORS(o11y observability.Observer, validDomains []string, enableLocalhost bo
 		},
 		AllowedMethods: []string{
 			http.MethodGet,
+			// A GET route serves HEAD.
+			http.MethodHead,
 			http.MethodPost,
 			http.MethodPatch,
 			http.MethodPut,

@@ -113,13 +113,8 @@ func TestBackend_PathValueRoundTrip(T *testing.T) {
 	}
 }
 
-// TestBackend_EscapingDoesNotChangeTheAnswer holds each backend to its own
-// behavior rather than to a shared one, which is the only way to state this
-// without freezing policy the backends have always disagreed about: whether an
-// unmatched verb is a 405 or a 404 differs between them for reasons that have
-// nothing to do with escaping.
-//
-// What must not differ is the effect of escaping. A request for "/things/a%2Fb"
+// TestBackend_EscapingDoesNotChangeTheAnswer covers the effect of escaping on an
+// unmatched verb. What the answer is belongs to TestBackend_Answers. A request for "/things/a%2Fb"
 // asks the same question of the router as "/things/plain" does — one segment,
 // one route — so it has to come back with the same answer. It did not: matching
 // on the decoded path turned the escaped request into a different, unregistered

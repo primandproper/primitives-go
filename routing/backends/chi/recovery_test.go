@@ -82,7 +82,7 @@ func Test_buildChiMux_recovery(T *testing.T) {
 
 		cl := newCaptureLogger()
 		obs := observability.NewObserver(t.Name(), cl, nil)
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, 0)
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions(nil))
 
 		mux.Get("/boom", func(http.ResponseWriter, *http.Request) {
 			panic("kaboom")
@@ -101,7 +101,7 @@ func Test_buildChiMux_recovery(T *testing.T) {
 		t.Parallel()
 
 		obs := observability.NewObserverForTest(t.Name())
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, 0)
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions(nil))
 
 		mux.Get("/boom", func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
@@ -127,7 +127,7 @@ func Test_buildChiMux_middlewareOrdering(T *testing.T) {
 
 		cl := newCaptureLogger()
 		obs := observability.NewObserver(t.Name(), cl, nil)
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, 1)
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions([]Option{WithTrustedProxyHops(1)}))
 
 		mux.Get("/thing", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)

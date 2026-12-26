@@ -23,6 +23,24 @@ directly, so the underlying router is swappable without touching route code:
 
 	r.MountOpenAPI("/openapi.json", "/docs")
 
+# Unmatched requests
+
+The backends answer a request that matches no route the same way, so changing
+ROUTING_PROVIDER does not change what a health checker or a client sees:
+
+	HEAD on a GET route              200 from the GET handler, with no body
+	A method the path does not have  405, with an Allow header listing those it has
+	OPTIONS, outside CORS            405, the same
+	A trailing or doubled slash,     404, never a redirect
+	a dot segment, or other case
+
+A path is registered with a trailing slash or without one, and only that
+spelling is served. How it is percent-escaped makes no difference, except that an
+escaped slash is not a separator: a route for "/café/{id}" is served for
+"/caf%C3%A9/x" on every backend. A colon in a pattern's fixed text is only text.
+
+# Errors
+
 A returned error becomes the platform APIError envelope, with the status derived
 from the error's platform code. A service with an error wire format of its own
 replaces that rendering wholesale with WithErrorEncoder, which decides the status
@@ -150,6 +168,29 @@ decoded value, so a route bound to such a value reads the same on every backend:
 	routing.Get(r, "/files/{key}", func(ctx context.Context, in getFile) (*file, error) {
 		return store.Fetch(ctx, in.Key) // in.Key == "reports/2026/q1.csv"
 	})
+
+# Timeouts
+
+A backend cancels a request's context after DefaultRequestTimeout, and answers
+504 if the handler returns without having responded. RequestTimeout in the config
+package, or WithRequestTimeout on a backend, changes that for every route. The
+RequestTimeout middleware changes it for one, which is how a server-sent-events
+or long-poll route outlives it:
+
+	r.Handle(http.MethodGet, "/events", stream, routing.RequestTimeout(0))
+
+# Request IDs
+
+Every request has an ID, which a backend's RequestIDFunc returns. It is the
+client's X-Request-Id when that is at most 128 ASCII letters, digits and
+"-_.:;/+=@" characters, and a generated one otherwise.
+
+# Security headers
+
+SecurityHeaders in the config package, or WithSecurityHeaders on a backend, sets
+X-Content-Type-Options, X-Frame-Options and Strict-Transport-Security on every
+response. They are off by default. See SecurityHeaders before turning on HSTS,
+which a browser remembers.
 
 # Client address
 
