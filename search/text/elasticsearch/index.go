@@ -49,6 +49,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 
 	b, err := json.Marshal(value)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return op.Error(err, "encoding value for indexing")
 	}
 
@@ -67,7 +68,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 		Header:              nil,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "indexing value")
 	}
 	defer func() {
@@ -100,11 +101,13 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	op.Set(keys.SearchQueryKey, req.Query)
 
 	if req.Query == "" {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(textsearch.ErrEmptyQueryProvided, "searching index")
 	}
 
 	from, err := textsearch.DecodeCursor(backendName, req.Cursor)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(err, "decoding cursor")
 	}
 
@@ -117,6 +120,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	// use yet — the opaque cursor exists so adding them will not change the
 	// interface.
 	if from+size > maxResultWindow {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(textsearch.ErrResultWindowExceeded, "paginating beyond the result window")
 	}
 
@@ -137,6 +141,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 
 	queryBody, err := json.Marshal(q)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(err, "encodign search query")
 	}
 
@@ -154,7 +159,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	}()
 
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return nil, op.Error(err, "querying elasticsearch successfully")
 	}
 
@@ -169,16 +174,23 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 		return nil, op.Error(decodeErrorBody(res.Body, res.Status()), "querying elasticsearch")
 	}
 
+	// Read before it is decoded, because the two failures say different things: a
+	// body cut short is the cluster's, and one that arrived whole and will not
+	// decode still proves that it answered.
+	responseBody, err := io.ReadAll(res.Body)
+	circuitbreaking.Report(sm.circuitBreaker, err)
+	if err != nil {
+		return nil, op.Error(err, "reading response")
+	}
+
 	var r esResponse
-	if err = json.NewDecoder(res.Body).Decode(&r); err != nil {
-		sm.circuitBreaker.Failed()
+	if err = json.Unmarshal(responseBody, &r); err != nil {
 		return nil, op.Error(err, "decoding response")
 	}
 
 	for _, hit := range r.Hits.Hits {
 		var c *T
 		if err = json.Unmarshal(hit.Source, &c); err != nil {
-			sm.circuitBreaker.Failed()
 			return nil, op.Error(err, "decoding response")
 		}
 		resultIDs = append(resultIDs, c)
@@ -196,8 +208,6 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 			return nil, op.Error(err, "encoding next cursor")
 		}
 	}
-
-	sm.circuitBreaker.Succeeded()
 
 	return out, nil
 }
@@ -261,7 +271,7 @@ func (sm *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 		Refresh: &refresh,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "wiping index")
 	}
 	defer func() {
@@ -298,7 +308,7 @@ func (sm *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 		DocumentID: id,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "deleting from elasticsearch")
 	}
 	defer func() {

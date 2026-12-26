@@ -2,6 +2,7 @@ package posthog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/primandproper/primitives-go/v3/analytics"
@@ -12,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
+	"github.com/goccy/go-json"
 	"github.com/posthog/posthog-go"
 )
 
@@ -168,6 +170,29 @@ func messageIdentity(msg posthog.APIMessage) map[string]any {
 	return values
 }
 
+// isUnsendable accepts, for circuitbreaking.Report, the errors the SDK gives for a
+// message it dropped without sending: one that will not serialize, or is too big.
+// The SDK serializes with goccy/go-json, whose error types are not encoding/json's.
+//
+// ErrTooManyRequests is not among them. The SDK gives it when earlier batches
+// are still in flight, which is what a slow PostHog looks like from here.
+func isUnsendable(err error) bool {
+	if errors.Is(err, posthog.ErrMessageTooBig) {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedTypeError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedValueError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*json.MarshalerError](err)
+	return ok
+}
+
 // Failure records a delivery the background flush could not complete.
 //
 // The message is named rather than discarded. This is the only notification a
@@ -177,7 +202,7 @@ func messageIdentity(msg posthog.APIMessage) map[string]any {
 func (cb *breakerCallback) Failure(msg posthog.APIMessage, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err, isUnsendable)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("posthog event delivery failed", err)
 }
@@ -220,7 +245,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -255,7 +280,7 @@ func (c *EventReporter) EventOccurred(ctx context.Context, event, userID string,
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing capture event")
 	}
 
@@ -290,7 +315,7 @@ func (c *EventReporter) EventOccurredAnonymous(ctx context.Context, event, anony
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing capture event")
 	}
 

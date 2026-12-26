@@ -138,7 +138,9 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	}
 
 	if _, err := e.client.SendMailV31(&mailjet.MessagesV31{Info: messagesInfo}, mailjet.WithContext(ctx)); err != nil {
-		e.circuitBreaker.Failed()
+		// mailjet-apiv3-go formats the transport error into text, so a
+		// cancellation is only recognizable from ctx.
+		circuitbreaking.Report(e.circuitBreaker, platformerrors.Join(err, ctx.Err()))
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}

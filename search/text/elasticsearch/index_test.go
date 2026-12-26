@@ -100,6 +100,7 @@ func TestIndexManager_Index_CircuitBroken(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -107,6 +108,7 @@ func TestIndexManager_Index_CircuitBroken(T *testing.T) {
 		err := im.Index(context.Background(), "id", make(chan int))
 		test.Error(t, err)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("with unreachable server", func(t *testing.T) {
@@ -213,6 +215,7 @@ func TestIndexManager_Search_CircuitBroken(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -222,6 +225,7 @@ func TestIndexManager_Search_CircuitBroken(T *testing.T) {
 		test.Nil(t, results)
 		test.ErrorIs(t, err, textsearch.ErrEmptyQueryProvided)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("with unreachable server", func(t *testing.T) {
@@ -319,7 +323,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
-			FailedFunc:        func() {},
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerWithServer(t, server, cb)
@@ -328,7 +332,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
-		test.SliceLen(t, 1, cb.FailedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -377,7 +381,7 @@ func TestIndexManager_Search_SourceUnmarshalError_Unit(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
-			FailedFunc:        func() {},
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerWithServer(t, server, cb)
@@ -386,7 +390,7 @@ func TestIndexManager_Search_SourceUnmarshalError_Unit(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
-		test.SliceLen(t, 1, cb.FailedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -652,6 +656,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -664,6 +669,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		results, searchErr := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Limit: 25, Cursor: cursor})
 		test.ErrorIs(t, searchErr, textsearch.ErrResultWindowExceeded)
 		test.Nil(t, results)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("a cursor from another backend is refused", func(t *testing.T) {
@@ -671,6 +677,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -681,5 +688,6 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		results, searchErr := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Cursor: cursor})
 		test.ErrorIs(t, searchErr, textsearch.ErrInvalidCursor)
 		test.Nil(t, results)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }

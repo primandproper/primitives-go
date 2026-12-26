@@ -29,6 +29,16 @@ var (
 	_ distributedlock.Lock   = (*lock)(nil)
 )
 
+// errUnlockNotHeld is pg_advisory_unlock answering that this session did not hold
+// the lock it was asked to release.
+var errUnlockNotHeld = platformerrors.New("pg_advisory_unlock reported the lock was not held by this session")
+
+// isUnlockNotHeld accepts, for circuitbreaking.Report, the unlock failure that
+// proves postgres answered.
+func isUnlockNotHeld(err error) bool {
+	return stderrors.Is(err, errUnlockNotHeld)
+}
+
 type Locker struct {
 	o11y            observability.Observer
 	readDB          *sql.DB
@@ -156,7 +166,7 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 			return nil, distributedlock.ErrLockNotAcquired
 		}
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err)
 		return nil, op.Error(err, "reserving postgres conn")
 	}
 
@@ -169,7 +179,7 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 			op.Acknowledge(closeErr, "returning postgres conn to pool after failed advisory lock")
 		}
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, scanErr)
 		return nil, op.Error(scanErr, "calling pg_try_advisory_lock")
 	}
 
@@ -254,7 +264,7 @@ func (l *Locker) release(ctx context.Context, h *lock) error {
 	if h.expired() {
 		if err := h.releaseLocked(ctx); err != nil {
 			l.errCounter.Add(ctx, 1)
-			l.circuitBreaker.Failed()
+			circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
 			return op.Error(err, "releasing expired postgres advisory lock")
 		}
 		l.circuitBreaker.Succeeded()
@@ -263,7 +273,7 @@ func (l *Locker) release(ctx context.Context, h *lock) error {
 
 	if err := h.releaseLocked(ctx); err != nil {
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
 		return op.Error(err, "releasing postgres advisory lock")
 	}
 
@@ -296,6 +306,8 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 	_, stillHeld := l.outstanding[h.token]
 	l.mu.Unlock()
 	if !stillHeld {
+		// Hands the call back: postgres was never asked.
+		l.circuitBreaker.Succeeded()
 		return distributedlock.ErrLockNotHeld
 	}
 
@@ -306,7 +318,9 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 		l.mu.Lock()
 		delete(l.outstanding, h.token)
 		l.mu.Unlock()
-		if err := h.releaseLocked(ctx); err != nil {
+		err := h.releaseLocked(ctx)
+		circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
+		if err != nil {
 			observability.AcknowledgeError(err, l.o11y.Logger(), nil, "releasing expired postgres advisory lock during refresh")
 		}
 		return distributedlock.ErrLockNotHeld
@@ -316,7 +330,7 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 	var one int
 	if err := h.conn.QueryRowContext(ctx, queryPing).Scan(&one); err != nil {
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err)
 		return distributedlock.ErrLockNotHeld
 	}
 
@@ -397,7 +411,7 @@ func (l *lock) releaseLocked(ctx context.Context) (err error) {
 		// advisory lock. We believed we held it (it was in the outstanding set), so this
 		// is a real inconsistency — surface it rather than reporting a clean release. The
 		// deferred handler will discard the suspect connection.
-		err = platformerrors.New("pg_advisory_unlock reported the lock was not held by this session")
+		err = errUnlockNotHeld
 		return err
 	}
 

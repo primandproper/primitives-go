@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
+	"github.com/algolia/algoliasearch-client-go/v3/algolia/errs"
 	"github.com/algolia/algoliasearch-client-go/v3/algolia/opt"
 )
 
@@ -42,11 +44,13 @@ func (m *IndexManager[T]) Index(ctx context.Context, id string, value any) (err 
 
 	jsonEncoded, err := json.Marshal(value)
 	if err != nil {
+		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return op.Error(err, "encoding value for indexing")
 	}
 
 	var newValue map[string]any
 	if err = json.Unmarshal(jsonEncoded, &newValue); err != nil {
+		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return op.Error(err, "decoding value for indexing")
 	}
 
@@ -55,7 +59,7 @@ func (m *IndexManager[T]) Index(ctx context.Context, id string, value any) (err 
 	delete(newValue, idKey)
 
 	if _, err = m.client.SaveObject(newValue); err != nil {
-		m.circuitBreaker.Failed()
+		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return op.Error(err, "indexing value")
 	}
@@ -80,6 +84,7 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	op.Set(keys.SearchQueryKey, req.Query)
 
 	if req.Query == "" {
+		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(textsearch.ErrEmptyQueryProvided, "searching index")
 	}
 
@@ -88,8 +93,10 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	page, err := textsearch.DecodeCursor(backendName, req.Cursor)
 	if err != nil {
 		// Not the backend's failure — a cursor this backend did not issue, or one
-		// that has been tampered with — so the breaker is left alone. Tripping on
-		// it would take a healthy index out of service over a bad request.
+		// that has been tampered with — so it is not held against the breaker.
+		// Tripping on it would take a healthy index out of service over a bad
+		// request.
+		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(err, "decoding cursor")
 	}
 
@@ -99,10 +106,14 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 
 	res, err := m.client.Search(req.Query, opt.Page(page), opt.HitsPerPage(hitsPerPage))
 	if err != nil {
-		m.circuitBreaker.Failed()
+		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return nil, op.Error(err, "searching index")
 	}
+
+	// Algolia answered. Failing to decode what it answered with is not evidence
+	// that it is unwell.
+	m.circuitBreaker.Succeeded()
 
 	results := []*T{}
 
@@ -141,9 +152,13 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 		}
 	}
 
-	m.circuitBreaker.Succeeded()
-
 	return out, nil
+}
+
+// isMissingObjectID accepts, for circuitbreaking.Report, the SDK's refusal to
+// send a request that names no object. Algolia was never asked.
+func isMissingObjectID(err error) bool {
+	return platformerrors.Is(err, errs.ErrMissingObjectID)
 }
 
 // Delete implements textsearch.Index.
@@ -161,7 +176,7 @@ func (m *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 	op.Set(idKey, id)
 
 	if _, err = m.client.DeleteObject(id); err != nil {
-		m.circuitBreaker.Failed()
+		circuitbreaking.Report(m.circuitBreaker, err, isMissingObjectID)
 
 		return op.Error(err, "removing from index")
 	}
@@ -186,7 +201,7 @@ func (m *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 	}
 
 	if _, err = m.client.ClearObjects(); err != nil {
-		m.circuitBreaker.Failed()
+		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return op.Error(err, "wiping index")
 	}

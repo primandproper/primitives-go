@@ -219,9 +219,13 @@ func (i *Cache[T]) Get(ctx context.Context, key string) (*T, error) {
 		}
 
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return nil, op.Error(err, "getting from cache")
 	}
+
+	// Redis answered. What this cache makes of the value it answered with is not
+	// evidence about redis.
+	i.circuitBreaker.Succeeded()
 
 	x, err := i.decode(res)
 	if err != nil {
@@ -234,7 +238,6 @@ func (i *Cache[T]) Get(ctx context.Context, key string) (*T, error) {
 		return nil, cache.ErrNotFound
 	}
 
-	i.circuitBreaker.Succeeded()
 	i.cacheHitCounter.Add(ctx, 1)
 
 	return x, nil
@@ -253,12 +256,13 @@ func (i *Cache[T]) Set(ctx context.Context, key string, value *T, opts ...cache.
 	encoded, err := i.encode(value)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
+		i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 		return op.Error(err, "encoding value for cache")
 	}
 
 	if setErr := i.client.Set(ctx, i.key(key), encoded, cache.EffectiveExpiry(i.expiration, opts...)).Err(); setErr != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, setErr)
 		// Every read path here reports through op.Error; the writes returned bare,
 		// so a trace showed a red span for a cache miss and a green one for a
 		// write that never reached redis.
@@ -296,6 +300,7 @@ func (i *Cache[T]) SetIfPresent(ctx context.Context, key string, value *T, opts 
 	encoded, err := i.encode(value)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
+		i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 
 		return op.Error(err, "encoding value for cache")
 	}
@@ -318,7 +323,7 @@ func (i *Cache[T]) SetIfPresent(ctx context.Context, key string, value *T, opts 
 		return cache.ErrNotFound
 	case setErr != nil:
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, setErr)
 
 		return op.Error(setErr, "setting cache value if present")
 	}
@@ -341,7 +346,7 @@ func (i *Cache[T]) Delete(ctx context.Context, key string) error {
 
 	if err := i.client.Del(ctx, i.key(key)).Err(); err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting from cache")
 	}
 
@@ -381,7 +386,7 @@ func (i *Cache[T]) DeleteMany(ctx context.Context, keys []string) error {
 		deleted, err := i.client.Del(ctx, group...).Result()
 		if err != nil {
 			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			circuitbreaking.Report(i.circuitBreaker, err)
 			return op.Error(err, "deleting many from cache")
 		}
 
@@ -417,7 +422,7 @@ func (i *Cache[T]) DeleteByPrefix(ctx context.Context, prefix string) error {
 	i.cacheDelCounter.Add(ctx, deleted)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting by prefix from cache")
 	}
 
@@ -510,7 +515,7 @@ func (i *Cache[T]) Ping(ctx context.Context) error {
 
 	if err := i.client.Ping(ctx).Err(); err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 
 		return op.Error(err, "pinging cache")
 	}
@@ -551,7 +556,7 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 		values, err := i.client.MGet(ctx, group...).Result()
 		if err != nil {
 			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			circuitbreaking.Report(i.circuitBreaker, err)
 			return nil, op.Error(err, "getting many from cache")
 		}
 
@@ -566,6 +571,8 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 			decoded, decodeErr := i.decode(s)
 			if decodeErr != nil {
 				i.cacheErrCounter.Add(ctx, 1)
+				// Redis answered; the value it holds is what is wrong.
+				i.circuitBreaker.Succeeded()
 				return nil, op.Error(decodeErr, "decoding cached value")
 			}
 
@@ -612,6 +619,7 @@ func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cac
 		s, err := i.encode(value)
 		if err != nil {
 			i.cacheErrCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 			return op.Error(err, "encoding value for cache")
 		}
 
@@ -630,7 +638,7 @@ func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cac
 
 		if err := i.client.Eval(ctx, batchSetScript, group, args...).Err(); err != nil {
 			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			circuitbreaking.Report(i.circuitBreaker, err)
 			return op.Error(err, "setting many cache values")
 		}
 	}

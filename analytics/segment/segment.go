@@ -2,6 +2,8 @@ package segment
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/primandproper/primitives-go/v3/analytics"
@@ -78,6 +80,25 @@ func messageIdentity(msg segment.Message) map[string]any {
 	return values
 }
 
+// isUnsendable accepts, for circuitbreaking.Report, the errors the SDK gives for a
+// message it dropped without sending: one that will not serialize, or is too big.
+//
+// ErrTooManyRequests is not among them. The SDK gives it when earlier batches
+// are still in flight, which is what a slow Segment looks like from here.
+func isUnsendable(err error) bool {
+	if errors.Is(err, segment.ErrMessageTooBig) {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedTypeError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedValueError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*json.MarshalerError](err)
+	return ok
+}
+
 // Failure records a delivery the background flush could not complete.
 //
 // The message is named rather than discarded. This is the only notification a
@@ -87,7 +108,7 @@ func messageIdentity(msg segment.Message) map[string]any {
 func (cb *breakerCallback) Failure(msg segment.Message, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err, isUnsendable)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("segment event delivery failed", err)
 }
@@ -177,7 +198,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -229,7 +250,7 @@ func (c *EventReporter) eventOccurred(ctx context.Context, event, userID string,
 
 	if err := c.client.Enqueue(track); err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing track event")
 	}
 

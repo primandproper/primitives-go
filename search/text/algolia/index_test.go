@@ -14,6 +14,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
+	"github.com/algolia/algoliasearch-client-go/v3/algolia/errs"
 	algoliasearch "github.com/algolia/algoliasearch-client-go/v3/algolia/search"
 	algoliatransport "github.com/algolia/algoliasearch-client-go/v3/algolia/transport"
 	"github.com/shoenig/test"
@@ -228,6 +229,7 @@ func TestIndexManager_Search(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im := buildTestIndexManagerWithCircuitBreaker(t, cb)
@@ -237,6 +239,7 @@ func TestIndexManager_Search(T *testing.T) {
 		test.Nil(t, results)
 		test.ErrorIs(t, err, textsearch.ErrEmptyQueryProvided)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("with valid query but invalid credentials", func(t *testing.T) {
@@ -344,6 +347,7 @@ func TestIndexManager_Search(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, obs := buildTestIndexManagerWithMockServer(t, handler, cb)
@@ -352,6 +356,7 @@ func TestIndexManager_Search(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 
 		// Even though the search failed, the query must still have been observed.
 		obs.ObservedOperationWithData(t, map[string]any{
@@ -436,6 +441,25 @@ func TestIndexManager_Delete(T *testing.T) {
 		test.NoError(t, err)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
 		test.SliceLen(t, 1, cb.SucceededCalls())
+	})
+}
+
+func TestIndexManager_Delete_WithoutAnID(T *testing.T) {
+	T.Parallel()
+
+	T.Run("is not held against algolia, which is never asked", func(t *testing.T) {
+		t.Parallel()
+
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
+			FailedFunc:        func() {},
+		}
+		im := buildTestIndexManagerWithCircuitBreaker(t, cb)
+
+		test.ErrorIs(t, im.Delete(t.Context(), ""), errs.ErrMissingObjectID)
+		test.SliceLen(t, 1, cb.SucceededCalls())
+		test.SliceLen(t, 0, cb.FailedCalls())
 	})
 }
 
@@ -578,6 +602,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 			FailedFunc:        func() {},
 		}
 
@@ -589,6 +614,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		results, searchErr := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Cursor: cursor})
 		test.ErrorIs(t, searchErr, textsearch.ErrInvalidCursor)
 		test.Nil(t, results)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("the requested limit reaches the query", func(t *testing.T) {
