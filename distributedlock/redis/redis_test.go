@@ -460,6 +460,20 @@ func TestLocker_Refresh(T *testing.T) {
 		test.EqOp(t, 5*time.Minute, h.TTL())
 	})
 
+	T.Run("rounds a sub-millisecond TTL up", func(t *testing.T) {
+		t.Parallel()
+		fc := &fakeRedisClient{fence: 7, evalResult: 1}
+		l := newUnitLocker(t, fc, nil)
+
+		h, err := l.Acquire(t.Context(), "k", time.Minute)
+		must.NoError(t, err)
+
+		// PEXPIRE with 0 would delete the lock and report success.
+		must.NoError(t, h.Refresh(t.Context(), time.Microsecond))
+		must.SliceLen(t, 2, fc.lastEvalArg)
+		test.Eq(t, any(int64(1)), fc.lastEvalArg[1])
+	})
+
 	T.Run("rejects zero TTL", func(t *testing.T) {
 		t.Parallel()
 		fc := &fakeRedisClient{fence: 7}
@@ -576,6 +590,17 @@ func TestBuildRedisClient(T *testing.T) {
 	T.Run("multiple addresses builds cluster client", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{Addresses: []string{"localhost:6379", "localhost:6380"}}
+		c, err := buildRedisClient(cfg)
+		must.NoError(t, err)
+		must.NotNil(t, c)
+		_, ok := c.(*redis.ClusterClient)
+		test.True(t, ok)
+		_ = c.Close()
+	})
+
+	T.Run("Cluster builds cluster client for a single address", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{Addresses: []string{"localhost:6379"}, Cluster: true}
 		c, err := buildRedisClient(cfg)
 		must.NoError(t, err)
 		must.NotNil(t, c)
@@ -760,12 +785,6 @@ func TestRedisLocker_Cluster_Container(T *testing.T) {
 	must.NoError(T, direct.ConfigSet(ctx, "cluster-announce-port", port).Err())
 	must.NoError(T, direct.ClusterAddSlotsRange(ctx, 0, slots.SlotCount-1).Err())
 
-	// Two addresses are what select the cluster client.
-	l, err := NewRedisLocker(&Config{Addresses: []string{address, address}}, cbnoop.NewCircuitBreaker())
-	must.NoError(T, err)
-	T.Cleanup(func() { _ = l.Close() })
-	must.True(T, l.isCluster)
-
 	must.Wait(T, wait.InitialSuccess(
 		wait.BoolFunc(func() bool {
 			info, infoErr := direct.ClusterInfo(ctx).Result()
@@ -776,17 +795,32 @@ func TestRedisLocker_Cluster_Container(T *testing.T) {
 		wait.Gap(100*time.Millisecond),
 	))
 
-	for _, key := range []string{"plain", "{tagged}:key", "stray}brace", "empty{}tag"} {
-		T.Run(key, func(t *testing.T) {
+	// Both ways of selecting the cluster client.
+	for name, cfg := range map[string]*Config{
+		"inferred from two addresses":   {Addresses: []string{address, address}, KeyPrefix: "inferred:"},
+		"declared for a single address": {Addresses: []string{address}, Cluster: true, KeyPrefix: "declared:"},
+	} {
+		T.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var last uint64
-			for range 3 {
-				h, acquireErr := l.Acquire(t.Context(), key, time.Minute)
-				must.NoError(t, acquireErr)
-				must.Greater(t, last, h.Token())
-				last = h.Token()
-				must.NoError(t, h.Release(t.Context()))
+			l, lockerErr := NewRedisLocker(cfg, cbnoop.NewCircuitBreaker())
+			must.NoError(t, lockerErr)
+			t.Cleanup(func() { _ = l.Close() })
+			must.True(t, l.isCluster)
+
+			for _, key := range []string{"plain", "{tagged}:key", "stray}brace", "empty{}tag"} {
+				t.Run(key, func(t *testing.T) {
+					t.Parallel()
+
+					var last uint64
+					for range 3 {
+						h, acquireErr := l.Acquire(t.Context(), key, time.Minute)
+						must.NoError(t, acquireErr)
+						must.Greater(t, last, h.Token())
+						last = h.Token()
+						must.NoError(t, h.Release(t.Context()))
+					}
+				})
 			}
 		})
 	}

@@ -33,6 +33,9 @@ beside the lock, at the lock's key plus ":fence". Three things follow:
     "{locks}:", keeps the plain name on single-node and cluster alike, at the
     cost of putting every lock in one slot.
 
+A cluster is inferred from more than one address. One reached through a single
+address has to be declared with cfg.Cluster, or Acquire fails with CROSSSLOT.
+
 Tokens are only as durable as the counter. A failover to a replica that had not
 received the last increment, or a flush or eviction, can repeat or lower them.
 

@@ -267,7 +267,9 @@ func (l *Locker) refresh(ctx context.Context, key, fullKey, token string, ttl ti
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 
-	res, err := l.client.Eval(ctx, refreshScript, []string{fullKey}, token, ttl.Milliseconds()).Int64()
+	// PEXPIRE counts whole milliseconds, and zero deletes the key.
+	ttlMillis := max(ttl.Milliseconds(), 1)
+	res, err := l.client.Eval(ctx, refreshScript, []string{fullKey}, token, ttlMillis).Int64()
 	if err != nil {
 		l.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(l.circuitBreaker, err)
@@ -353,5 +355,6 @@ func buildRedisClient(cfg *Config) (redisClient, error) {
 		Username:  cfg.Username,
 		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
+		Cluster:   cfg.Cluster,
 	})
 }
