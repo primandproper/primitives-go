@@ -40,8 +40,9 @@ type authorizeRequest struct {
 // Where the method stops mattering is the optional SubjectResolver, which is
 // asked on both before either the form or the SubjectAuthenticator. A request
 // that already proves who its resource owner is — a session cookie, a bearer
-// token — redirects with a code whichever verb it arrived on, so a client with
-// nothing to type is not made to POST to say so.
+// token — never meets the login form. If the client is one ClientTrust trusts it
+// redirects with a code whichever verb it arrived on; otherwise the user is
+// shown a consent page, and only their approving POST issues one.
 func (s *Server) AuthorizeHandler() http.Handler {
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		ctx, op := s.o11y.BeginCustom(req.Context(), operationName(endpointAuthorize))
@@ -80,7 +81,7 @@ func (s *Server) AuthorizeHandler() http.Handler {
 		// Consulted before the method is looked at, so a request that already
 		// carries proof of who its owner is never meets a form — and a client
 		// with nothing to type never has to POST an empty body to say so.
-		resolved, perr := s.resolveSubject(ctx, req)
+		resolved, perr := s.resolveSubject(ctx, req, authorized)
 		if perr != nil {
 			s.redirectError(res, req, authorized, s.fail(ctx, op, endpointAuthorize, perr))
 
@@ -88,7 +89,7 @@ func (s *Server) AuthorizeHandler() http.Handler {
 		}
 
 		if resolved != nil {
-			s.issueCode(ctx, op, res, req, authorized, *resolved)
+			s.authorizeResolved(ctx, op, res, req, authorized, *resolved)
 
 			return
 		}
@@ -141,12 +142,17 @@ func (s *Server) AuthorizeHandler() http.Handler {
 // construction something that presented a credential rather than something
 // with a field to type in, so the answer to a refused one is the redirect that
 // ends the attempt, not a page it cannot use.
-func (s *Server) resolveSubject(ctx context.Context, req *http.Request) (*Subject, *protocolError) {
+func (s *Server) resolveSubject(ctx context.Context, req *http.Request, authorized *authorizeRequest) (*Subject, *protocolError) {
 	if s.resolver == nil {
 		return nil, nil
 	}
 
-	subject, err := s.resolver.ResolveSubject(ctx, req)
+	subject, err := s.resolver.ResolveSubject(ctx, req, &AuthorizationRequest{
+		Client:      authorized.client.Clone(),
+		RedirectURI: authorized.redirectURI,
+		Scopes:      slices.Clone(authorized.scopes),
+		Resources:   slices.Clone(authorized.resources),
+	})
 	if err != nil {
 		return nil, newProtocolError(http.StatusInternalServerError, ErrorCodeServerError,
 			"could not resolve the resource owner", err)
@@ -333,22 +339,26 @@ func (s *Server) renderLogin(
 	authorized *authorizeRequest,
 	message string,
 ) {
-	name := authorized.client.Name
-	if name == "" {
-		// Better the identifier than nothing: the human is being asked to
-		// approve something, and "" is not something.
-		name = authorized.client.ID
-	}
-
 	s.renderer.RenderLogin(ctx, res, LoginView{
 		// The original query, so the POST is validated against the same
 		// parameters this GET was. RequestURI rather than a rebuilt URL, so a
 		// parameter this package does not read survives the round trip.
 		Action:     req.URL.RequestURI(),
 		Error:      message,
-		ClientName: name,
+		ClientName: displayName(authorized.client),
 		Scopes:     slices.Clone(authorized.scopes),
 	})
+}
+
+// displayName is what a page calls a client.
+func displayName(client *Client) string {
+	if client.Name == "" {
+		// Better the identifier than nothing: the human is being asked to
+		// approve something, and "" is not something.
+		return client.ID
+	}
+
+	return client.Name
 }
 
 // redirect sends the browser back to the client.

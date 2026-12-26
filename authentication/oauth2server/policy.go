@@ -153,11 +153,11 @@ func ValidateRedirectURI(raw string) error {
 		// nothing to match exactly against — rather than as an insecure scheme,
 		// which would send a client author looking for a TLS problem.
 		return ErrRedirectURINotAbsolute
-	case parsed.Scheme == "https":
+	case parsed.Scheme == schemeHTTPS:
 		if parsed.Host == "" {
 			return ErrRedirectURINotAbsolute
 		}
-	case parsed.Scheme == "http":
+	case parsed.Scheme == schemeHTTP:
 		if !loopbackHost(parsed.Hostname()) {
 			return ErrRedirectURIInsecure
 		}

@@ -45,9 +45,29 @@ type, and the only thing they can do with a login page is fail to parse it.
 
 WithSubjectResolver registers a seam consulted before the form is rendered and
 before SubjectAuthenticator is asked, on GET and POST alike. A request carrying
-proof of who its owner is redirects with an authorization code; a request
-carrying none, or one the resolver does not recognize, gets the form exactly as
-before. A Server built without one is unchanged.
+proof of who its owner is skips the form; a request carrying none, or one the
+resolver does not recognize, gets the form exactly as before. A Server built
+without one is unchanged.
+
+A resolver authenticates the user and says nothing about the client. When what
+it reads is an ambient credential — a cookie, which the browser sends with any
+link the user follows — those are very different facts, because /register lets
+anybody create a client and a link is enough to have a signed-in user's browser
+present the cookie on that client's behalf. PKCE and redirect matching do not
+help: the attacker is the client.
+
+So a resolved user is asked before a code is issued, unless the client is
+trusted. By default a client is trusted if it did not come through /register,
+which Client.DynamicallyRegistered records: a deployment's own seeded clients
+get a redirect and no page, and every self-registered one gets a consent page
+naming it, the host the code would go to, and the scopes and resources it asked
+for. Approving issues the code, and denying sends the client access_denied.
+WithClientTrust replaces that decision, and is where a deployment that remembers
+past approvals plugs them in. WithConsentRenderer replaces the page.
+
+The approval is a POST protected by a double-submitted nonce, in a cookie marked
+Secure and SameSite=Strict that lives as long as an authorization code does. A
+user who takes longer is shown the page again.
 
 Two mechanisms, two seams, rather than one method that inspects the request and
 forks. Which of "presented a credential" and "typed a password" wins is a
@@ -60,9 +80,11 @@ in the query string was never anything but an artifact of where the seam was.
 # The endpoints
 
 	GET  /.well-known/oauth-authorization-server   RFC 8414 discovery
-	GET  /authorize                                the login form, or a code for an
-	                                               already-authenticated owner
-	POST /authorize                                authenticate, issue a code
+	GET  /authorize                                the login form, or for an
+	                                               already-authenticated owner a
+	                                               consent page or a code
+	POST /authorize                                authenticate or approve, issue
+	                                               a code
 	POST /token                                    authorization_code, refresh_token
 	POST /register                                 RFC 7591 dynamic registration
 	POST /revoke                                   RFC 7009 revocation
@@ -251,9 +273,11 @@ The implicit grant and the resource-owner-password grant, both removed by OAuth
 2.1. There is no option that brings them back, because an option is a thing a
 deployment can be misconfigured into.
 
-Token introspection (RFC 7662) and consent screens beyond the login form. The
-first is discussed above; the second is application-shaped in the same way the
-login form is, and WithLoginRenderer is the seam for it.
+Token introspection (RFC 7662), which is discussed above, and any memory of what
+a user has already approved. The second needs a table a deployment owns, and
+WithClientTrust is the seam for it. On the login form path there is no separate
+consent page: the form names the client and the scopes it asked for, and signing
+in there is the approval.
 
 An adapter for any one protocol built on top of this, and a dependency on any
 one protocol's SDK. A remote MCP server is the case that prompted asking, and it

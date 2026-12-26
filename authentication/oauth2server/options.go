@@ -65,7 +65,9 @@ type (
 		metricsProvider metrics.Provider
 
 		subjectResolver     SubjectResolver
+		clientTrust         ClientTrust
 		loginRenderer       LoginRenderer
+		consentRenderer     ConsentRenderer
 		registrationPolicy  RegistrationPolicy
 		registrationLimiter routing.Middleware
 		revocationObserver  RevocationObserver
@@ -91,7 +93,9 @@ type (
 func newServerOptions(opts []Option) *serverOptions {
 	o := &serverOptions{
 		clock:               clock.NewClock(),
+		clientTrust:         DefaultClientTrust,
 		loginRenderer:       DefaultLoginRenderer,
+		consentRenderer:     DefaultConsentRenderer,
 		registrationPolicy:  DefaultRegistrationPolicy,
 		codeTTL:             DefaultAuthorizationCodeTTL,
 		accessTTL:           DefaultAccessTokenTTL,
@@ -233,10 +237,14 @@ func WithServiceDocumentation(url string) Option {
 //
 // Absent — which is the default — /authorize behaves exactly as it always has:
 // a GET renders the form, a POST asks the SubjectAuthenticator. Registered, a
-// GET carrying a session cookie or a bearer token redirects with an
-// authorization code and never draws a page, so a CLI or a first-party
-// application does not have to POST an empty body to a URL whose parameters are
-// all in the query string.
+// GET carrying a session cookie or a bearer token never draws the login form, so
+// a CLI or a first-party application does not have to POST an empty body to a
+// URL whose parameters are all in the query string.
+//
+// What it gets depends on the client. One that WithClientTrust trusts, which by
+// default is any that did not register itself through /register, is redirected
+// with an authorization code. For any other the user is shown a consent page
+// first.
 //
 // It is a separate seam rather than a second mechanism inside
 // SubjectAuthenticator on purpose. Which of "presented a credential" and "typed
@@ -251,6 +259,28 @@ func WithSubjectResolver(resolver SubjectResolver) Option {
 	return func(o *serverOptions) {
 		if resolver != nil {
 			o.subjectResolver = resolver
+		}
+	}
+}
+
+// WithClientTrust replaces the decision about which clients may receive a code
+// for an already-authenticated user without that user approving it. A nil trust
+// leaves DefaultClientTrust in place. It has no effect without a
+// SubjectResolver; see ClientTrust.
+func WithClientTrust(trust ClientTrust) Option {
+	return func(o *serverOptions) {
+		if trust != nil {
+			o.clientTrust = trust
+		}
+	}
+}
+
+// WithConsentRenderer replaces the consent page. A nil renderer leaves the
+// shipped one in place; see DefaultConsentRenderer.
+func WithConsentRenderer(renderer ConsentRenderer) Option {
+	return func(o *serverOptions) {
+		if renderer != nil {
+			o.consentRenderer = renderer
 		}
 	}
 }

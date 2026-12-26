@@ -14,7 +14,8 @@
 // SubjectAuthenticator that knows who the human is, and — optionally — a
 // LoginRenderer that draws the form and a SubjectResolver that recognizes a
 // resource owner who is already signed in. The optional two arrive through
-// WithServerOptions.
+// WithServerOptions, as do the ClientTrust and ConsentRenderer that govern what
+// such a resource owner is asked to approve.
 //
 // # Why Provider names one store
 //
