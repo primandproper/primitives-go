@@ -20,10 +20,10 @@ type (
 	// Config contains settings about how we report our metrics.
 	Config struct {
 		_         struct{}            `json:"-"`
-		Profiling profilingcfg.Config `envPrefix:"PROFILING_" json:"profiling,omitzero"`
-		Logging   loggingcfg.Config   `envPrefix:"LOGGING_"   json:"logging,omitzero"`
-		Metrics   metricscfg.Config   `envPrefix:"METRICS_"   json:"metrics,omitzero"`
 		Tracing   tracingcfg.Config   `envPrefix:"TRACING_"   json:"tracing,omitzero"`
+		Logging   loggingcfg.Config   `envPrefix:"LOGGING_"   json:"logging,omitzero"`
+		Profiling profilingcfg.Config `envPrefix:"PROFILING_" json:"profiling,omitzero"`
+		Metrics   metricscfg.Config   `envPrefix:"METRICS_"   json:"metrics,omitzero"`
 	}
 )
 
@@ -79,6 +79,9 @@ func (p *Pillars) Deps() (logger logging.Logger, tracerProvider tracing.Provider
 // have side effects — a logger that opens an exporter connection, a profiler
 // that starts an agent — and failing on the third one leaves the first two
 // running with nothing to shut them down.
+//
+// It sets no OpenTelemetry global. Without a call to InstallGlobals, trace
+// context is neither read from incoming requests nor written to outgoing ones.
 func (cfg *Config) NewPillars(ctx context.Context) (*Pillars, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter

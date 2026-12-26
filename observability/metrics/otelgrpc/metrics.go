@@ -14,11 +14,11 @@
 //
 // # What it costs to build
 //
-// Constructing a provider sets the OpenTelemetry global meter provider, which is
-// process-wide: this belongs in a composition root, built once. Exemplars are
-// enabled unconditionally, which is what links a metric back to the trace that
-// produced it — and which means anything that samples traces changes what the
-// exemplars point at.
+// Constructing a provider starts its periodic reader and sets no OpenTelemetry
+// global; observability.InstallGlobals does that. Exemplars are enabled
+// unconditionally, which is what links a metric back to the trace that produced
+// it — and which means anything that samples traces changes what the exemplars
+// point at.
 //
 // Runtime and host instrumentation are opt-in per config. Both start collectors
 // that run for the life of the process rather than per request, and host metrics
@@ -39,7 +39,6 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"go.opentelemetry.io/contrib/instrumentation/host"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -106,10 +105,6 @@ func setupMetricsProvider(ctx context.Context, logger logging.Logger, serviceNam
 		),
 	)
 
-	// Registering the global provider is NewMetricsProvider's job, once, after
-	// this returns. Doing it here as well meant every setup assigned the same
-	// process-global twice.
-
 	logger.WithValue("config", cfg).Info("set up meter provider")
 
 	if cfg.EnableRuntimeMetrics {
@@ -142,9 +137,6 @@ func NewMetricsProvider(ctx context.Context, logger logging.Logger, serviceName 
 	if err != nil {
 		return nil, errors.Wrap(err, "creating metric provider")
 	}
-
-	// Set the global meter provider
-	otel.SetMeterProvider(meterProvider)
 
 	i := &Provider{
 		logger:        logging.EnsureLogger(logger),

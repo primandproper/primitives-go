@@ -6,6 +6,7 @@ import (
 	loggingcfg "github.com/primandproper/primitives-go/v3/observability/logging/config"
 	tracingcfg "github.com/primandproper/primitives-go/v3/observability/tracing/config"
 	"github.com/primandproper/primitives-go/v3/observability/tracing/oteltrace"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -24,7 +25,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			},
 			Tracing: tracingcfg.Config{
 				ServiceName:               t.Name(),
-				SpanCollectionProbability: 1,
+				SpanCollectionProbability: pointer.To(1.0),
 				Provider:                  tracingcfg.ProviderOtel,
 				Otel: &oteltrace.Config{
 					CollectorEndpoint: "0.0.0.0",
@@ -45,7 +46,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			Logging: loggingcfg.Config{Provider: "not-a-logger"},
 			Tracing: tracingcfg.Config{
 				ServiceName:               t.Name(),
-				SpanCollectionProbability: 1,
+				SpanCollectionProbability: pointer.To(1.0),
 				Provider:                  tracingcfg.ProviderOtel,
 				Otel: &oteltrace.Config{
 					CollectorEndpoint: "0.0.0.0",

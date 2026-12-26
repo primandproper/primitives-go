@@ -15,6 +15,10 @@ import (
 // The logger is looked up optionally rather than through do.MustInvoke: a
 // container that registers no logger still gets a metrics provider, which just
 // says nothing about how it was set up.
+//
+// It sets no OpenTelemetry global. observability.RegisterPillars does; a
+// container that registers the pillars one at a time calls
+// observability.InstallGlobals itself.
 func RegisterMetricsProvider(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (metrics.Provider, error) {
 		logger, err := injection.InvokeOptional[logging.Logger](i)
