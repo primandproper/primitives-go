@@ -6,6 +6,20 @@ Ceremony state is small, lives for about a minute, and is discarded on use,
 which is the shape a cache is best at — and unlike the session table, nothing
 here has to be swept, because the cache reclaims its own entries.
 
+# It only names its own entries
+
+The challenge a Finish looks up is whatever the client put in its response, and
+this store may share a cache, and a redis database, with entries that are not
+its own. Every key is therefore prefixed with "webauthn:ceremony:", whatever
+namespace the cache has, so a caller cannot name another component's entry and
+have Consume delete it.
+
+For the same reason a challenge that this module could not have issued is
+ErrSessionNotFound without a lookup. An issued one is 32 random bytes as
+unpadded base64url, 43 characters. A Begin given an option that substitutes a
+challenge of another length therefore begins a ceremony this store will not
+finish.
+
 # Where it stops
 
 Consume is a read followed by a delete, not one operation, because the
@@ -31,12 +45,15 @@ package cache
 
 import (
 	"context"
+	"encoding/base64"
 	stderrors "errors"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 	"github.com/primandproper/primitives-go/v3/cache"
 	"github.com/primandproper/primitives-go/v3/observability"
+
+	"github.com/go-webauthn/webauthn/protocol"
 )
 
 // serviceName names the loggers and spans this store emits.
@@ -46,6 +63,11 @@ const serviceName = "webauthn_cache"
 // under, matching the key the relying party records it under, so that a Begin
 // and its Finish join on one field.
 const challengeKey = "webauthn.challenge"
+
+// keyPrefix begins every key this store reads, writes or deletes. The rest of
+// the key comes from the client, so this is what keeps it from naming an entry
+// that belongs to something else sharing the cache.
+const keyPrefix = "webauthn:ceremony:"
 
 // SessionStore keeps WebAuthn ceremony state in a cache.
 //
@@ -81,6 +103,26 @@ func NewSessionStore(c cache.Cache[webauthn.SessionData], opts ...Option) (*Sess
 	}, nil
 }
 
+// cacheKey is the key a challenge's ceremony is stored under.
+func cacheKey(challenge string) string {
+	return keyPrefix + challenge
+}
+
+// isWellFormed reports whether challenge has the shape of one this module
+// issues: protocol.ChallengeLength bytes as unpadded base64url.
+//
+// Both lengths are checked because the decoder skips newlines, so a string of
+// the right length can decode to too few bytes.
+func isWellFormed(challenge string) bool {
+	if len(challenge) != base64.RawURLEncoding.EncodedLen(protocol.ChallengeLength) {
+		return false
+	}
+
+	decoded, err := base64.RawURLEncoding.DecodeString(challenge)
+
+	return err == nil && len(decoded) == protocol.ChallengeLength
+}
+
 // Save stores a ceremony's state under its own challenge for ttl.
 func (s *SessionStore) Save(ctx context.Context, session *webauthn.SessionData, ttl time.Duration) error {
 	ctx, op := s.o11y.Begin(ctx)
@@ -92,7 +134,7 @@ func (s *SessionStore) Save(ctx context.Context, session *webauthn.SessionData, 
 
 	op.Set(challengeKey, session.Challenge)
 
-	if err := s.cache.Set(ctx, session.Challenge, session, cache.WithExpiry(ttl)); err != nil {
+	if err := s.cache.Set(ctx, cacheKey(session.Challenge), session, cache.WithExpiry(ttl)); err != nil {
 		return op.Error(err, "storing webauthn ceremony session")
 	}
 
@@ -100,6 +142,10 @@ func (s *SessionStore) Save(ctx context.Context, session *webauthn.SessionData, 
 }
 
 // Consume returns the state stored under challenge and removes it.
+//
+// A challenge this module could not have issued is ErrSessionNotFound without
+// touching the cache, and an entry that is not the session for challenge is
+// ErrSessionNotFound and left where it is.
 //
 // The delete is not conditional on the read having won a race, because the
 // cache seam offers no way to make it so. It is, however, unconditional in the
@@ -115,7 +161,13 @@ func (s *SessionStore) Consume(ctx context.Context, challenge string) (*webauthn
 
 	op.Set(challengeKey, challenge)
 
-	session, err := s.cache.Get(ctx, challenge)
+	if !isWellFormed(challenge) {
+		return nil, webauthn.ErrSessionNotFound
+	}
+
+	key := cacheKey(challenge)
+
+	session, err := s.cache.Get(ctx, key)
 	if err != nil {
 		if stderrors.Is(err, cache.ErrNotFound) {
 			return nil, webauthn.ErrSessionNotFound
@@ -131,7 +183,14 @@ func (s *SessionStore) Consume(ctx context.Context, challenge string) (*webauthn
 		return nil, webauthn.ErrSessionNotFound
 	}
 
-	if err = s.cache.Delete(ctx, challenge); err != nil && !stderrors.Is(err, cache.ErrNotFound) {
+	// The default codec decodes any map-shaped value into a zero session without
+	// an error, so a successful read is not evidence that the entry is a
+	// ceremony. One that is not this challenge's is not this store's to delete.
+	if session.Challenge != challenge {
+		return nil, webauthn.ErrSessionNotFound
+	}
+
+	if err = s.cache.Delete(ctx, key); err != nil && !stderrors.Is(err, cache.ErrNotFound) {
 		// Returned, not logged and shrugged off. A delete that failed is a
 		// challenge that can be answered again until it expires, and this is
 		// the one operation in this package that is supposed to prevent that;
