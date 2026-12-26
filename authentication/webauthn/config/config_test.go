@@ -1,7 +1,9 @@
 package webauthncfg
 
 import (
+	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
@@ -133,6 +135,21 @@ func TestNewSessionStore(T *testing.T) {
 		session, err := store.Consume(t.Context(), challenge.String())
 		must.NoError(t, err)
 		test.EqOp(t, challenge.String(), session.Challenge)
+	})
+
+	// A synctest bubble fails if a goroutine started in it is still blocked when
+	// it ends, so this fails if the cache's sweep outlives Close.
+	T.Run("closing the store stops the cache's sweep", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			store, err := NewSessionStore(t.Context(), testConfig())
+			must.NoError(t, err)
+
+			closer, ok := store.(io.Closer)
+			must.True(t, ok)
+			test.NoError(t, closer.Close())
+		})
 	})
 
 	T.Run("refuses a nil config", func(t *testing.T) {

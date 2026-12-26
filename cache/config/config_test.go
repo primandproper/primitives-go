@@ -1,9 +1,12 @@
 package cachecfg
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/cache"
@@ -15,6 +18,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	"github.com/primandproper/primitives-go/v3/pointer"
 
 	"github.com/shoenig/test"
@@ -469,4 +473,57 @@ func TestNewCache_ConcurrentOnOneConfig(t *testing.T) {
 	}
 
 	test.Eq(t, &Config{Provider: ProviderMemory, MaxEntries: 10}, cfg)
+}
+
+// atomicCounter is a metrics.Int64Counter a test can read back.
+type atomicCounter struct{ total atomic.Int64 }
+
+func (c *atomicCounter) Add(_ context.Context, incr int64, _ ...metric.AddOption) { c.total.Add(incr) }
+
+// TestNewCache_JanitorLifetime observes the sweep through the eviction counter
+// and never reads the cache, since a read evicts what it finds expired and would
+// pass with no janitor at all.
+func TestNewCache_JanitorLifetime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		evictions := &atomicCounter{}
+		noop := metricsnoop.NewMetricsProvider()
+		mp := &metricsmock.ProviderMock{
+			NewInt64CounterFunc: func(name string, opts ...metric.Int64CounterOption) (metrics.Int64Counter, error) {
+				if name == "in_memory_cache_cache_evictions" {
+					return evictions, nil
+				}
+
+				return noop.NewInt64Counter(name, opts...)
+			},
+			NewFloat64HistogramFunc: noop.NewFloat64Histogram,
+		}
+
+		buildCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		c, err := NewCache[example](buildCtx, &Config{
+			Provider:        ProviderMemory,
+			Expiry:          pointer.To(config.Duration(time.Minute)),
+			JanitorInterval: pointer.To(config.Duration(time.Second)),
+		}, WithMetricsProvider(mp))
+		must.NoError(t, err)
+
+		// The construction context ending does not end the sweep.
+		cancel()
+		synctest.Wait()
+
+		must.NoError(t, c.Set(t.Context(), "a", &example{}))
+		time.Sleep(2 * time.Minute)
+		test.EqOp(t, int64(1), evictions.total.Load())
+
+		// Close does. The bubble would also fail to exit if it did not.
+		must.NoError(t, c.Close())
+		synctest.Wait()
+
+		must.NoError(t, c.Set(t.Context(), "b", &example{}))
+		time.Sleep(2 * time.Minute)
+		test.EqOp(t, int64(1), evictions.total.Load())
+	})
 }

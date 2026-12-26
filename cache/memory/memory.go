@@ -51,7 +51,12 @@ type Cache[T any] struct {
 	latencyHist               metrics.Float64Histogram
 	// flight collapses concurrent loads for one key. It is only reached when a
 	// loader is configured, and is zero-valued and unused otherwise.
-	flight        singleflight.Group
+	flight singleflight.Group
+	// loads holds the token of the flight in progress for each key, guarded by
+	// cacheMu. A delete removes the token, which is how a load learns that its
+	// result was invalidated while it ran. Tracking loads rather than counting
+	// deletes per key keeps this bounded by the loads in flight.
+	loads         map[string]*loadToken
 	janitor       func()
 	stopJanitor   context.CancelFunc
 	loader        Loader[T]
@@ -92,6 +97,7 @@ func NewInMemoryCache[T any](defaultExpiry time.Duration, opts ...Option) (*Cach
 	i := &Cache[T]{
 		clock:           clock.NewClock(),
 		cache:           make(map[string]entry[T]),
+		loads:           make(map[string]*loadToken),
 		defaultExpiry:   defaultExpiry,
 		index:           newEvictionIndex(o.maxEntries, o.evictionPolicy),
 		logger:          o.logger,
@@ -296,12 +302,18 @@ func (i *Cache[T]) Set(ctx context.Context, key string, value *T, opts ...cache.
 	i.cacheMu.Lock()
 	defer i.cacheMu.Unlock()
 
+	i.storeLocked(ctx, key, e)
+
+	return nil
+}
+
+// storeLocked writes one entry and enforces the bound. The caller must already
+// hold the write lock.
+func (i *Cache[T]) storeLocked(ctx context.Context, key string, e entry[T]) {
 	i.cache[key] = e
 	i.index.recordWrite(key)
 	i.cacheSetCounter.Add(ctx, 1)
 	i.evictOverflowLocked(ctx)
-
-	return nil
 }
 
 // SetIfPresent overwrites key only if it currently holds a live entry.
@@ -353,6 +365,7 @@ func (i *Cache[T]) Delete(ctx context.Context, key string) error {
 	i.cacheMu.Lock()
 	defer i.cacheMu.Unlock()
 
+	i.disownLoadLocked(key)
 	delete(i.cache, key)
 	i.index.forget(key)
 	i.cacheDelCounter.Add(ctx, 1)
@@ -451,6 +464,8 @@ func (i *Cache[T]) DeleteMany(ctx context.Context, keys []string) error {
 	defer i.cacheMu.Unlock()
 
 	for _, key := range keys {
+		i.disownLoadLocked(key)
+
 		if _, ok := i.cache[key]; ok {
 			delete(i.cache, key)
 			i.index.forget(key)
@@ -472,6 +487,8 @@ func (i *Cache[T]) DeleteByPrefix(ctx context.Context, prefix string) error {
 
 	i.cacheMu.Lock()
 	defer i.cacheMu.Unlock()
+
+	i.disownLoadsLocked(prefix)
 
 	for key := range i.cache {
 		if strings.HasPrefix(key, prefix) {
@@ -495,6 +512,7 @@ func (i *Cache[T]) Flush(ctx context.Context) error {
 	i.cacheMu.Lock()
 	defer i.cacheMu.Unlock()
 
+	i.disownLoadsLocked("")
 	i.cacheDelCounter.Add(ctx, int64(len(i.cache)))
 	i.cache = make(map[string]entry[T])
 	i.index.reset()

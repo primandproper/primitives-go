@@ -19,6 +19,9 @@ import (
 // provider is postgres — which is what NewManager documents, and what this
 // used to contradict by invoking one unconditionally: a redis-locked container
 // that had registered no database panicked at build.
+//
+// The Manager owns its record store. The container does not close it, so
+// whoever shuts the container down calls the Manager's Close.
 func RegisterManager[T any](i do.Injector) {
 	do.Provide(i, func(i do.Injector) (*idempotency.Manager[T], error) {
 		pillars, err := observability.InvokePillars(i)

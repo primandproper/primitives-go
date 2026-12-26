@@ -42,6 +42,7 @@ type (
 		maxKeyLength       int
 		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
+		ownsStore          bool
 	}
 )
 
@@ -137,6 +138,17 @@ func WithRecordVersion(version int) Option {
 func WithStoreFailurePolicy(policy StoreFailurePolicy) Option {
 	return func(o *managerOptions) {
 		o.storeFailurePolicy = policy
+	}
+}
+
+// WithOwnedStore hands the Manager its record store to close: Close closes it.
+//
+// It is for a caller that builds the store solely for this Manager and keeps no
+// handle of its own, which is what idempotencycfg.NewManager does. Without it
+// the store stays its builder's to close, since it may be shared.
+func WithOwnedStore() Option {
+	return func(o *managerOptions) {
+		o.ownsStore = true
 	}
 }
 

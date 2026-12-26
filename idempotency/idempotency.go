@@ -137,5 +137,6 @@ type (
 		maxKeyLength       int
 		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
+		ownsStore          bool
 	}
 )
