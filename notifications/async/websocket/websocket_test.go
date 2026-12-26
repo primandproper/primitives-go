@@ -1,9 +1,11 @@
 package websocket
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -197,4 +199,141 @@ func TestNotifier_Close(T *testing.T) {
 
 		test.NoError(t, n.Close())
 	})
+}
+
+func waitForStreams(t *testing.T, n *Notifier, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for n.manager.GetStreamCount(t.Context(), "test-channel") != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("never reached %d registered streams", want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// connect opens a WebSocket and returns once the notifier has it registered.
+func connect(t *testing.T, n *Notifier, serverURL string, want int) *gorillawebsocket.Conn {
+	t.Helper()
+
+	conn, resp, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http"), nil)
+	must.NoError(t, err)
+	_ = resp.Body.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	waitForStreams(t, n, want)
+
+	return conn
+}
+
+func TestNotifier_openConnections(T *testing.T) {
+	T.Parallel()
+
+	setup := func(t *testing.T) (*Notifier, *httptest.Server) {
+		t.Helper()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			test.NoError(t, n.AcceptConnection(w, r, "test-channel", "member-1"))
+		}))
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { _ = n.Close() })
+
+		return n, server
+	}
+
+	T.Run("closing one of a member's connections leaves the other receiving", func(t *testing.T) {
+		t.Parallel()
+
+		n, server := setup(t)
+		first := connect(t, n, server.URL, 1)
+		second := connect(t, n, server.URL, 2)
+
+		var received eventstream.Event
+
+		must.NoError(t, n.Publish(t.Context(), "test-channel", &async.Event{Type: "one"}))
+		must.NoError(t, first.ReadJSON(&received))
+		test.EqOp(t, "one", received.Type)
+		must.NoError(t, second.ReadJSON(&received))
+		test.EqOp(t, "one", received.Type)
+
+		must.NoError(t, first.Close())
+		waitForStreams(t, n, 1)
+
+		must.NoError(t, n.Publish(t.Context(), "test-channel", &async.Event{Type: "two"}))
+		must.NoError(t, second.ReadJSON(&received))
+		test.EqOp(t, "two", received.Type)
+	})
+
+	T.Run("Close sends every peer a close frame and empties the manager", func(t *testing.T) {
+		t.Parallel()
+
+		n, server := setup(t)
+		first := connect(t, n, server.URL, 1)
+		second := connect(t, n, server.URL, 2)
+
+		must.NoError(t, n.Close())
+		test.EqOp(t, 0, n.manager.GetStreamCount(t.Context(), "test-channel"))
+
+		for _, conn := range []*gorillawebsocket.Conn{first, second} {
+			_, _, err := conn.ReadMessage()
+			test.True(t, gorillawebsocket.IsCloseError(err, gorillawebsocket.CloseGoingAway), test.Sprintf("got %v", err))
+		}
+
+		test.NoError(t, n.Close())
+	})
+
+	T.Run("refuses connections once closed", func(t *testing.T) {
+		t.Parallel()
+
+		n, _ := newRecordingNotifier(t)
+		must.NoError(t, n.Close())
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+
+		test.ErrorIs(t, n.AcceptConnection(rec, req, "test-channel", "member-1"), async.ErrNotifierClosed)
+		test.EqOp(t, 0, rec.Body.Len())
+	})
+
+	T.Run("a connection still upgrading when Close runs is closed too", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		// Hijacking happens inside the upgrade, so closing there lands between
+		// AcceptConnection's check and its Add.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hooked := &hijackHookWriter{ResponseWriter: w, onHijack: func() { test.NoError(t, n.Close()) }}
+			test.NoError(t, n.AcceptConnection(hooked, r, "test-channel", "member-1"))
+		}))
+		t.Cleanup(server.Close)
+
+		conn, resp, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		must.NoError(t, err)
+		_ = resp.Body.Close()
+		defer conn.Close()
+		must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+		_, _, err = conn.ReadMessage()
+		test.True(t, gorillawebsocket.IsCloseError(err, gorillawebsocket.CloseGoingAway), test.Sprintf("got %v", err))
+		waitForStreams(t, n, 0)
+	})
+}
+
+// hijackHookWriter runs onHijack before hijacking the connection.
+type hijackHookWriter struct {
+	http.ResponseWriter
+	onHijack func()
+}
+
+func (w *hijackHookWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.onHijack()
+
+	return http.NewResponseController(w.ResponseWriter).Hijack()
 }

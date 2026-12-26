@@ -86,7 +86,7 @@ func TestNewStreamManager(T *testing.T) {
 
 		test.False(t, m.GroupHasStreams(ctx, "any"))
 		test.EqOp(t, 0, m.GetStreamCount(ctx, "any"))
-		test.Nil(t, m.Get(ctx, "any", "any"))
+		test.SliceEmpty(t, m.GetMemberStreams(ctx, "any", "any"))
 		test.SliceEmpty(t, m.GetGroupStreams(ctx, "any"))
 
 		// On an empty manager, the read methods still observe the group they were
@@ -102,7 +102,7 @@ func TestNewStreamManager(T *testing.T) {
 	})
 }
 
-func TestStreamManager_Add_Get_Remove(T *testing.T) {
+func TestStreamManager_Add_deregister(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
@@ -113,16 +113,16 @@ func TestStreamManager_Add_Get_Remove(T *testing.T) {
 		stream := newMockStream()
 		m, obs := newRecordingManager(t)
 
-		m.Add(ctx, "g1", "m1", stream)
+		deregister := m.Add(ctx, "g1", "m1", stream)
 		test.True(t, m.GroupHasStreams(ctx, "g1"))
 		test.EqOp(t, 1, m.GetStreamCount(ctx, "g1"))
-		test.True(t, EventStream(stream) == m.Get(ctx, "g1", "m1"))
+		test.Eq(t, []EventStream{stream}, m.GetMemberStreams(ctx, "g1", "m1"))
 		test.SliceLen(t, 1, m.GetGroupStreams(ctx, "g1"))
 
-		m.Remove(ctx, "g1", "m1")
+		deregister(ctx)
 		test.False(t, m.GroupHasStreams(ctx, "g1"))
 		test.EqOp(t, 0, m.GetStreamCount(ctx, "g1"))
-		test.Nil(t, m.Get(ctx, "g1", "m1"))
+		test.SliceEmpty(t, m.GetMemberStreams(ctx, "g1", "m1"))
 		test.SliceEmpty(t, m.GetGroupStreams(ctx, "g1"))
 
 		obs.ObservedOperationWithData(t, map[string]any{
@@ -132,7 +132,7 @@ func TestStreamManager_Add_Get_Remove(T *testing.T) {
 	})
 }
 
-func TestStreamManager_Remove_empties_group(T *testing.T) {
+func TestStreamManager_deregister_empties_group(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
@@ -141,15 +141,15 @@ func TestStreamManager_Remove_empties_group(T *testing.T) {
 		ctx := t.Context()
 
 		m, obs := newRecordingManager(t)
-		m.Add(ctx, "g1", "m1", newMockStream())
-		m.Add(ctx, "g1", "m2", newMockStream())
+		deregister1 := m.Add(ctx, "g1", "m1", newMockStream())
+		deregister2 := m.Add(ctx, "g1", "m2", newMockStream())
 		test.EqOp(t, 2, m.GetStreamCount(ctx, "g1"))
 
-		m.Remove(ctx, "g1", "m1")
+		deregister1(ctx)
 		test.EqOp(t, 1, m.GetStreamCount(ctx, "g1"))
-		test.NotNil(t, m.Get(ctx, "g1", "m2"))
+		test.SliceLen(t, 1, m.GetMemberStreams(ctx, "g1", "m2"))
 
-		m.Remove(ctx, "g1", "m2")
+		deregister2(ctx)
 		test.False(t, m.GroupHasStreams(ctx, "g1"))
 		test.EqOp(t, 0, m.GetStreamCount(ctx, "g1"))
 
@@ -165,7 +165,7 @@ func TestStreamManager_Remove_empties_group(T *testing.T) {
 	})
 }
 
-func TestStreamManager_Get_nonexistent(T *testing.T) {
+func TestStreamManager_GetMemberStreams_nonexistent(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
@@ -174,10 +174,10 @@ func TestStreamManager_Get_nonexistent(T *testing.T) {
 		ctx := t.Context()
 
 		m, obs := newRecordingManager(t)
-		test.Nil(t, m.Get(ctx, "g1", "m1"))
-		test.Nil(t, m.Get(ctx, "", ""))
+		test.SliceEmpty(t, m.GetMemberStreams(ctx, "g1", "m1"))
+		test.SliceEmpty(t, m.GetMemberStreams(ctx, "", ""))
 
-		// Get observes the looked-up identifiers even when nothing is found.
+		// GetMemberStreams observes the looked-up identifiers even when nothing is found.
 		obs.ObservedOperationWithData(t, map[string]any{
 			"group_id":  "g1",
 			"member_id": "m1",
@@ -438,23 +438,172 @@ func TestStreamManager_GetStreamCount(T *testing.T) {
 	})
 }
 
-func TestStreamManager_Remove_nonexistent(T *testing.T) {
+func TestStreamManager_multipleStreamsPerMember(T *testing.T) {
 	T.Parallel()
 
-	T.Run("standard", func(t *testing.T) {
+	T.Run("a replaced connection's cleanup leaves the reconnect registered", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
+		m, _ := newRecordingManager(t)
 
+		a, b := newMockStream(), newMockStream()
+		deregisterA := m.Add(ctx, "g1", "m1", a)
+		m.Add(ctx, "g1", "m1", b)
+
+		deregisterA(ctx)
+		// Running it again must not reach B either.
+		deregisterA(ctx)
+
+		must.NoError(t, m.BroadcastToGroup(ctx, "g1", &Event{Type: "x"}))
+		must.NoError(t, m.SendToMember(ctx, "g1", "m1", &Event{Type: "y"}))
+
+		test.SliceEmpty(t, a.sentEvents())
+		test.SliceLen(t, 2, b.sentEvents())
+	})
+
+	T.Run("the same stream added twice is two registrations", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		m, _ := newRecordingManager(t)
+
+		s := newMockStream()
+		deregister := m.Add(ctx, "g1", "m1", s)
+		m.Add(ctx, "g1", "m1", s)
+
+		deregister(ctx)
+		deregister(ctx)
+		test.EqOp(t, 1, m.GetStreamCount(ctx, "g1"))
+	})
+
+	T.Run("every send method reaches all of a member's streams", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		m, _ := newRecordingManager(t)
+
+		a, b, other := newMockStream(), newMockStream(), newMockStream()
+		m.Add(ctx, "g1", "m1", a)
+		deregisterB := m.Add(ctx, "g1", "m1", b)
+		m.Add(ctx, "g1", "m2", other)
+
+		test.EqOp(t, 3, m.GetStreamCount(ctx, "g1"))
+		test.SliceLen(t, 3, m.GetGroupStreams(ctx, "g1"))
+		test.SliceLen(t, 2, m.GetMemberStreams(ctx, "g1", "m1"))
+
+		asked := map[string]int{}
+		must.NoError(t, m.BroadcastToGroup(ctx, "g1", &Event{Type: "x"}))
+		must.NoError(t, m.SendToMember(ctx, "g1", "m1", &Event{Type: "x"}))
+		must.NoError(t, m.BroadcastToGroupFiltered(ctx, "g1", &Event{Type: "x"}, func(memberID string) bool {
+			asked[memberID]++
+			return memberID == "m1"
+		}))
+
+		test.SliceLen(t, 3, a.sentEvents())
+		test.SliceLen(t, 3, b.sentEvents())
+		test.SliceLen(t, 1, other.sentEvents())
+		test.Eq(t, map[string]int{"m1": 1, "m2": 1}, asked)
+
+		deregisterB(ctx)
+		must.NoError(t, m.SendToMember(ctx, "g1", "m1", &Event{Type: "x"}))
+		test.SliceLen(t, 4, a.sentEvents())
+		test.SliceLen(t, 3, b.sentEvents())
+	})
+
+	T.Run("SendToMember continues past a failing stream and reports it", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		m, _ := newRecordingManager(t)
+
+		healthy := newMockStream()
+		m.Add(ctx, "g1", "m1", &failingStream{})
+		m.Add(ctx, "g1", "m1", healthy)
+
+		test.ErrorIs(t, m.SendToMember(ctx, "g1", "m1", &Event{Type: "x"}), errStub)
+		test.SliceLen(t, 1, healthy.sentEvents())
+	})
+}
+
+// closeStream is a mockStream whose Close runs a function of the test's.
+type closeStream struct {
+	*mockStream
+	onClose func() error
+}
+
+func (c *closeStream) Close() error { return c.onClose() }
+
+func TestStreamManager_CloseAll(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes every stream and empties the registry", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
 		m, obs := newRecordingManager(t)
-		// Should not panic
-		m.Remove(ctx, "g1", "m1")
 
-		// Remove observes its identifiers even when the group does not exist.
-		obs.ObservedOperationWithData(t, map[string]any{
-			"group_id":  "g1",
-			"member_id": "m1",
-		})
+		a, b, c := newMockStream(), newMockStream(), newMockStream()
+		deregisterA := m.Add(ctx, "g1", "m1", a)
+		m.Add(ctx, "g1", "m1", b)
+		m.Add(ctx, "g2", "m2", c)
+
+		must.NoError(t, m.CloseAll(ctx))
+
+		for _, s := range []*mockStream{a, b, c} {
+			select {
+			case <-s.Done():
+			default:
+				t.Error("stream was not closed")
+			}
+		}
+		test.False(t, m.GroupHasStreams(ctx, "g1"))
+		test.False(t, m.GroupHasStreams(ctx, "g2"))
+		obs.ObservedOperationWithData(t, map[string]any{keys.LengthKey: 3})
+
+		// A handler's cleanup runs after CloseAll has already deregistered it.
+		deregisterA(ctx)
+		must.NoError(t, m.CloseAll(ctx))
+	})
+
+	T.Run("joins close failures", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		m, _ := newRecordingManager(t)
+
+		healthy := newMockStream()
+		m.Add(ctx, "g1", "m1", &closeStream{mockStream: newMockStream(), onClose: func() error { return errStub }})
+		m.Add(ctx, "g1", "m2", healthy)
+
+		test.ErrorIs(t, m.CloseAll(ctx), errStub)
+		<-healthy.Done()
+		test.EqOp(t, 0, m.GetStreamCount(ctx, "g1"))
+	})
+
+	T.Run("a stalled close holds up neither the others nor the caller past ctx", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m, _ := newRecordingManager(t)
+
+		release := make(chan struct{})
+		defer close(release)
+
+		healthy := newMockStream()
+		m.Add(ctx, "g1", "m1", &closeStream{mockStream: newMockStream(), onClose: func() error {
+			<-release
+			return nil
+		}})
+		m.Add(ctx, "g1", "m2", healthy)
+
+		result := make(chan error, 1)
+		go func() { result <- m.CloseAll(ctx) }()
+
+		<-healthy.Done()
+		cancel()
+		test.ErrorIs(t, <-result, context.Canceled)
 	})
 }
 
@@ -656,7 +805,7 @@ func TestStreamManager_BroadcastToGroupFiltered_aggregatesFailures(T *testing.T)
 func TestStreamManager_BroadcastToGroup_doesNotWedgeOnSlowClient(T *testing.T) {
 	T.Parallel()
 
-	T.Run("Add and Remove proceed while a slow client blocks in Send", func(t *testing.T) {
+	T.Run("Add and deregister proceed while a slow client blocks in Send", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
@@ -678,12 +827,11 @@ func TestStreamManager_BroadcastToGroup_doesNotWedgeOnSlowClient(T *testing.T) {
 			t.Fatalf("broadcast never reached the slow client's Send")
 		}
 
-		// The manager lock must already be released, so a concurrent Add/Remove must
+		// The manager lock must already be released, so a concurrent Add/deregister must
 		// not block on the in-flight (stalled) Send.
 		addRemoveDone := make(chan struct{})
 		go func() {
-			m.Add(ctx, "g1", "m2", newMockStream())
-			m.Remove(ctx, "g1", "m2")
+			m.Add(ctx, "g1", "m2", newMockStream())(ctx)
 			close(addRemoveDone)
 		}()
 
@@ -691,7 +839,7 @@ func TestStreamManager_BroadcastToGroup_doesNotWedgeOnSlowClient(T *testing.T) {
 		case <-addRemoveDone:
 			// expected: the manager did not wedge.
 		case <-time.After(2 * time.Second):
-			t.Fatalf("Add/Remove wedged while a slow client was being sent to")
+			t.Fatalf("Add/deregister wedged while a slow client was being sent to")
 		}
 
 		close(slow.release)

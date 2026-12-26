@@ -22,6 +22,12 @@ zero turns it off and gives up that property.
 A send-only stream still reads, because gorilla processes control frames on the
 read path: without a reader, pongs are never seen and closes are never noticed.
 
+# Closing
+
+Close sends the peer a close frame with status 1001, "going away", and then drops
+the connection without waiting for the peer's own close frame. Sending it is
+best-effort: a peer that has already gone is not an error.
+
 # Origins
 
 CheckOrigin is derived from Config.AllowedOrigins. Empty leaves gorilla's default

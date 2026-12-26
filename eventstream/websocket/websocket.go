@@ -28,6 +28,10 @@ const (
 	defaultBufferSize        = 1024
 	incomingChannelBuffer    = 64
 	writeWait                = 10 * time.Second
+	// closeFrameWait is shorter than writeWait because the connection is being torn
+	// down either way: a peer that cannot take a few bytes promptly is not worth
+	// holding a shutdown for.
+	closeFrameWait = time.Second
 )
 
 // Upgrader upgrades HTTP connections to WebSocket event streams.
@@ -224,7 +228,9 @@ func (s *wsStream) Done() <-chan struct{} {
 	return s.done
 }
 
-// Close terminates the WebSocket stream.
+// Close terminates the WebSocket stream, sending the peer a "going away" (1001)
+// close frame first so it can tell a deliberate close from a dropped connection.
+// The frame is best-effort, and Close does not wait for the peer to answer it.
 func (s *wsStream) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,6 +245,12 @@ func (s *wsStream) Close() error {
 	if s.heartbeatInterval != nil {
 		s.heartbeatInterval.Stop()
 	}
+
+	_ = s.conn.WriteControl( //nolint:errcheck // best-effort; the peer may already be gone, or have closed first
+		gorillawebsocket.CloseMessage,
+		gorillawebsocket.FormatCloseMessage(gorillawebsocket.CloseGoingAway, ""),
+		time.Now().Add(closeFrameWait),
+	)
 
 	return s.conn.Close()
 }
