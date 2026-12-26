@@ -390,6 +390,13 @@ func TestNotifier_oversizedMessage(T *testing.T) {
 
 		waitForStreams(t, n, 0)
 	})
+
+	T.Run("the limit is configurable", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, 16, (&Config{MaxMessageBytes: 16}).eventStreamConfig().MaxMessageBytes)
+		test.Error(t, (&Config{MaxMessageBytes: -1}).ValidateWithContext(t.Context()))
+	})
 }
 
 func TestNotifier_stalledClient(T *testing.T) {

@@ -19,9 +19,14 @@ type Config struct {
 	// such as "https://app.example.com". When empty, only same-origin requests are
 	// permitted. A non-empty list replaces that rule, so it has to name this
 	// service's own origin too if pages served from it connect.
-	AllowedOrigins  []string `env:"ALLOWED_ORIGINS"   json:"allowedOrigins,omitempty"  yaml:"allowedOrigins,omitempty"`
-	ReadBufferSize  int      `env:"READ_BUFFER_SIZE"  json:"readBufferSize,omitempty"  yaml:"readBufferSize,omitempty"`
-	WriteBufferSize int      `env:"WRITE_BUFFER_SIZE" json:"writeBufferSize,omitempty" yaml:"writeBufferSize,omitempty"`
+	AllowedOrigins []string `env:"ALLOWED_ORIGINS" json:"allowedOrigins,omitempty" yaml:"allowedOrigins,omitempty"`
+	// MaxMessageBytes is the largest message a client may send. Whatever a client
+	// sends is discarded, but a larger message closes its connection. Unset, it is
+	// eventstream/websocket's DefaultSendOnlyMaxMessageBytes, 4 KiB. There is no way
+	// to ask for no limit.
+	MaxMessageBytes int64 `env:"MAX_MESSAGE_BYTES" json:"maxMessageBytes,omitempty" yaml:"maxMessageBytes,omitempty"`
+	ReadBufferSize  int   `env:"READ_BUFFER_SIZE"  json:"readBufferSize,omitempty"  yaml:"readBufferSize,omitempty"`
+	WriteBufferSize int   `env:"WRITE_BUFFER_SIZE" json:"writeBufferSize,omitempty" yaml:"writeBufferSize,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -38,6 +43,7 @@ func (cfg *Config) eventStreamConfig() *eswebsocket.Config {
 	return &eswebsocket.Config{
 		AllowedOrigins:    cfg.AllowedOrigins,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		MaxMessageBytes:   cfg.MaxMessageBytes,
 		ReadBufferSize:    cfg.ReadBufferSize,
 		WriteBufferSize:   cfg.WriteBufferSize,
 	}

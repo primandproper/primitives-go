@@ -37,7 +37,8 @@ type Sink interface {
 	Write(frame []byte) error
 	// Interrupt makes a Write in progress, and every later one, fail promptly. It is
 	// called from other goroutines while Write runs, but never once the writer
-	// goroutine has finished.
+	// goroutine has finished. It must not wait for the client: the queue's lock is
+	// held while it runs, and Send needs that lock.
 	Interrupt()
 }
 

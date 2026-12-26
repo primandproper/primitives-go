@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/eventstream/internal/outbound"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
@@ -824,6 +826,61 @@ func TestWSStream_Send_encodingError(T *testing.T) {
 
 		test.Error(t, stream.Send(t.Context(), &eventstream.Event{Payload: json.RawMessage("{")}))
 		test.NoError(t, stream.Send(t.Context(), &eventstream.Event{Type: "fine"}))
+	})
+}
+
+func TestWSStream_Send_stalledTLSClient(T *testing.T) {
+	T.Parallel()
+
+	// Closing a TLS connection normally tries to send the client an alert first, which
+	// waits for a client that has stopped reading.
+	T.Run("does not wait when a write times out before the queue fills", func(t *testing.T) {
+		t.Parallel()
+
+		u := NewUpgrader(nil)
+		streamReady := make(chan eventstream.EventStream, 1)
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			stream, err := u.UpgradeToEventStream(w, r)
+			if err != nil {
+				return
+			}
+			streamReady <- stream
+		}))
+		t.Cleanup(server.Close)
+
+		dialer := gorillawebsocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
+		conn, resp, err := dialer.Dial("wss"+strings.TrimPrefix(server.URL, "https"), nil)
+		must.NoError(t, err)
+		_ = resp.Body.Close()
+		t.Cleanup(func() { _ = conn.Close() })
+
+		stream := <-streamReady
+		t.Cleanup(func() { _ = stream.Close() })
+
+		// More than the socket buffers hold, so the client never reading stalls this
+		// write. The events after it are too few to fill the queue before it times out.
+		must.NoError(t, stream.Send(t.Context(), &eventstream.Event{
+			Type:    "big",
+			Payload: json.RawMessage(`"` + strings.Repeat("x", 32<<20) + `"`),
+		}))
+
+		interval := 2 * outbound.WriteWait / outbound.Capacity
+		deadline := time.Now().Add(2 * outbound.WriteWait)
+
+		for err == nil && time.Now().Before(deadline) {
+			time.Sleep(interval)
+
+			start := time.Now()
+			err = stream.Send(t.Context(), &eventstream.Event{Type: "small"})
+			test.Less(t, time.Second, time.Since(start))
+		}
+
+		must.ErrorIs(t, err, outbound.ErrClosed)
+		waitDone(t, stream)
+
+		start := time.Now()
+		test.NoError(t, stream.Close())
+		test.Less(t, 2*time.Second, time.Since(start))
 	})
 }
 

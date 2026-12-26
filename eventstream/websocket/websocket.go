@@ -273,8 +273,21 @@ func (s *connSink) Write(frame []byte) error {
 	return s.conn.WriteMessage(gorillawebsocket.TextMessage, frame)
 }
 
+// Interrupt closes the connection beneath any TLS rather than the TLS connection
+// itself. Closing that one first tries to send the client an alert, which waits up to
+// five seconds for a client that has stopped reading.
 func (s *connSink) Interrupt() {
-	_ = s.conn.Close() //nolint:errcheck // closing is what fails the write; there is nothing to do if it was closed already
+	conn := s.conn.NetConn()
+	for {
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+
+		conn = wrapper.NetConn()
+	}
+
+	_ = conn.Close() //nolint:errcheck // closing is what fails the write; there is nothing to do if it was closed already
 }
 
 // bidirectionalWSStream extends wsStream with receive capability.

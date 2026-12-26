@@ -41,9 +41,10 @@ KiB on a bidirectional one.
 
 # Closing
 
-Close gives the client a second to take what is already queued, sends the peer a close frame with status 1001, "going away", and then drops
-the connection without waiting for the peer's own close frame. Sending it is
-best-effort: a peer that has already gone is not an error.
+Close gives the client a second to take what is already queued, sends the peer a
+close frame with status 1001, "going away", and then drops the connection without
+waiting for the peer's own close frame. Sending it is best-effort: a peer that has
+already gone is not an error.
 
 # Origins
 
