@@ -247,6 +247,13 @@ func sorted(seen map[string]struct{}) []string {
 // every rendered name has to be legal too, and a prefix that is fine on its own
 // can still push an index name past the length limit.
 func (s Schema) ValidatePrefix(namespace string) error {
+	// Asked of the prefix itself, because the rendered names cannot answer it: a
+	// dotted prefix renders schema-qualified names, which are valid identifiers
+	// for tables in a schema this module does not create.
+	if !ValidNamespace(namespace) {
+		return platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "%s table prefix %q", s.Component, namespace)
+	}
+
 	// An empty namespace is the ordinary case, not a missing value: it renders
 	// the component's own names, which is what a consumer with one application
 	// per database wants.

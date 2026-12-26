@@ -22,7 +22,7 @@ notification into a send on a coalescing channel:
 		return err
 	}
 
-	go listener.Run()
+	go func() { _ = listener.Run() }()
 	defer func() { _ = listener.Close(ctx) }()
 
 	relay, err := outbox.NewRelay(ctx, cfg, client, provider,

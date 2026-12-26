@@ -81,7 +81,8 @@ type (
 	// from leaving it unset: database/sql reads a zero as "keep no idle
 	// connections", "no limit on open connections" and "never retire a
 	// connection for its age". Unset (nil) takes the package default; a zero is
-	// kept.
+	// kept. MaxIdleConns and ConnMaxLifetime do not apply to a shared-cache
+	// in-memory SQLite database, which retiring connections would destroy.
 	Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
@@ -531,14 +532,32 @@ func NewDatabase(
 	// *sql.DB, which lives behind the RawAccess capability rather than the safe Client
 	// surface.
 	if resolved.RunMigrations && migrator != nil {
-		raw, ok := client.(database.RawAccess)
-		if !ok {
-			return nil, errors.New("configured database client does not expose raw access required for migrations")
-		}
-		if err = migrator.Migrate(ctx, raw.WriteDB()); err != nil {
-			return nil, errors.Wrap(err, "running migrations")
+		if err = migrateOrClose(ctx, client, migrator); err != nil {
+			return nil, err
 		}
 	}
 
 	return client, nil
+}
+
+// migrateOrClose runs migrator against client, closing client if that fails. The
+// caller gets no client back on that path, so nothing else could close it, and a
+// boot loop retrying a broken migration would leak a pool pair per attempt.
+func migrateOrClose(ctx context.Context, client database.Client, migrator database.Migrator) error {
+	var err error
+	if raw, ok := client.(database.RawAccess); !ok {
+		err = errors.New("configured database client does not expose raw access required for migrations")
+	} else {
+		err = errors.Wrap(migrator.Migrate(ctx, raw.WriteDB()), "running migrations")
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	if closeErr := client.Close(); closeErr != nil {
+		err = errors.Join(err, errors.Wrap(closeErr, "closing database client"))
+	}
+
+	return err
 }

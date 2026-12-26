@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/database"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/pointer"
 
@@ -25,11 +26,13 @@ var errStubMigrator = errors.New("stub migrator error")
 
 type stubMigrator struct {
 	err    error
+	db     *sql.DB
 	called bool
 }
 
-func (m *stubMigrator) Migrate(_ context.Context, _ *sql.DB) error {
+func (m *stubMigrator) Migrate(_ context.Context, db *sql.DB) error {
 	m.called = true
+	m.db = db
 	return m.err
 }
 
@@ -974,7 +977,67 @@ func TestNewDatabase(T *testing.T) {
 		migrator := &stubMigrator{err: errStubMigrator}
 		client, err := NewDatabase(t.Context(), cfg, migrator)
 		test.Nil(t, client)
-		test.Error(t, err)
+		test.ErrorIs(t, err, errStubMigrator)
 		test.True(t, migrator.called)
+
+		// The caller got no client to close, so the pool must already be closed.
+		must.NotNil(t, migrator.db)
+		test.ErrorContains(t, migrator.db.PingContext(t.Context()), "database is closed")
+	})
+}
+
+// closeRecorder is a database.Client that exposes no raw access.
+type closeRecorder struct {
+	database.Client
+	closeErr error
+	closed   int
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed++
+	return c.closeErr
+}
+
+// rawCloseRecorder is a closeRecorder that does.
+type rawCloseRecorder struct {
+	closeRecorder
+}
+
+func (*rawCloseRecorder) ReadDB() *sql.DB  { return nil }
+func (*rawCloseRecorder) WriteDB() *sql.DB { return nil }
+
+func TestMigrateOrClose(T *testing.T) {
+	T.Parallel()
+
+	T.Run("leaves the client open when migrations succeed", func(t *testing.T) {
+		t.Parallel()
+
+		client := &rawCloseRecorder{}
+
+		test.NoError(t, migrateOrClose(t.Context(), client, &stubMigrator{}))
+		test.EqOp(t, 0, client.closed)
+	})
+
+	T.Run("closes the client and joins the close error when migrations fail", func(t *testing.T) {
+		t.Parallel()
+
+		closeErr := errors.New("close")
+		client := &rawCloseRecorder{closeRecorder{closeErr: closeErr}}
+
+		err := migrateOrClose(t.Context(), client, &stubMigrator{err: errStubMigrator})
+		test.ErrorIs(t, err, errStubMigrator)
+		test.ErrorIs(t, err, closeErr)
+		test.EqOp(t, 1, client.closed)
+	})
+
+	T.Run("closes a client with no raw access", func(t *testing.T) {
+		t.Parallel()
+
+		client := &closeRecorder{}
+		migrator := &stubMigrator{}
+
+		test.ErrorContains(t, migrateOrClose(t.Context(), client, migrator), "raw access")
+		test.False(t, migrator.called)
+		test.EqOp(t, 1, client.closed)
 	})
 }

@@ -164,11 +164,14 @@ func (l *Listener) Signal() <-chan struct{} {
 // latency of a loop that outlives any single request, and Close is how it
 // stops.
 //
-// Run returns only after Close.
-func (l *Listener) Run() {
-	defer close(l.done)
+// Run returns nil, and only after Close. A Listener runs once: any later call
+// returns ErrAlreadyRun immediately and leaves the first undisturbed.
+func (l *Listener) Run() error {
+	if !l.started.CompareAndSwap(false, true) {
+		return ErrAlreadyRun
+	}
 
-	l.started.Store(true)
+	defer close(l.done)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -187,12 +190,12 @@ func (l *Listener) Run() {
 
 	for {
 		if l.stopping() {
-			return
+			return nil
 		}
 
 		connected, err := l.session(ctx)
 		if l.stopping() {
-			return
+			return nil
 		}
 
 		// A session that got as far as LISTEN was healthy, however briefly, so
@@ -206,7 +209,7 @@ func (l *Listener) Run() {
 		l.o11y.Logger().WithValue(backoffKey, backoff).Error("postgres listener session ended, reconnecting", err)
 
 		if !l.sleep(ctx, l.jitter(backoff)) {
-			return
+			return nil
 		}
 
 		backoff = min(backoff*2, l.cfg.MaxReconnectBackoff.Duration())

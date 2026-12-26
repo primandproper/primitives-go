@@ -43,6 +43,28 @@ func TestCoerceTime(T *testing.T) {
 		}
 	})
 
+	// What the SQLite driver stores for time.Now(): String() appends the monotonic
+	// reading, which is not part of the timestamp.
+	T.Run("ignores a monotonic reading", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Now()
+		must.StrContains(t, now.String(), " m=")
+
+		got, ok := CoerceTime(now.String())
+		must.True(t, ok)
+		test.True(t, now.Equal(got), test.Sprintf("want %s, got %s", now, got))
+
+		for _, raw := range []any{
+			"2026-07-27 12:00:00 +0000 UTC m=+0.008123",
+			[]byte("2026-07-27 12:00:00 +0000 UTC m=-0.008123"),
+		} {
+			got, ok = CoerceTime(raw)
+			must.True(t, ok, must.Sprintf("value %s", raw))
+			test.True(t, want.Equal(got), test.Sprintf("value %s: got %s", raw, got))
+		}
+	})
+
 	// A NULL is "no value" rather than the zero time: an empty backlog has no
 	// oldest row, and reporting the zero time would show an age of 2,000 years.
 	T.Run("reports absence for a NULL or unusable value", func(t *testing.T) {

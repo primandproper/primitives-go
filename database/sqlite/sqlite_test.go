@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -25,6 +26,7 @@ type testClientConfig struct {
 	connectionString      string
 	maxPingAttempts       uint64
 	pingWaitPeriod        time.Duration
+	connMaxLifetime       time.Duration
 	logQueries            bool
 }
 
@@ -61,6 +63,9 @@ func (c *testClientConfig) GetMaxOpenConns() int {
 }
 
 func (c *testClientConfig) GetConnMaxLifetime() time.Duration {
+	if c.connMaxLifetime != 0 {
+		return c.connMaxLifetime
+	}
 	return 30 * time.Minute
 }
 
@@ -435,6 +440,79 @@ func TestNewDatabaseClient(T *testing.T) {
 		test.NoError(t, err)
 	})
 
+	T.Run("a shared-cache in-memory database outlives the connection lifetime", func(t *testing.T) {
+		t.Parallel()
+
+		const lifetime = 100 * time.Millisecond
+
+		for name, tc := range map[string]struct {
+			cfg  *testClientConfig
+			wait time.Duration
+		}{
+			// An expired connection is closed when it is next asked for, which with
+			// one pool is enough to destroy the database.
+			"one pool": {
+				cfg:  &testClientConfig{writeConnectionString: "file:one_pool?mode=memory&cache=shared", connMaxLifetime: lifetime},
+				wait: time.Second,
+			},
+			// With two, each pool's idle connection keeps the database alive for the
+			// other until database/sql sweeps both, which it does at most once a second.
+			"two pools": {
+				cfg:  &testClientConfig{connectionString: "file:two_pools?mode=memory&cache=shared", connMaxLifetime: lifetime},
+				wait: 3 * time.Second,
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+
+				client, err := NewDatabaseClient(ctx, tc.cfg)
+				must.NoError(t, err)
+				t.Cleanup(func() { test.NoError(t, client.Close()) })
+
+				_, err = client.writeDB.ExecContext(ctx, `CREATE TABLE things (id INTEGER PRIMARY KEY)`)
+				must.NoError(t, err)
+
+				time.Sleep(tc.wait)
+
+				_, err = client.writeDB.ExecContext(ctx, `INSERT INTO things (id) VALUES (1)`)
+				must.NoError(t, err)
+
+				var count int
+				must.NoError(t, client.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM things`).Scan(&count))
+				test.EqOp(t, 1, count)
+			})
+		}
+	})
+
+	T.Run("a file database waits for a lock unless the DSN says otherwise", func(t *testing.T) {
+		t.Parallel()
+
+		for params, want := range map[string]int64{
+			"":                             busyTimeout.Milliseconds(),
+			"?_pragma=synchronous(1)":      busyTimeout.Milliseconds(),
+			"?_pragma=busy_timeout(1234)":  1234,
+			"?_pragma=BUSY_TIMEOUT%3D1234": 1234,
+			"?_busy_timeout=1234":          1234,
+			"?_fk=1&_timeout=1234":         1234,
+		} {
+			client, err := NewDatabaseClient(t.Context(), &testClientConfig{
+				connectionString: filepath.Join(t.TempDir(), "busy.db") + params,
+				maxPingAttempts:  1,
+			})
+			must.NoError(t, err, must.Sprintf("params %q", params))
+
+			for _, db := range []*sql.DB{client.readDB, client.writeDB} {
+				var got int64
+				must.NoError(t, db.QueryRowContext(t.Context(), `PRAGMA busy_timeout`).Scan(&got))
+				test.EqOp(t, want, got, test.Sprintf("params %q", params))
+			}
+
+			test.NoError(t, client.Close())
+		}
+	})
+
 	T.Run("enforces foreign keys on a fresh connection", func(t *testing.T) {
 		t.Parallel()
 
@@ -462,6 +540,26 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		_, err = actual.writeDB.ExecContext(ctx, `INSERT INTO child (id, parent_id) VALUES (1, 999)`)
 		test.Error(t, err)
+	})
+}
+
+func TestEnableWALOrClose(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes the pool when the pragma fails", func(t *testing.T) {
+		t.Parallel()
+
+		db, mock, err := sqlmock.New()
+		must.NoError(t, err)
+
+		pragmaErr, closeErr := errors.New("pragma"), errors.New("close")
+		mock.ExpectExec("PRAGMA journal_mode=WAL").WillReturnError(pragmaErr)
+		mock.ExpectClose().WillReturnError(closeErr)
+
+		err = enableWALOrClose(t.Context(), db)
+		test.ErrorIs(t, err, pragmaErr)
+		test.ErrorIs(t, err, closeErr)
+		test.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 

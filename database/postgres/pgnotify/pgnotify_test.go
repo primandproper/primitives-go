@@ -246,6 +246,37 @@ func TestListener_Signal(T *testing.T) {
 	})
 }
 
+func TestListener_Run(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a second call is refused and leaves the first running", func(t *testing.T) {
+		t.Parallel()
+
+		l := newTestListener(t, nil)
+
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { results <- l.Run() }()
+		}
+
+		// Only the refused call can return before Close.
+		test.ErrorIs(t, <-results, ErrAlreadyRun)
+
+		must.NoError(t, l.Close(t.Context()))
+		test.NoError(t, <-results)
+	})
+
+	T.Run("a call after Close is refused", func(t *testing.T) {
+		t.Parallel()
+
+		l := newTestListener(t, nil)
+		must.NoError(t, l.Close(t.Context()))
+
+		test.NoError(t, l.Run())
+		test.ErrorIs(t, l.Run(), ErrAlreadyRun)
+	})
+}
+
 func TestListener_Close(T *testing.T) {
 	T.Parallel()
 
@@ -267,7 +298,7 @@ func TestListener_Close(T *testing.T) {
 		stopped := make(chan struct{})
 
 		go func() {
-			l.Run()
+			test.NoError(t, l.Run())
 			close(stopped)
 		}()
 
@@ -292,7 +323,7 @@ func TestListener_Close(T *testing.T) {
 
 		l := newTestListener(t, nil)
 
-		go l.Run()
+		go func() { _ = l.Run() }()
 
 		time.Sleep(250 * time.Millisecond)
 
