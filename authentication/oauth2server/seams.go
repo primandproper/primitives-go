@@ -21,7 +21,9 @@ import (
 // # What it is handed and what it owes back
 //
 // It receives the parsed /authorize request, form values included, so it can
-// read whatever fields its own login form posts. It returns either the Subject
+// read whatever fields its own login form posts. The protocol parameters in
+// req.Form are the query string's: a body field sharing one of their names is
+// dropped, so a login form's own fields must not. It returns either the Subject
 // the tokens will be minted for, or an error.
 //
 // An error wrapping ErrLoginFailed re-renders the login form with a message,
@@ -296,8 +298,9 @@ func (f ConsentRendererFunc) RenderConsent(ctx context.Context, res http.Respons
 type LoginView struct {
 	// Action is where the form posts: the /authorize URL with the original
 	// query string intact. The authorization parameters travel in the query
-	// rather than in hidden form fields so that the POST is validated against
-	// exactly the same request the GET was.
+	// and are read from nowhere else, so that the POST is validated against
+	// exactly the same request the GET was. A hidden form field naming one is
+	// ignored.
 	Action string
 
 	// Error is the message to show, or empty on the first render.
@@ -323,6 +326,11 @@ type LoginView struct {
 // A renderer owns the whole response, status included, which is the one place
 // this package hands that over. It has to: a renderer that wanted to answer 429
 // on a rate-limited login could not say so otherwise.
+//
+// The headers that stop the page being framed, and its URL leaking as a
+// referrer, are set before it is called. A renderer with a
+// Content-Security-Policy of its own replaces that one, and has to keep
+// frame-ancestors 'none' in it.
 type LoginRenderer interface {
 	RenderLogin(ctx context.Context, res http.ResponseWriter, view LoginView)
 }

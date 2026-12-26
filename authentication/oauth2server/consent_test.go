@@ -247,7 +247,7 @@ func TestConsent(T *testing.T) {
 		requireConsentPage(t, h.decide(params.Encode(), "nonce", nil), http.StatusOK)
 	})
 
-	T.Run("what is approved is what the page showed, even when a body disagreed with the query", func(t *testing.T) {
+	T.Run("what is approved is what the page showed, and a body that disagrees with the query changes neither", func(t *testing.T) {
 		t.Parallel()
 
 		h, page := consentHarness(t)
@@ -257,9 +257,9 @@ func TestConsent(T *testing.T) {
 		})
 
 		params := authorizeParams(reg.ClientID)
-		params.Set("scope", "admin")
+		params.Set("scope", "read")
 
-		res := h.authorizePost(params, url.Values{"scope": {"read"}}, withSession)
+		res := h.authorizePost(params, url.Values{"scope": {"admin"}}, withSession)
 		requireConsentPage(t, res, http.StatusOK)
 
 		view := page.view.Load()
@@ -268,6 +268,7 @@ func TestConsent(T *testing.T) {
 		tokens := h.redeem(reg, h.codeFrom(h.decide(view.Action, consentCookieFrom(res).Value, url.Values{
 			oauth2server.FieldConsentToken:    {view.CSRFToken},
 			oauth2server.FieldConsentDecision: {oauth2server.ConsentApprove},
+			"scope":                           {"admin"},
 		})))
 		test.EqOp(t, "read", tokens.Scope)
 	})

@@ -23,9 +23,8 @@ func (s *Server) TokenHandler() http.Handler {
 
 		s.ops.Attempt(ctx, metric.WithAttributes(attribute.String(endpointKey, endpointToken)))
 
-		if err := req.ParseForm(); err != nil {
-			writeProtocolError(res, s.fail(ctx, op, endpointToken,
-				newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest, "malformed request", err)))
+		if perr := parseForm(res, req); perr != nil {
+			writeProtocolError(res, s.fail(ctx, op, endpointToken, perr))
 
 			return
 		}
