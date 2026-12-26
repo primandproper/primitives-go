@@ -38,7 +38,7 @@ func (a *countingAuthenticator) AuthenticateSubject(ctx context.Context, req *ht
 // sessionResolver resolves the subject for a request carrying the test session
 // header, and declines every other request.
 func sessionResolver(calls *atomic.Int64) oauth2server.SubjectResolver {
-	return oauth2server.SubjectResolverFunc(func(_ context.Context, req *http.Request) (*oauth2server.Subject, error) {
+	return oauth2server.SubjectResolverFunc(func(_ context.Context, req *http.Request, _ *oauth2server.AuthorizationRequest) (*oauth2server.Subject, error) {
 		if calls != nil {
 			calls.Add(1)
 		}
@@ -69,7 +69,7 @@ func TestSubjectResolver(T *testing.T) {
 		auth := &countingAuthenticator{}
 		h := newHarnessWith(t, auth, oauth2server.WithSubjectResolver(sessionResolver(nil)))
 
-		reg := h.registerConfidential()
+		reg := h.seedConfidential()
 
 		res := h.authorizeGet(authorizeParams(reg.ClientID), withSession)
 
@@ -87,7 +87,7 @@ func TestSubjectResolver(T *testing.T) {
 
 		h := newHarness(t, oauth2server.WithSubjectResolver(sessionResolver(nil)))
 
-		reg := h.registerConfidential()
+		reg := h.seedConfidential()
 		tokens := h.redeem(reg, h.codeFrom(h.authorizeGet(authorizeParams(reg.ClientID), withSession)))
 		must.EqOp(t, http.StatusOK, tokens.status)
 
@@ -121,7 +121,7 @@ func TestSubjectResolver(T *testing.T) {
 		auth := &countingAuthenticator{}
 		h := newHarnessWith(t, auth, oauth2server.WithSubjectResolver(sessionResolver(nil)))
 
-		reg := h.registerConfidential()
+		reg := h.seedConfidential()
 
 		// The wrong password, deliberately. Proof already held is what decides
 		// this request, and if the authenticator were consulted first — or at
@@ -153,7 +153,7 @@ func TestSubjectResolver(T *testing.T) {
 
 		auth := &countingAuthenticator{}
 		h := newHarnessWith(t, auth, oauth2server.WithSubjectResolver(
-			oauth2server.SubjectResolverFunc(func(context.Context, *http.Request) (*oauth2server.Subject, error) {
+			oauth2server.SubjectResolverFunc(func(context.Context, *http.Request, *oauth2server.AuthorizationRequest) (*oauth2server.Subject, error) {
 				return nil, platformerrors.New("the session store is down")
 			})))
 
@@ -177,7 +177,7 @@ func TestSubjectResolver(T *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, oauth2server.WithSubjectResolver(
-			oauth2server.SubjectResolverFunc(func(context.Context, *http.Request) (*oauth2server.Subject, error) {
+			oauth2server.SubjectResolverFunc(func(context.Context, *http.Request, *oauth2server.AuthorizationRequest) (*oauth2server.Subject, error) {
 				// A resolver that meant to decline says so with a nil Subject.
 				// This one hands back a token for whoever the resource server
 				// decides the empty string is.

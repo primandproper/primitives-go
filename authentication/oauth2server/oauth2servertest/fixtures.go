@@ -99,6 +99,7 @@ func newClient(offset time.Duration) *oauth2server.Client {
 		ResponseTypes:           []string{oauth2server.ResponseTypeCode},
 		Scopes:                  []string{scopeRead, "write"},
 		TokenEndpointAuthMethod: oauth2server.AuthMethodClientSecret,
+		DynamicallyRegistered:   true,
 	}
 }
 

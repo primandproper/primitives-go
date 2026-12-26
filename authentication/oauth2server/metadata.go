@@ -24,6 +24,12 @@ const (
 	PathRevoke                      = "/revoke"
 )
 
+// The two URL schemes a web address can carry.
+const (
+	schemeHTTPS = "https"
+	schemeHTTP  = "http"
+)
+
 // AuthorizationServerMetadata is the RFC 8414 discovery document.
 //
 // The field set is what this server actually implements, not the whole
@@ -108,8 +114,8 @@ func normalizeIssuer(issuer string) (string, error) {
 	}
 
 	switch parsed.Scheme {
-	case "https":
-	case "http":
+	case schemeHTTPS:
+	case schemeHTTP:
 		if !loopbackHost(parsed.Hostname()) {
 			return "", platformerrors.Wrapf(ErrInvalidIssuer, "oauth2 issuer %q", issuer)
 		}

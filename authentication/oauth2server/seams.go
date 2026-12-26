@@ -121,6 +121,22 @@ func (f SubjectAuthenticatorFunc) AuthenticateSubject(ctx context.Context, req *
 // did before — the seam is optional, and a Server built without one is
 // unchanged.
 //
+// # What it does not decide
+//
+// A resolver authenticates the user. It says nothing about the client. That
+// matters most when the credential is ambient, as a cookie is: the browser sends
+// it with any link the user follows, so a client that registered itself a moment
+// ago can have a signed-in user's browser present it. Finding the cookie shows
+// who the user is, not that they meant to give that client anything.
+//
+// So a resolved subject is only half of an answer. ClientTrust supplies the
+// other half, and for a client it does not trust — by default, any client that
+// came through /register — the user is shown a consent page before a code is
+// issued. A resolver with a policy of its own reads the validated client,
+// redirect URI, scopes and resources from the AuthorizationRequest rather than
+// parsing them out of the request again. It can use them to refuse, or to
+// decline; returning a Subject does not skip the consent page.
+//
 // # What it owes back
 //
 // (nil, nil) means "not one of mine": no credential, an expired one, one this
@@ -128,10 +144,10 @@ func (f SubjectAuthenticatorFunc) AuthenticateSubject(ctx context.Context, req *
 // the honest answer to "I cannot say who this is" and the reason an expired
 // session cookie still sends a browser to sign in again.
 //
-// A Subject with a non-empty ID issues an authorization code and redirects,
-// exactly as a successful form login would. An empty ID is refused: a token
-// whose subject is the empty string authorizes whoever the resource server
-// decides the empty string is.
+// A Subject with a non-empty ID issues an authorization code and redirects if
+// the client is trusted, and otherwise once the user has approved it. An empty
+// ID is refused: a token whose subject is the empty string authorizes whoever
+// the resource server decides the empty string is.
 //
 // An error ends the attempt at the client's registered redirect URI, with no
 // form rendered. That is the difference between the two seams, and it is
@@ -147,15 +163,128 @@ func (f SubjectAuthenticatorFunc) AuthenticateSubject(ctx context.Context, req *
 // not: it does not have one, and a seam that could render its own response
 // could redirect somewhere this package never validated.
 type SubjectResolver interface {
-	ResolveSubject(ctx context.Context, req *http.Request) (*Subject, error)
+	ResolveSubject(ctx context.Context, req *http.Request, authorization *AuthorizationRequest) (*Subject, error)
+}
+
+// AuthorizationRequest is an /authorize request after validation: the client
+// exists, the redirect URI is one it registered, and it may ask for the scopes
+// and resources. It is a copy, so changing it changes nothing.
+type AuthorizationRequest struct {
+	// Client is the registration the request named.
+	Client *Client
+
+	// RedirectURI is where the code will be sent.
+	RedirectURI string
+
+	Scopes []string
+
+	// Resources are the RFC 8707 resource indicators asked for.
+	Resources []string
 }
 
 // SubjectResolverFunc adapts a function to SubjectResolver.
-type SubjectResolverFunc func(ctx context.Context, req *http.Request) (*Subject, error)
+type SubjectResolverFunc func(ctx context.Context, req *http.Request, authorization *AuthorizationRequest) (*Subject, error)
 
 // ResolveSubject implements SubjectResolver.
-func (f SubjectResolverFunc) ResolveSubject(ctx context.Context, req *http.Request) (*Subject, error) {
-	return f(ctx, req)
+func (f SubjectResolverFunc) ResolveSubject(
+	ctx context.Context,
+	req *http.Request,
+	authorization *AuthorizationRequest,
+) (*Subject, error) {
+	return f(ctx, req, authorization)
+}
+
+// ClientTrust reports whether a client may receive an authorization code for an
+// already-authenticated user without that user approving it.
+//
+// It is consulted only when a SubjectResolver has answered. A user who typed
+// their password into the login form did so on a page naming the client, and is
+// not asked twice.
+//
+// The default, DefaultClientTrust, trusts a client that was not dynamically
+// registered. Replace it to be stricter about seeded clients, or to remember
+// what a user has approved before: this package stores no past consent, and
+// this is where a deployment that does plugs it in. Trusting a dynamically
+// registered client unconditionally lets any website that registers one collect
+// tokens for every signed-in user who follows its link.
+//
+// Remembered consent has to be looked up by everything the user agreed to: the
+// subject, the client, and the redirect URI, scopes and resources of the
+// AuthorizationRequest. Keyed on the client alone, one user's approval — which
+// may be the attacker's own — answers for every other user; without the scopes
+// and resources, approving "read" answers for "admin".
+//
+// The subject is the one the SubjectResolver returned and is never nil. Both
+// arguments are copies, so changing them changes nothing.
+//
+// An error ends the attempt at the client's redirect URI with server_error.
+type ClientTrust interface {
+	Trusted(ctx context.Context, subject *Subject, authorization *AuthorizationRequest) (bool, error)
+}
+
+// ClientTrustFunc adapts a function to ClientTrust.
+type ClientTrustFunc func(ctx context.Context, subject *Subject, authorization *AuthorizationRequest) (bool, error)
+
+// Trusted implements ClientTrust.
+func (f ClientTrustFunc) Trusted(
+	ctx context.Context,
+	subject *Subject,
+	authorization *AuthorizationRequest,
+) (bool, error) {
+	return f(ctx, subject, authorization)
+}
+
+// ConsentView is what the consent page is rendered from.
+//
+// ClientName is attacker-supplied, as it is in LoginView, so a renderer must
+// escape it. It must also not be the only thing the page says about the client:
+// RedirectHost is the part a client cannot make up.
+type ConsentView struct {
+	// Action is where the form posts: the same URL, carrying the authorization
+	// request this page describes. It is a relative reference, so a page that
+	// sets a <base> has to resolve it itself.
+	Action string
+
+	// Error is the message to show, or empty on the first render.
+	Error string
+
+	// CSRFToken has to be posted back as FieldConsentToken. A decision without
+	// it is not acted on.
+	CSRFToken string
+
+	// ClientName is the registered client_name, or the client_id if the
+	// registration named none.
+	ClientName string
+
+	// RedirectHost is the host the authorization code will be sent to, or the
+	// whole redirect URI when it uses a private-use scheme.
+	RedirectHost string
+
+	// Scopes and Resources are what the client asked for.
+	Scopes    []string
+	Resources []string
+}
+
+// ConsentRenderer draws the page that asks a signed-in user whether a client may
+// have access.
+//
+// A default is shipped as DefaultConsentRenderer. A replacement posts two fields
+// to ConsentView.Action: FieldConsentToken, holding ConsentView.CSRFToken, and
+// FieldConsentDecision, holding ConsentApprove or ConsentDeny.
+//
+// It owns the status and the body. The cookie the token is checked against, and
+// the headers that stop the page being framed or cached, are set before it is
+// called; leave them in place.
+type ConsentRenderer interface {
+	RenderConsent(ctx context.Context, res http.ResponseWriter, view *ConsentView)
+}
+
+// ConsentRendererFunc adapts a function to ConsentRenderer.
+type ConsentRendererFunc func(ctx context.Context, res http.ResponseWriter, view *ConsentView)
+
+// RenderConsent implements ConsentRenderer.
+func (f ConsentRendererFunc) RenderConsent(ctx context.Context, res http.ResponseWriter, view *ConsentView) {
+	f(ctx, res, view)
 }
 
 // LoginView is what the login form is rendered from.

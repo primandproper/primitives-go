@@ -201,6 +201,26 @@ func (h *harness) registerConfidential() *registration {
 	return out
 }
 
+// seedConfidential puts a client in the store the way a deployment seeds its own
+// first-party ones, without going through /register.
+func (h *harness) seedConfidential() *registration {
+	h.t.Helper()
+
+	const clientID, secret = "seeded-client", "seeded-secret"
+
+	must.NoError(h.t, h.store.CreateClient(h.t.Context(), &oauth2server.Client{
+		ID:                      clientID,
+		SecretHash:              oauth2server.Hash(secret),
+		Name:                    "First-Party App",
+		TokenEndpointAuthMethod: oauth2server.AuthMethodClientSecret,
+		RedirectURIs:            []string{testRedirectURI},
+	}))
+
+	return &registration{
+		ClientID:     clientID,
+		ClientSecret: secret}
+}
+
 // authorizeParams builds a well-formed authorization request for a client.
 func authorizeParams(clientID string) url.Values {
 	return url.Values{

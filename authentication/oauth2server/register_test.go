@@ -46,6 +46,12 @@ func TestRegister(T *testing.T) {
 
 		test.Greater(t, int64(0), reg.ClientIDIssuedAt)
 
+		// What the client is trusted with later rests on this having been
+		// recorded now.
+		stored, err := h.store.GetClient(t.Context(), reg.ClientID)
+		must.NoError(t, err)
+		test.True(t, stored.DynamicallyRegistered)
+
 		// The registration lapses, so the table an anonymous caller writes to
 		// is bounded without anybody having to decide which rows are garbage.
 		test.Greater(t, reg.ClientIDIssuedAt, reg.ClientSecretExpiresAt)

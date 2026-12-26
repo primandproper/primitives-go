@@ -144,6 +144,24 @@ func runClientCases(t *testing.T, newStore wallFactory, d deviations) {
 		test.Eq(t, client.GrantTypes, got.GrantTypes)
 		test.Eq(t, client.ResponseTypes, got.ResponseTypes)
 		test.Eq(t, client.Scopes, got.Scopes)
+		test.EqOp(t, client.DynamicallyRegistered, got.DynamicallyRegistered)
+	})
+
+	t.Run("a seeded client is not reported as dynamically registered", func(t *testing.T) {
+		t.Parallel()
+
+		// The round trip above holds the other value. A store that dropped the
+		// field would hand every self-registered client a seeded one's trust, and
+		// one that always set it would make users approve first-party clients.
+		ctx, store := t.Context(), newStore(t)
+		client := newClient(future)
+		client.DynamicallyRegistered = false
+
+		must.NoError(t, store.CreateClient(ctx, client))
+
+		got, err := store.GetClient(ctx, client.ID)
+		must.NoError(t, err)
+		test.False(t, got.DynamicallyRegistered)
 	})
 
 	t.Run("a second registration under one identifier is refused", func(t *testing.T) {

@@ -125,24 +125,22 @@ func ExampleWithRegistrationLimiter() {
 	// 429
 }
 
-// A resource owner who is already authenticated by other means never sees a
-// form, on either verb.
+// A resolver backed by a session cookie says who the user is and nothing about
+// the client, so what happens next depends on where the client came from.
 func ExampleWithSubjectResolver() {
-	// The seam for clients that hold proof rather than a keyboard: a
-	// first-party application with a session cookie, a CLI with a token, a
-	// service exchanging one credential for another. Returning (nil, nil) means
-	// "not one of mine", and the login form is rendered as usual.
+	// Returning (nil, nil) means "not one of mine", and the login form is
+	// rendered as usual. The third argument is the validated request, for a
+	// resolver with a policy of its own.
 	resolver := oauth2server.SubjectResolverFunc(
-		func(_ context.Context, req *http.Request) (*oauth2server.Subject, error) {
-			// A request with no session cookie is not this resolver's, which
-			// is (nil, nil) rather than an error: the form is still the right
-			// answer for whoever sent it.
+		func(_ context.Context, req *http.Request, _ *oauth2server.AuthorizationRequest) (*oauth2server.Subject, error) {
 			session, _ := req.Cookie("session")
 			if session == nil {
 				return nil, nil
 			}
 
-			return &oauth2server.Subject{ID: "user_" + session.Value}, nil
+			// A deployment looks the session up here; the cookie's value is
+			// not itself an identity.
+			return &oauth2server.Subject{ID: "user_1"}, nil
 		})
 
 	store := memory.NewStore()
@@ -157,41 +155,40 @@ func ExampleWithSubjectResolver() {
 		panic(err)
 	}
 
-	ctx := context.Background()
+	for _, client := range []*oauth2server.Client{
+		// Seeded by this deployment, so it is trusted.
+		{ID: "first_party", RedirectURIs: []string{"https://app.example/callback"}},
+		// What /register writes for a client that registered itself. Anybody
+		// can be one of these, and can send a signed-in user a link.
+		{ID: "stranger", RedirectURIs: []string{"https://app.example/callback"}, DynamicallyRegistered: true},
+	} {
+		if err = store.CreateClient(context.Background(), client); err != nil {
+			panic(err)
+		}
 
-	if err = store.CreateClient(ctx, &oauth2server.Client{
-		ID:           "client_1",
-		RedirectURIs: []string{"https://app.example/callback"},
-	}); err != nil {
-		panic(err)
+		query := url.Values{
+			"response_type":         {oauth2server.ResponseTypeCode},
+			"client_id":             {client.ID},
+			"redirect_uri":          {"https://app.example/callback"},
+			"code_challenge":        {oauth2server.S256Challenge("0123456789012345678901234567890123456789abc")},
+			"code_challenge_method": {oauth2server.CodeChallengeMethodS256},
+		}
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
+			oauth2server.PathAuthorize+"?"+query.Encode(), http.NoBody)
+		req.AddCookie(&http.Cookie{Name: "session", Value: "opaque"})
+
+		res := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(res, req)
+
+		// The first-party client is redirected with a code. The stranger gets
+		// nothing until the user approves the page this rendered.
+		fmt.Println(client.ID, res.Code, strings.Contains(res.Header().Get("Location"), "code="))
 	}
-
-	query := url.Values{
-		"response_type":         {oauth2server.ResponseTypeCode},
-		"client_id":             {"client_1"},
-		"redirect_uri":          {"https://app.example/callback"},
-		"code_challenge":        {oauth2server.S256Challenge("0123456789012345678901234567890123456789abc")},
-		"code_challenge_method": {oauth2server.CodeChallengeMethodS256},
-	}
-
-	// A GET, with no body to POST and nothing to type.
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, oauth2server.PathAuthorize+"?"+query.Encode(), http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "session", Value: "1"})
-
-	res := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(res, req)
-
-	location, err := url.Parse(res.Header().Get("Location"))
-	if err != nil {
-		panic(err)
-	}
-
-	fmt.Println(res.Code)
-	fmt.Println(location.Query().Has("code"))
 
 	// Output:
-	// 302
-	// true
+	// first_party 302 true
+	// stranger 200 false
 }
 
 // A resource server publishes its own document, so a client that discovered it

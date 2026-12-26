@@ -136,6 +136,16 @@ type Client struct {
 	// silently narrowing hands back a token that looks like the one that was
 	// asked for and is not.
 	Scopes []string
+
+	// DynamicallyRegistered reports whether this client created itself through
+	// /register, which anybody may do. RegisterHandler sets it; a client a
+	// deployment seeds leaves it false.
+	//
+	// It is what DefaultClientTrust decides on, so a store has to persist it,
+	// and false is the trusting answer. A store adding it to records that
+	// already exist has to mark the ones that came through /register, or every
+	// one of them is trusted as though a deployment had seeded it.
+	DynamicallyRegistered bool
 }
 
 // Public reports whether this client holds no secret.
