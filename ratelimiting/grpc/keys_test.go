@@ -36,6 +36,24 @@ func TestKeyByPeer(T *testing.T) {
 		test.EqOp(t, peerKeyPrefix+"203.0.113.7", key)
 	})
 
+	T.Run("gives one IPv6 /64 one key and each IPv4 address its own", func(t *testing.T) {
+		t.Parallel()
+
+		key := func(addr string, opts ...AddressOption) string {
+			k, err := KeyByPeer(opts...)(withPeer(t.Context(), addr), info)
+			must.NoError(t, err)
+
+			return k
+		}
+
+		test.EqOp(t, key("2001:db8:0:1::1"), key("2001:db8:0:1:ffff::2"))
+		test.NotEq(t, key("2001:db8:0:1::1"), key("2001:db8:0:2::1"))
+		test.NotEq(t, key("203.0.113.7"), key("203.0.113.8"))
+
+		wide := WithIPv6PrefixLength(48)
+		test.EqOp(t, key("2001:db8:0:1::1", wide), key("2001:db8:0:2::1", wide))
+	})
+
 	T.Run("exempts an RPC with no peer on the context", func(t *testing.T) {
 		t.Parallel()
 

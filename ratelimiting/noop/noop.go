@@ -1,5 +1,5 @@
-// Package noop is the ratelimiting.RateLimiter that never limits: Allow returns
-// true for every key, and there is no counter, window, or store behind it to
+// Package noop is the ratelimiting.RateLimiter that never limits: Allow
+// allows every key, and there is no counter, window, or store behind it to
 // consult.
 //
 // Choosing it moves the protection elsewhere rather than deciding it is not
@@ -23,9 +23,10 @@ var _ ratelimiting.RateLimiter = (*RateLimiter)(nil)
 // RateLimiter always allows requests.
 type RateLimiter struct{}
 
-// Allow always returns true.
-func (n *RateLimiter) Allow(ctx context.Context, key string) (bool, error) {
-	return true, nil
+// Allow always allows the request, whatever its cost. The Decision states no
+// limit, because there is none.
+func (n *RateLimiter) Allow(context.Context, string, ...ratelimiting.AllowOption) (ratelimiting.Decision, error) {
+	return ratelimiting.Decision{Allowed: true}, nil
 }
 
 // Close is a no-op.

@@ -1,8 +1,9 @@
 // Package clientaddr works out which address a request came from.
 //
-// The routing backends and ratelimiting/http both need the answer, and counting
+// The routing backends and the ratelimiting adapters need the answer, and counting
 // proxy hops from the wrong end, or off by one, lets a client choose its own
-// address. So the count lives here once.
+// address. So the count lives here once, and so does deciding which addresses
+// belong to one client.
 package clientaddr
 
 import (
@@ -57,6 +58,44 @@ func Host(remoteAddr string) string {
 	}
 
 	return host
+}
+
+// DefaultIPv6PrefixLength is the prefix length MaskIPv6 uses when given none. A
+// /64 is the smallest block routed to one customer, and a host can use any
+// address in its own.
+const DefaultIPv6PrefixLength = 64
+
+// ipv6Bits is the length of an IPv6 address.
+const ipv6Bits = 128
+
+// MaskIPv6 reduces an IPv6 host to its network prefix, such as
+// "2001:db8::/64", so that every address one client can pick reads as the same
+// client. A prefixLength outside 1 to 128 means DefaultIPv6PrefixLength.
+//
+// An IPv4 address is returned whole, including one written as an IPv4-mapped
+// IPv6 address, since masking those would make all of IPv4 one client. Anything
+// that is not an address is returned unchanged.
+func MaskIPv6(host string, prefixLength int) string {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+
+	if prefixLength < 1 || prefixLength > ipv6Bits {
+		prefixLength = DefaultIPv6PrefixLength
+	}
+
+	prefix, err := addr.Prefix(prefixLength)
+	if err != nil {
+		return host
+	}
+
+	return prefix.String()
 }
 
 type peerContextKey struct{}

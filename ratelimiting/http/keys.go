@@ -35,6 +35,42 @@ const (
 	headerKeyPrefix = "hdr:"
 )
 
+// DefaultIPv6PrefixLength is how much of an IPv6 address the address-based key
+// functions keep.
+const DefaultIPv6PrefixLength = clientaddr.DefaultIPv6PrefixLength
+
+// AddressOption configures KeyByRemoteAddr and KeyByForwardedFor.
+type AddressOption func(*addressConfig)
+
+type addressConfig struct {
+	ipv6PrefixLength int
+}
+
+func newAddressConfig(opts []AddressOption) addressConfig {
+	cfg := addressConfig{ipv6PrefixLength: DefaultIPv6PrefixLength}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return cfg
+}
+
+// WithIPv6PrefixLength sets how many leading bits of an IPv6 address identify a
+// client, in place of DefaultIPv6PrefixLength. All addresses that share those
+// bits share a bucket.
+//
+// Use a smaller length, such as 56 or 48, where clients are routed more than a
+// /64 and rotate through it. 128 gives every address its own bucket, which any
+// client with a /64 can use to avoid the limit. IPv4 addresses are not affected.
+//
+// A length outside 1 to 128 means DefaultIPv6PrefixLength.
+func WithIPv6PrefixLength(bits int) AddressOption {
+	return func(c *addressConfig) { c.ipv6PrefixLength = bits }
+}
+
 // KeyByRemoteAddr keys on the request's RemoteAddr and reads no header itself.
 //
 // Under net/http, and under this module's routing backends by default, that is
@@ -48,9 +84,15 @@ const (
 // value each request — which is precisely the traffic a limiter exists to
 // catch. Use KeyByForwardedFor only behind a proxy you control, when the router
 // has not been told about it.
-func KeyByRemoteAddr() KeyFunc {
+//
+// An IPv6 address is reduced to its /64, because a client is usually routed at
+// least that much and can send each request from a different address in it. See
+// WithIPv6PrefixLength.
+func KeyByRemoteAddr(opts ...AddressOption) KeyFunc {
+	cfg := newAddressConfig(opts)
+
 	return func(req *http.Request) (string, error) {
-		return ipKeyPrefix + clientaddr.Host(req.RemoteAddr), nil
+		return ipKeyPrefix + clientaddr.MaskIPv6(clientaddr.Host(req.RemoteAddr), cfg.ipv6PrefixLength), nil
 	}
 }
 
@@ -73,15 +115,18 @@ func KeyByRemoteAddr() KeyFunc {
 //
 // trustedProxies below 1 is a misconfiguration — there is no proxy to trust —
 // and is treated as 1.
-func KeyByForwardedFor(trustedProxies int) KeyFunc {
+//
+// IPv6 addresses are reduced to their /64, as in KeyByRemoteAddr.
+func KeyByForwardedFor(trustedProxies int, opts ...AddressOption) KeyFunc {
+	cfg := newAddressConfig(opts)
 	hops := max(trustedProxies, 1)
 
 	return func(req *http.Request) (string, error) {
 		if addr, ok := clientaddr.FromForwardedFor(req, hops); ok {
-			return ipKeyPrefix + addr, nil
+			return ipKeyPrefix + clientaddr.MaskIPv6(addr, cfg.ipv6PrefixLength), nil
 		}
 
-		return ipKeyPrefix + clientaddr.Host(req.RemoteAddr), nil
+		return ipKeyPrefix + clientaddr.MaskIPv6(clientaddr.Host(req.RemoteAddr), cfg.ipv6PrefixLength), nil
 	}
 }
 
@@ -97,6 +142,11 @@ func KeyByForwardedFor(trustedProxies int) KeyFunc {
 // A request without the header is exempted rather than pooled under one empty
 // key, which would count every anonymous caller against a single bucket.
 // Compose with FirstNonEmpty to fall through to an address instead.
+//
+// Install the middleware after whatever authenticates the header, and have that
+// reject a value it does not recognize. Before then the value is only what the
+// client chose to send, and a different one on each request is a fresh bucket on
+// each request.
 func KeyByHeader(name string) KeyFunc {
 	return func(req *http.Request) (string, error) {
 		value := strings.TrimSpace(req.Header.Get(name))
@@ -116,6 +166,9 @@ func KeyByHeader(name string) KeyFunc {
 // caller by principal, an API client by its key, and everyone else by address:
 //
 //	FirstNonEmpty(keyByPrincipal, KeyByHeader("X-API-Key"), KeyByRemoteAddr())
+//
+// That ladder is only safe after the API key has been authenticated. See
+// KeyByHeader.
 //
 // An error from any extractor stops the ladder and is returned. An extractor
 // that fails has not established that the caller is unidentified, so falling

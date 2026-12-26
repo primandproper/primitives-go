@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
@@ -43,61 +44,65 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	)
 }
 
-// slidingWindowScript atomically checks and increments a sliding window counter.
-// Returns 1 if the request is allowed, 0 if rate limited.
+// slidingWindowScript decides one request and reports everything a
+// ratelimiting.Decision holds, atomically and in one round trip. It returns
+// {allowed, remaining, retry_ms, reset_ms}.
+//
+// The time comes from Redis, not from the caller. Replicas with different clocks
+// would otherwise trim each other's entries early, or write entries already due
+// to be trimmed, and under-enforce a short window.
+//
+// A request of cost n is n members, so ZCARD is the amount spent. Each member
+// needs a distinct name: ZADD on an existing member only updates its score, so a
+// repeated one would not be counted. An entry leaves the window once its score is
+// window_ms old, which is what both waits measure.
 const slidingWindowScript = `
 local key = KEYS[1]
-local now = tonumber(ARGV[1])
-local window_ms = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
+local window_ms = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local cost = tonumber(ARGV[3])
 local member = ARGV[4]
+
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+local function wait_for(rank)
+    local entry = redis.call('ZRANGE', key, rank, rank, 'WITHSCORES')
+    return math.max(tonumber(entry[2]) + window_ms - now, 0)
+end
+
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window_ms)
 local count = redis.call('ZCARD', key)
-if count < limit then
-    redis.call('ZADD', key, now, member)
+
+local allowed = 0
+local retry_ms = 0
+if count + cost <= limit then
+    allowed = 1
+    for i = 1, cost do
+        redis.call('ZADD', key, now, member .. ':' .. i)
+    end
     redis.call('PEXPIRE', key, window_ms * 2)
-    return 1
+    count = count + cost
+elseif cost <= limit then
+    -- Room appears once the oldest (count + cost - limit) entries have left.
+    retry_ms = wait_for(count + cost - limit - 1)
 end
-return 0
+
+local reset_ms = 0
+if count > 0 then
+    reset_ms = wait_for(-1)
+end
+
+return {allowed, math.max(limit - count, 0), retry_ms, reset_ms}
 `
 
-// retryAfterScript reports how many milliseconds a saturated window needs
-// before its oldest entry falls out of it, or 0 when the window has room now.
-//
-// It is read-only, unlike slidingWindowScript: it uses an exclusive-minimum
-// ZCOUNT to ignore the entries that have aged out rather than deleting them,
-// so consulting the hint cannot change what the next Allow decides. The
-// exclusive bound matches slidingWindowScript's ZREMRANGEBYSCORE, which evicts
-// scores up to and including the floor.
-const retryAfterScript = `
-local key = KEYS[1]
-local now = tonumber(ARGV[1])
-local window_ms = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local floor = string.format("(%d", now - window_ms)
-if redis.call('ZCOUNT', key, floor, '+inf') < limit then
-    return 0
-end
-local oldest = redis.call('ZRANGEBYSCORE', key, floor, '+inf', 'LIMIT', 0, 1, 'WITHSCORES')
-if #oldest < 2 then
-    return 0
-end
-local wait = tonumber(oldest[2]) + window_ms - now
-if wait < 0 then
-    return 0
-end
-return wait
-`
+// scriptResults is how many values slidingWindowScript returns.
+const scriptResults = 4
 
 type redisClient interface {
 	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
 	Close() error
 }
-
-var (
-	_ ratelimiting.RateLimiter = (*RateLimiter)(nil)
-	_ ratelimiting.RetryHinter = (*RateLimiter)(nil)
-)
 
 const redisName = "redis_rate_limiter"
 
@@ -110,6 +115,7 @@ var _ ratelimiting.RateLimiter = (*RateLimiter)(nil)
 type RateLimiter struct {
 	o11y            observability.Observer
 	client          redisClient
+	clock           clock.Clock
 	allowedCounter  metrics.Int64Counter
 	rejectedCounter metrics.Int64Counter
 	errorCounter    metrics.Int64Counter
@@ -160,6 +166,7 @@ func NewRedisRateLimiter(ctx context.Context, cfg Config, requestsPerSec float64
 	return &RateLimiter{
 		o11y:            observability.NewObserver(redisName, o.logger, o.tracerProvider),
 		client:          client,
+		clock:           o.clock,
 		name:            cfg.Name,
 		requestsPerSec:  requestsPerSec,
 		burstSize:       burstSize,
@@ -169,79 +176,59 @@ func NewRedisRateLimiter(ctx context.Context, cfg Config, requestsPerSec float64
 	}, nil
 }
 
-// Allow returns true if the key is within the rate limit.
-func (r *RateLimiter) Allow(ctx context.Context, key string) (bool, error) {
+// Allow spends from key's window in one round trip. See ratelimiting.RateLimiter.
+//
+// A request of cost n is stored as n entries, so its cost to Redis grows with n.
+func (r *RateLimiter) Allow(
+	ctx context.Context,
+	key string,
+	opts ...ratelimiting.AllowOption,
+) (ratelimiting.Decision, error) {
 	ctx, op := r.o11y.Begin(ctx)
 	defer op.End()
 
-	now := time.Now().UnixMilli()
-	limit, windowMS := r.window()
+	resolved, err := ratelimiting.NewAllowOptions(opts...)
+	if err != nil {
+		return ratelimiting.Decision{}, err
+	}
 
-	// The member must be unique per request: ZADD on a duplicate member only
-	// updates its score, so keying solely on the millisecond timestamp would
-	// collapse every request within the same millisecond into a single ZSET
-	// entry and let the limit be bypassed under load. The score stays `now` so
-	// ZREMRANGEBYSCORE still evicts by window.
-	member := fmt.Sprintf("%d-%s", now, identifiers.New())
+	limit, windowMS := r.window()
 
 	result, err := r.client.Eval(ctx, slidingWindowScript,
 		[]string{r.redisKey(key)},
-		now,
 		windowMS,
 		limit,
-		member,
-	).Int64()
+		resolved.Cost,
+		identifiers.New(),
+	).Int64Slice()
 	if err != nil {
 		r.errorCounter.Add(ctx, 1)
-		return false, err
+		return ratelimiting.Decision{}, err
 	}
 
-	allowed := result == 1
-	if allowed {
+	if len(result) != scriptResults {
+		r.errorCounter.Add(ctx, 1)
+		return ratelimiting.Decision{}, errors.Newf("rate limit script returned %d values, expected %d", len(result), scriptResults)
+	}
+
+	decision := ratelimiting.Decision{
+		Allowed:    result[0] == 1,
+		Limit:      limit,
+		Remaining:  result[1],
+		RetryAfter: time.Duration(result[2]) * time.Millisecond,
+		// The script reports a wait rather than a time, and it is added to this
+		// process's clock. A time on Redis's clock would be off by the skew
+		// between the two for every caller that subtracts its own time from it.
+		ResetAt: r.clock.Now().Add(time.Duration(result[3]) * time.Millisecond),
+	}
+
+	if decision.Allowed {
 		r.allowedCounter.Add(ctx, 1)
 	} else {
 		r.rejectedCounter.Add(ctx, 1)
 	}
-	return allowed, nil
-}
 
-// RetryAfter reports when the oldest request in key's window falls out of it,
-// which is the earliest moment a saturated window has room again.
-//
-// It costs a round trip, so it is worth making only on the refusal path — which
-// is where ratelimiting.RetryAfterFor calls it. A window with room reports no
-// hint rather than zero: there is nothing to wait for, and a Retry-After of 0
-// invites the client back immediately for a token it was never refused.
-//
-// The estimate can be beaten. Nothing reserves the slot it describes, so a
-// caller that waits exactly this long may find another has taken it — which is
-// why RetryHinter documents the answer as a floor.
-func (r *RateLimiter) RetryAfter(ctx context.Context, key string) (time.Duration, bool) {
-	ctx, op := r.o11y.Begin(ctx)
-	defer op.End()
-
-	limit, windowMS := r.window()
-
-	waitMS, err := r.client.Eval(ctx, retryAfterScript,
-		[]string{r.redisKey(key)},
-		time.Now().UnixMilli(),
-		windowMS,
-		limit,
-	).Int64()
-	if err != nil {
-		// Counted and acknowledged, not returned: the caller is already
-		// refusing this request and a missing hint only costs it a header.
-		r.errorCounter.Add(ctx, 1)
-		op.Acknowledge(err, "estimating retry delay")
-
-		return 0, false
-	}
-
-	if waitMS <= 0 {
-		return 0, false
-	}
-
-	return time.Duration(waitMS) * time.Millisecond, true
+	return decision, nil
 }
 
 // window maps the token-bucket-style (requestsPerSec, burstSize) config onto a
@@ -249,9 +236,6 @@ func (r *RateLimiter) RetryAfter(ctx context.Context, key string) (time.Duration
 // the time to accrue a full burst at the steady rate (burst / rate seconds).
 // This honors BurstSize and avoids the old int64(requestsPerSec) truncation
 // that floored any sub-1 rate to a limit of 0 (rejecting everything).
-//
-// Allow and RetryAfter both read it, so the window the hint measures against is
-// always the window the decision was made in.
 func (r *RateLimiter) window() (limit, windowMS int64) {
 	limit = max(int64(r.burstSize), 1)
 

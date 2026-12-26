@@ -58,11 +58,8 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
 }
 
-// WithClock supplies the clock the limiter ages its per-key state against.
-//
-// It measures idleness and paces the sweep, and nothing else — the token
-// buckets themselves are golang.org/x/time/rate's, which read the wall clock on
-// their own. So this makes eviction testable, not the limiting itself.
+// WithClock supplies the clock the limiter runs on: refilling the token buckets,
+// aging its per-key state, and pacing the sweep.
 func WithClock(c clock.Clock) Option {
 	return func(o *options) { o.clock = c }
 }

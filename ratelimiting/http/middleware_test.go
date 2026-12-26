@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -19,11 +20,15 @@ import (
 // stubLimiter answers however the test tells it to, and records the keys it was
 // asked about.
 type stubLimiter struct {
-	allow func(key string) (bool, error)
+	allow func(key string) (ratelimiting.Decision, error)
 	keys  []string
 }
 
-func (s *stubLimiter) Allow(_ context.Context, key string) (bool, error) {
+func (s *stubLimiter) Allow(
+	_ context.Context,
+	key string,
+	_ ...ratelimiting.AllowOption,
+) (ratelimiting.Decision, error) {
 	s.keys = append(s.keys, key)
 
 	return s.allow(key)
@@ -31,25 +36,23 @@ func (s *stubLimiter) Allow(_ context.Context, key string) (bool, error) {
 
 func (s *stubLimiter) Close() error { return nil }
 
-// hintingLimiter is a stubLimiter that also answers RetryHinter.
-type hintingLimiter struct {
-	*stubLimiter
-
-	delay time.Duration
-	ok    bool
+// deciding returns a limiter that always reaches the same decision.
+func deciding(decision ratelimiting.Decision) *stubLimiter {
+	return &stubLimiter{allow: func(string) (ratelimiting.Decision, error) { return decision, nil }}
 }
 
-func (h hintingLimiter) RetryAfter(context.Context, string) (time.Duration, bool) {
-	return h.delay, h.ok
+// refuseFor returns a limiter that refuses everything and estimates delay.
+func refuseFor(delay time.Duration) *stubLimiter {
+	return deciding(ratelimiting.Decision{RetryAfter: delay})
 }
 
 // alwaysAllow and alwaysRefuse are the two limiters most tests want.
 func alwaysAllow() *stubLimiter {
-	return &stubLimiter{allow: func(string) (bool, error) { return true, nil }}
+	return deciding(ratelimiting.Decision{Allowed: true})
 }
 
 func alwaysRefuse() *stubLimiter {
-	return &stubLimiter{allow: func(string) (bool, error) { return false, nil }}
+	return deciding(ratelimiting.Decision{})
 }
 
 // serve runs one request through mw and reports what the client saw, plus
@@ -252,7 +255,7 @@ func TestMiddleware_RetryAfter(T *testing.T) {
 	T.Run("passes on the limiter's own estimate", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), delay: 3 * time.Second, ok: true}
+		limiter := refuseFor(3 * time.Second)
 
 		mw, err := NewMiddleware(limiter, KeyByRemoteAddr())
 		must.NoError(t, err)
@@ -266,7 +269,7 @@ func TestMiddleware_RetryAfter(T *testing.T) {
 
 		// Rounded down it would be 0 — an invitation to come straight back for
 		// a token that is not there yet.
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), delay: 200 * time.Millisecond, ok: true}
+		limiter := refuseFor(200 * time.Millisecond)
 
 		mw, err := NewMiddleware(limiter, KeyByRemoteAddr())
 		must.NoError(t, err)
@@ -283,18 +286,6 @@ func TestMiddleware_RetryAfter(T *testing.T) {
 
 		rec, _ := serve(t, mw, request(t, "203.0.113.7:1"))
 		test.EqOp(t, "5", rec.Header().Get(RetryAfterHeader))
-	})
-
-	T.Run("falls back when a hinter declines to answer", func(t *testing.T) {
-		t.Parallel()
-
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), ok: false}
-
-		mw, err := NewMiddleware(limiter, KeyByRemoteAddr())
-		must.NoError(t, err)
-
-		rec, _ := serve(t, mw, request(t, "203.0.113.7:1"))
-		test.EqOp(t, "1", rec.Header().Get(RetryAfterHeader))
 	})
 
 	T.Run("sends the default without configuration", func(t *testing.T) {
@@ -321,7 +312,7 @@ func TestMiddleware_RetryAfter(T *testing.T) {
 		t.Parallel()
 
 		// Suppression is about guesses, not about hints the limiter measured.
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), delay: 2 * time.Second, ok: true}
+		limiter := refuseFor(2 * time.Second)
 
 		mw, err := NewMiddleware(limiter, KeyByRemoteAddr(), WithoutFallbackRetryAfter())
 		must.NoError(t, err)
@@ -341,13 +332,73 @@ func TestMiddleware_RetryAfter(T *testing.T) {
 	})
 }
 
+func TestMiddleware_RateLimitHeaders(T *testing.T) {
+	T.Parallel()
+
+	names := []string{RateLimitLimitHeader, RateLimitRemainingHeader, RateLimitResetHeader}
+
+	// headers runs one request through a limiter reaching decision and returns
+	// the RateLimit-* headers, then Retry-After.
+	headers := func(t *testing.T, limiter ratelimiting.RateLimiter) []string {
+		t.Helper()
+
+		mw, err := NewMiddleware(limiter, KeyByRemoteAddr())
+		must.NoError(t, err)
+
+		rec, _ := serve(t, mw, request(t, "203.0.113.7:1"))
+
+		var values []string
+		for _, name := range append(names, RetryAfterHeader) {
+			values = append(values, rec.Header().Get(name))
+		}
+
+		return values
+	}
+
+	T.Run("describe an allowed and then a refused request", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			// Two tokens, one back every ten seconds.
+			limiter, err := ratelimiting.NewInMemoryRateLimiter(0.1, 2)
+			must.NoError(t, err)
+			defer limiter.Close()
+
+			test.Eq(t, []string{"2", "1", "10", ""}, headers(t, limiter))
+			test.Eq(t, []string{"2", "0", "20", ""}, headers(t, limiter))
+			test.Eq(t, []string{"2", "0", "20", "10"}, headers(t, limiter))
+		})
+	})
+
+	T.Run("a refusal asks the limiter once", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := refuseFor(time.Second)
+		headers(t, limiter)
+		test.SliceLen(t, 1, limiter.keys)
+	})
+
+	T.Run("omit the reset a limiter cannot give", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := deciding(ratelimiting.Decision{Allowed: true, Limit: 5, Remaining: 4})
+		test.Eq(t, []string{"5", "4", "", ""}, headers(t, limiter))
+	})
+
+	T.Run("are absent for a limiter that states no limit", func(t *testing.T) {
+		t.Parallel()
+
+		test.Eq(t, []string{"", "", "", ""}, headers(t, alwaysAllow()))
+	})
+}
+
 func TestMiddleware_LimiterFailure(T *testing.T) {
 	T.Parallel()
 
 	boom := platformerrors.New("redis is having a moment")
 
 	failing := func() *stubLimiter {
-		return &stubLimiter{allow: func(string) (bool, error) { return false, boom }}
+		return &stubLimiter{allow: func(string) (ratelimiting.Decision, error) { return ratelimiting.Decision{}, boom }}
 	}
 
 	T.Run("lets the request through by default", func(t *testing.T) {
