@@ -1,6 +1,7 @@
 package webauthn
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -90,6 +91,79 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 			test.Error(t, cfg.ValidateWithContext(t.Context()), test.Sprintf("config %q", name))
 		}
+	})
+}
+
+func TestConfig_ValidateWithContext_origins(T *testing.T) {
+	T.Parallel()
+
+	withOrigins := func(origins ...string) *Config {
+		return &Config{RPID: "example.com", RPDisplayName: "Example", RPOrigins: origins}
+	}
+
+	T.Run("accepts origins a client can report", func(t *testing.T) {
+		t.Parallel()
+
+		for _, origin := range []string{
+			"https://example.com",
+			"https://example.com/",
+			"https://example.com:8443",
+			"HTTPS://Example.com",
+			"http://localhost",
+			"http://localhost:3000",
+			"http://LOCALHOST:3000",
+			"http://127.0.0.1:3000",
+			"http://127.1.2.3",
+			"http://[::1]:3000",
+			"android:apk-key-hash:7d1043473d55bfa90e8530d35801d4e381bc69f0",
+			"android:apk-key-hash:pNiP5iKyQ8JwgGOaKA1zGPUPJIS-0H1xKCQcfIoGLck",
+		} {
+			test.NoError(t, withOrigins(origin).ValidateWithContext(t.Context()), test.Sprintf("origin %q", origin))
+		}
+	})
+
+	T.Run("rejects the rest, naming the origin and the rule", func(t *testing.T) {
+		t.Parallel()
+
+		for origin, rule := range map[string]string{
+			"":                             "must begin with https://",
+			"example.com":                  "must begin with https://",
+			"example.com:8443":             "must begin with https://",
+			"ftp://example.com":            "must begin with https://",
+			"ios:bundle-id:com.example":    "must begin with https://",
+			"android:something-else:abc":   "must begin with https://",
+			" https://example.com":         "whitespace",
+			"https://example.com\n":        "whitespace",
+			"https://exam ple.com":         "must be a URL",
+			"https://example.com:port":     "must be a URL",
+			"https://":                     "must have a host",
+			"https:example.com":            "must have a host",
+			"https://:8443":                "must have a host",
+			"https://example.com:":         "empty port",
+			"https://user:pw@example.com":  "userinfo",
+			"https://example.com/app":      "must not have a path",
+			"https://example.com//":        "must not have a path",
+			"https://example.com?x=1":      "must not have a query",
+			"https://example.com?":         "must not have a query",
+			"https://example.com#top":      "must not have a fragment",
+			"https://example.com#":         "must not have a fragment",
+			"http://example.com":           "must use https",
+			"http://localhost.example.com": "must use https",
+			"http://192.168.1.10:3000":     "must use https",
+		} {
+			err := withOrigins(origin).ValidateWithContext(t.Context())
+			must.Error(t, err, must.Sprintf("origin %q", origin))
+			test.StrContains(t, err.Error(), strconv.Quote(origin))
+			test.StrContains(t, err.Error(), rule)
+		}
+	})
+
+	T.Run("checks every origin, not only the first", func(t *testing.T) {
+		t.Parallel()
+
+		err := withOrigins("https://example.com", "http://example.com").ValidateWithContext(t.Context())
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), `"http://example.com"`)
 	})
 }
 

@@ -4,20 +4,22 @@ sign-in flow sits on the other side of.
 
 [Authenticator] hashes a password and compares one against a stored hash, and
 [github.com/primandproper/primitives-go/v3/authentication/argon2] is the
-implementation this module recommends and the only one it ships. Every other
-piece a sign-in touches is a package beside this one:
+implementation this module recommends and the only one it ships. Four of the
+other pieces a sign-in touches are packages beside this one:
 [github.com/primandproper/primitives-go/v3/authentication/totp] verifies the
 second factor, [github.com/primandproper/primitives-go/v3/authentication/webauthn]
 is the relying party a passkey answers to,
-[github.com/primandproper/primitives-go/v3/authentication/passwordreset] holds the
-token for somebody who can present neither,
 [github.com/primandproper/primitives-go/v3/authentication/tokens] mints the bearer
-credential a proven identity is exchanged for,
+credential a proven identity is exchanged for, and
 [github.com/primandproper/primitives-go/v3/authentication/oauth2server] is the
-authorization server, [github.com/primandproper/primitives-go/v3/identity]'s
-SignInReader is the read a submitted handle resolves through, and
-[github.com/primandproper/primitives-go/v3/sessions] is what a proven identity
-becomes.
+authorization server.
+
+The rest own tables, so they are not in this module. They live in platform-go
+(github.com/primandproper/platform-go), and every mention of them below means
+the package there: authentication/passwordreset holds the token for somebody who
+can present neither factor, identity's SignInReader is the read a submitted
+handle resolves through, sessions is what a proven identity becomes, and audit
+is the tamper-evident trail.
 
 What no package here ships is the function that calls them in order. That is a
 decision rather than a gap, and this is the ruling.
@@ -58,8 +60,8 @@ This is a ruling and not a law. What would overturn it is evidence rather than
 appetite: two consumers whose flows differ only in the event vocabulary and the
 principal's shape are a shape written twice rather than a policy written twice,
 and that is the case a manager would be built from.
-[github.com/primandproper/primitives-go/v3/identity]'s Example_loginFlow is what it
-would have to be specified against.
+Example_loginFlow, in platform-go's identity package, is what it would have to be
+specified against.
 
 # The order, and what each step's mistake costs
 
@@ -81,8 +83,7 @@ statistics to read. Compare against a fixed decoy hash minted at startup, and
 refuse both with one error.
 
 Check the password before the status.
-[github.com/primandproper/primitives-go/v3/identity.AccountStatus.AdmitsSignIn] is
-the rule for who may authenticate, and it is asked after the comparison, never
+AccountStatus.AdmitsSignIn, in platform-go's identity package, is the rule for who may authenticate, and it is asked after the comparison, never
 before. A ban tested first tells anyone who can guess a username that the account
 exists and that its owner is suspended — two facts about somebody else, handed
 out for free. Tested afterwards, learning them costs the password, and whoever
@@ -91,8 +92,7 @@ written.
 
 Gate the second factor, and mint nothing before it. A password that verified is
 not a sign-in. What says a user holds a second factor is
-[github.com/primandproper/primitives-go/v3/identity.User.TwoFactorSecretVerifiedAt]
-rather than a non-empty secret — a secret issued and never proven is a QR code
+TwoFactorSecretVerifiedAt on the User in platform-go's identity package rather than a non-empty secret — a secret issued and never proven is a QR code
 somebody may have closed — and when it is set and no code arrived, the answer is
 that a code is required and nothing else: no session, no token, no cookie, no
 value the client can present next time in place of the code. The bypass this
@@ -115,15 +115,15 @@ which is evidence of a cloned key only if the last one was written back — a st
 with no analog on the password path and no default that supplies it.
 
 Establish a new session identifier, every time.
-[github.com/primandproper/primitives-go/v3/sessions.Store.NewFor] mints one and
-records who holds it; anything the client was carrying before must stop
+Store.NewFor, in platform-go's sessions package, mints one and records who holds
+it; anything the client was carrying before must stop
 resolving. sessions' documentation has the long form under "Renewal is not
 optional" — an identifier planted in a victim's browser before sign-in and still
 valid after it is session fixation, and it is a defect in the flow rather than in
 the cookie.
 
 Record the outcome, refusals included. The event vocabulary is the consumer's —
-[github.com/primandproper/primitives-go/v3/audit] for the tamper-evident trail,
+platform-go's audit package for the tamper-evident trail,
 [github.com/primandproper/primitives-go/v3/eventstream] for what other services
 react to — but the shape of the mistake is not: a sign-in recorded before the
 session exists records sign-ins that did not happen, and a refusal that records
@@ -165,8 +165,8 @@ failed sign-in as an error is not.
 
 # The principal a session carries is opaque, and that is a boundary
 
-[github.com/primandproper/primitives-go/v3/sessions.Holder]'s principal is a
-string, and Store is generic over whatever the application puts in the record.
+The principal on the Holder in platform-go's sessions package is a string, and
+its Store is generic over whatever the application puts in the record.
 Neither knows what a user is. identity has a Principal of its own — the user,
 their memberships, and the account the request is against — and it is
 deliberately not what sessions stores.
@@ -194,8 +194,7 @@ absence is easy to paper over. A support engineer acting as a user is two
 identities — the actor and the subject — and every layer beneath this one has
 room for exactly one: a session holder is one principal, identity's Principal is
 one user with their memberships, authorization resolves one subject's
-permissions, and an [github.com/primandproper/primitives-go/v3/audit.Entry] has
-one Actor.
+permissions, and an Entry in platform-go's audit package has one Actor.
 
 The papering-over is to put the subject's ID where the actor's belongs. That
 produces a system which works and an audit trail which says the user did it,
@@ -220,8 +219,8 @@ checked — the enumeration parity, the status check landing after the compariso
 the required-code answer minting nothing, and the identifier changing across a
 re-login are assertions in the file beside it.
 
-It lives in [github.com/primandproper/primitives-go/v3/identity] rather than here,
-and the reason is the module's tier split. This package hashes passwords and
+It lives in platform-go's identity package rather than here, and the reason is
+the split between the two modules. This package hashes passwords and
 issues tokens and is a primitive; identity owns the users table and is not, and
 a primitive may not import a domain package even from a test file, because a
 test file is compiled by the module that ships it. The example's whole subject
@@ -229,7 +228,7 @@ is a sign-in against a real user store — the account status, the unproven
 second-factor secret, the enumeration parity across a miss — so rewriting it
 against a local fake would have left it asserting that its own fixture behaves
 as its own fixture was written. Moving it kept every assertion; only the
-directory changed. The module README's "Primitives and Domains" section states
-the rule it is an instance of.
+directory changed. The "Primitives and Domains" section of platform-go's README
+states the rule it is an instance of.
 */
 package authentication

@@ -205,7 +205,7 @@ func TestNewRelyingParty(T *testing.T) {
 		test.EqOp(t, "example.com", creation.Response.RelyingParty.ID)
 	})
 
-	// The store is somebody else's to configure — under webauthndbcfg it is a
+	// The store is somebody else's to configure — under webauthnsessionscfg it is a
 	// SQL table, built from a block this Config does not have — so a cache
 	// nobody asked for is not this function's business.
 	T.Run("ignores the cache block, having been handed a store", func(t *testing.T) {
