@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/eventstream"
+	eswebsocket "github.com/primandproper/primitives-go/v3/eventstream/websocket"
 	"github.com/primandproper/primitives-go/v3/notifications/async"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 	"github.com/shoenig/test"
@@ -323,6 +326,125 @@ func TestNotifier_openConnections(T *testing.T) {
 		_, _, err = conn.ReadMessage()
 		test.True(t, gorillawebsocket.IsCloseError(err, gorillawebsocket.CloseGoingAway), test.Sprintf("got %v", err))
 		waitForStreams(t, n, 0)
+	})
+}
+
+func TestNotifier_allowedOrigins(T *testing.T) {
+	T.Parallel()
+
+	const app = "https://app.example.com"
+
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		allowed []string
+		want    int
+	}{
+		{name: "a listed origin connects", allowed: []string{app}, origin: app, want: http.StatusSwitchingProtocols},
+		{name: "an unlisted origin is refused", allowed: []string{app}, origin: "https://evil.example.com", want: http.StatusForbidden},
+		{name: "a cross-origin request is refused by default", origin: app, want: http.StatusForbidden},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			n, err := NewNotifier(&Config{AllowedOrigins: tc.allowed})
+			must.NoError(t, err)
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = n.AcceptConnection(w, r, "test-channel", "member-1")
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { _ = n.Close() })
+
+			conn, resp, err := gorillawebsocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Origin": {tc.origin}})
+			must.NotNil(t, resp)
+			_ = resp.Body.Close()
+			test.EqOp(t, tc.want, resp.StatusCode)
+
+			if tc.want == http.StatusSwitchingProtocols {
+				must.NoError(t, err)
+				_ = conn.Close()
+			} else {
+				test.ErrorIs(t, err, gorillawebsocket.ErrBadHandshake)
+			}
+		})
+	}
+}
+
+func TestNotifier_oversizedMessage(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes the connection and deregisters it", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = n.AcceptConnection(w, r, "test-channel", "member-1")
+		}))
+		t.Cleanup(server.Close)
+
+		conn := connect(t, n, server.URL, 1)
+		must.NoError(t, conn.WriteMessage(gorillawebsocket.TextMessage, make([]byte, eswebsocket.DefaultSendOnlyMaxMessageBytes+1)))
+
+		waitForStreams(t, n, 0)
+	})
+}
+
+func TestNotifier_stalledClient(T *testing.T) {
+	T.Parallel()
+
+	T.Run("does not delay the others, and is disconnected", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = n.AcceptConnection(w, r, "test-channel", "member-1")
+		}))
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { _ = n.Close() })
+
+		// Never read from.
+		connect(t, n, server.URL, 1)
+		reader := connect(t, n, server.URL, 2)
+
+		event := &async.Event{Type: "big", Data: json.RawMessage(`"` + strings.Repeat("x", 16<<10) + `"`)}
+
+		var overflow error
+		for range 2000 {
+			start := time.Now()
+			publishErr := n.Publish(t.Context(), "test-channel", event)
+			test.Less(t, 2*time.Second, time.Since(start))
+
+			var received eventstream.Event
+			must.NoError(t, reader.SetReadDeadline(time.Now().Add(5*time.Second)))
+			must.NoError(t, reader.ReadJSON(&received))
+
+			if publishErr != nil {
+				overflow = publishErr
+
+				break
+			}
+		}
+
+		must.ErrorIs(t, overflow, eventstream.ErrSendQueueFull)
+		waitForStreams(t, n, 1)
+	})
+}
+
+func TestNotifier_heartbeat(T *testing.T) {
+	T.Parallel()
+
+	T.Run("the interval is forwarded, explicit zero included", func(t *testing.T) {
+		t.Parallel()
+
+		zero := pointer.To(config.Duration(0))
+
+		test.Nil(t, (&Config{}).eventStreamConfig().HeartbeatInterval)
+		test.Eq(t, zero, (&Config{HeartbeatInterval: zero}).eventStreamConfig().HeartbeatInterval)
 	})
 }
 

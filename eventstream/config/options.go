@@ -4,6 +4,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/eventstream/sse"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
@@ -18,9 +19,10 @@ type Option func(*options)
 
 // options collects what the options set.
 type options struct {
-	logger         logging.Logger
-	tracerProvider tracing.Provider
-	sseOptions     []sse.Option
+	logger          logging.Logger
+	tracerProvider  tracing.Provider
+	metricsProvider metrics.Provider
+	sseOptions      []sse.Option
 }
 
 // newOptions applies opts, ignoring nil entries.
@@ -46,17 +48,20 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
 }
 
-// WithPillars attaches a logger and tracer provider in one go, for the common
-// case where a caller has already built them together. A nil Pillars attaches
-// nothing. The pillars' metrics provider is ignored — see Option.
+// WithMetricsProvider attaches a metrics provider, which counts the streams closed
+// because their client fell too far behind. An absent provider records nothing.
+func WithMetricsProvider(metricsProvider metrics.Provider) Option {
+	return func(o *options) { o.metricsProvider = metricsProvider }
+}
+
+// WithPillars attaches a logger, tracer provider, and metrics provider in one go,
+// for the common case where a caller has already built them together. A nil
+// Pillars attaches nothing.
 //
 // It is applied in order with the individual options, so a caller can hand over
 // its pillars and then override one of them.
 func WithPillars(p *observability.Pillars) Option {
-	return func(o *options) {
-		logger, tracerProvider, _ := p.Deps()
-		o.logger, o.tracerProvider = logger, tracerProvider
-	}
+	return func(o *options) { o.logger, o.tracerProvider, o.metricsProvider = p.Deps() }
 }
 
 // WithSSEOptions passes options through to the SSE upgrader, for the settings
@@ -64,7 +69,7 @@ func WithPillars(p *observability.Pillars) Option {
 // Go allows one variadic per function and that slot belongs to this package's
 // own Option.
 //
-// They are applied after the logger and tracer provider this package derives
+// They are applied after the observability dependencies this package derives
 // from its own options, so an sse.WithLogger named here replaces the one
 // WithLogger produced. When another provider is selected they are ignored, as
 // they are on NewBidirectionalEventStreamUpgrader, which cannot build SSE at

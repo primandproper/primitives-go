@@ -12,19 +12,36 @@ event is one JSON-encoded frame.
 With a heartbeat interval configured — 30s by default — the stream pings on that
 interval and sets a read deadline of one and a half intervals, refreshed by each
 pong. A peer that stops answering fails the deadline, the stream closes, Done
-fires, and anything holding the stream can deregister it. Writes carry their own
-10s deadline.
+fires, and anything holding the stream can deregister it.
 
 That is what a caller is buying over SSE, which writes nothing between events
-and so discovers a dead peer only on the next send. Setting HeartbeatInterval to
-zero turns it off and gives up that property.
+and so discovers a dead peer only on the next write. Setting HeartbeatInterval to
+zero turns it off and gives up that property. Leaving it unset, a nil pointer, takes
+the default.
 
 A send-only stream still reads, because gorilla processes control frames on the
 read path: without a reader, pongs are never seen and closes are never noticed.
 
+# A client that falls behind is disconnected
+
+Send queues an event and returns; a goroutine belonging to the stream does the
+writing. A nil error means the event was queued, not that it arrived. The queue
+holds 256 events. One more than that closes the stream, fails the Send with
+eventstream.ErrSendQueueFull, and adds to the websocket_stream_queue_overflows
+counter that WithMetricsProvider enables. So does a write that takes longer than ten
+seconds or fails, except that nothing is counted. In every case Done fires, and the
+client has to reconnect.
+
+# Inbound messages are limited
+
+A message larger than Config.MaxMessageBytes closes the connection with status 1009,
+"message too big", as soon as its length is known and before its contents are read.
+Unset, the limit is 4 KiB on a send-only stream, which discards what it reads, and 64
+KiB on a bidirectional one.
+
 # Closing
 
-Close sends the peer a close frame with status 1001, "going away", and then drops
+Close gives the client a second to take what is already queued, sends the peer a close frame with status 1001, "going away", and then drops
 the connection without waiting for the peer's own close frame. Sending it is
 best-effort: a peer that has already gone is not an error.
 

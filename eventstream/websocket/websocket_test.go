@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,9 @@ import (
 	"github.com/primandproper/primitives-go/v3/eventstream"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	gorillawebsocket "github.com/gorilla/websocket"
 	"github.com/shoenig/test"
@@ -27,16 +30,16 @@ func TestNewUpgrader(T *testing.T) {
 
 		u := NewUpgrader(nil)
 		must.NotNil(t, u)
-		test.EqOp(t, defaultHeartbeatInterval, u.heartbeatInterval)
-		test.EqOp(t, defaultBufferSize, u.wsUpgrader.ReadBufferSize)
-		test.EqOp(t, defaultBufferSize, u.wsUpgrader.WriteBufferSize)
+		test.EqOp(t, DefaultHeartbeatInterval, u.heartbeatInterval)
+		test.EqOp(t, DefaultBufferSize, u.wsUpgrader.ReadBufferSize)
+		test.EqOp(t, DefaultBufferSize, u.wsUpgrader.WriteBufferSize)
 	})
 
 	T.Run("custom config", func(t *testing.T) {
 		t.Parallel()
 
 		u := NewUpgrader(&Config{
-			HeartbeatInterval: config.Duration(10 * time.Second),
+			HeartbeatInterval: pointer.To(config.Duration(10 * time.Second)),
 			ReadBufferSize:    2048,
 			WriteBufferSize:   4096,
 		})
@@ -53,7 +56,7 @@ func TestUpgrader_UpgradeToEventStream(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -82,7 +85,7 @@ func TestUpgrader_UpgradeToBidirectionalStream(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -172,13 +175,7 @@ func TestWSStream_heartbeatLoop_writeError(T *testing.T) {
 
 		// Construct the stream directly and drive only the heartbeat loop, so the
 		// read pump doesn't race it to detect the broken connection first.
-		stream := &wsStream{
-			conn:              conn,
-			done:              make(chan struct{}),
-			o11y:              o11y,
-			heartbeatInterval: time.NewTicker(time.Millisecond),
-		}
-		go stream.heartbeatLoop()
+		stream := newWSStreamBase(conn, time.Millisecond, o11y, metricstest.Int64Counter(t, t.Name()))
 		t.Cleanup(func() { _ = stream.Close() })
 
 		// Break the underlying connection so the next heartbeat ping write fails.
@@ -199,7 +196,7 @@ func TestBidirectionalWSStream_readLoop_malformedMessage(T *testing.T) {
 	T.Run("skips unparseable messages and continues", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -239,7 +236,7 @@ func TestBidirectionalWSStream_readLoop_doneWhileBuffered(T *testing.T) {
 	T.Run("returns when closed while the incoming buffer is full", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -293,7 +290,7 @@ func TestWSStream_Send(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		received := make(chan *eventstream.Event, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -334,7 +331,7 @@ func TestWSStream_Send(T *testing.T) {
 	T.Run("send after close returns error", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -363,7 +360,7 @@ func TestWSStream_Send(T *testing.T) {
 
 		obs := observability.NewRecordingObserver()
 		conn := rawServerConn(t)
-		stream := newWSStream(conn, 0, obs)
+		stream := newWSStream(conn, 0, obs, metricstest.Int64Counter(t, t.Name()))
 		t.Cleanup(func() { _ = stream.Close() })
 
 		must.NoError(t, stream.Send(t.Context(), &eventstream.Event{
@@ -385,7 +382,7 @@ func TestWSStream_Done(T *testing.T) {
 	T.Run("closes on Close", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -420,7 +417,7 @@ func TestWSStream_Done_clientDisconnect(T *testing.T) {
 	T.Run("closes when the client disconnects", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -457,7 +454,7 @@ func TestBidirectionalWSStream_Done_clientDisconnect(T *testing.T) {
 	T.Run("closes when the client disconnects", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -492,7 +489,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 	T.Run("same-origin is allowed by default", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
 			if err != nil {
@@ -512,7 +509,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 	T.Run("cross-origin is rejected by default", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = u.UpgradeToEventStream(w, r)
 		}))
@@ -530,7 +527,7 @@ func TestUpgrader_CheckOrigin(T *testing.T) {
 		const allowed = "http://allowed.example.com"
 
 		u := NewUpgrader(&Config{
-			HeartbeatInterval: config.Duration(time.Hour),
+			HeartbeatInterval: pointer.To(config.Duration(time.Hour)),
 			AllowedOrigins:    []string{allowed},
 		})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -561,7 +558,7 @@ func TestWSStream_Close(T *testing.T) {
 	T.Run("idempotent", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.EventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToEventStream(w, r)
@@ -589,7 +586,7 @@ func TestBidirectionalWSStream_Receive(T *testing.T) {
 	T.Run("receives client messages", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -628,7 +625,7 @@ func TestBidirectionalWSStream_Receive(T *testing.T) {
 	T.Run("channel closes when stream is closed", func(t *testing.T) {
 		t.Parallel()
 
-		u := NewUpgrader(&Config{HeartbeatInterval: config.Duration(time.Hour)})
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(time.Hour))})
 		streamReady := make(chan eventstream.BidirectionalEventStream, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			stream, err := u.UpgradeToBidirectionalStream(w, r)
@@ -655,6 +652,178 @@ func TestBidirectionalWSStream_Receive(T *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("Receive channel was not closed after stream.Close()")
 		}
+	})
+}
+
+// upgraded serves u's bidirectional or send-only streams and returns one, with the
+// client's end of it.
+func upgraded(t *testing.T, u *Upgrader, bidirectional bool) (eventstream.EventStream, *gorillawebsocket.Conn) {
+	t.Helper()
+
+	streamReady := make(chan eventstream.EventStream, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var (
+			stream eventstream.EventStream
+			err    error
+		)
+		if bidirectional {
+			stream, err = u.UpgradeToBidirectionalStream(w, r)
+		} else {
+			stream, err = u.UpgradeToEventStream(w, r)
+		}
+		if err != nil {
+			return
+		}
+		streamReady <- stream
+	}))
+	t.Cleanup(server.Close)
+
+	conn, resp, err := gorillawebsocket.DefaultDialer.Dial("ws"+server.URL[4:], nil)
+	must.NoError(t, err)
+	_ = resp.Body.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	stream := <-streamReady
+	t.Cleanup(func() { _ = stream.Close() })
+
+	return stream, conn
+}
+
+func waitDone(t *testing.T, stream eventstream.EventStream) {
+	t.Helper()
+
+	select {
+	case <-stream.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was never closed")
+	}
+}
+
+func TestUpgrader_maxMessageBytes(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		configured    int64
+		limit         int64
+		bidirectional bool
+	}{
+		{name: "send-only default", limit: DefaultSendOnlyMaxMessageBytes},
+		{name: "bidirectional default", limit: DefaultBidirectionalMaxMessageBytes, bidirectional: true},
+		{name: "configured send-only", configured: 100, limit: 100},
+		{name: "configured bidirectional", configured: 100, limit: 100, bidirectional: true},
+		{name: "a negative limit is not unlimited", configured: -1, limit: DefaultSendOnlyMaxMessageBytes},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			spy := newSpyLogger()
+			stream, conn := upgraded(t, NewUpgrader(&Config{MaxMessageBytes: tc.configured}, WithLogger(spy)), tc.bidirectional)
+
+			// A message of exactly the limit is read, and the stream stays open.
+			must.NoError(t, conn.WriteMessage(gorillawebsocket.TextMessage, make([]byte, tc.limit)))
+			must.NoError(t, stream.Send(t.Context(), &eventstream.Event{Type: "still open"}))
+
+			var received eventstream.Event
+			must.NoError(t, conn.ReadJSON(&received))
+			test.EqOp(t, "still open", received.Type)
+
+			// Only the header of the next frame is sent. The connection closing anyway
+			// shows the server refused the length rather than reading the message.
+			header := []byte{0x81, 0x80 | 127, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4}
+			binary.BigEndian.PutUint64(header[2:], uint64(tc.limit+1))
+			_, err := conn.NetConn().Write(header)
+			must.NoError(t, err)
+
+			_, _, err = conn.ReadMessage()
+			test.True(t, gorillawebsocket.IsCloseError(err, gorillawebsocket.CloseMessageTooBig), test.Sprintf("got %v", err))
+			waitDone(t, stream)
+
+			select {
+			case <-spy.errored:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the refused message was not logged")
+			}
+		})
+	}
+}
+
+func TestUpgrader_heartbeat(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a zero interval sends no pings and sets no read deadline", func(t *testing.T) {
+		t.Parallel()
+
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(0))})
+		test.EqOp(t, 0, u.heartbeatInterval)
+
+		conn := rawServerConn(t)
+		stream := newWSStream(conn, u.heartbeatInterval, u.o11y, u.overflows)
+		t.Cleanup(func() { _ = stream.Close() })
+
+		test.Nil(t, stream.heartbeatInterval)
+		test.EqOp(t, 0, stream.pongWait)
+	})
+
+	T.Run("a positive interval pings", func(t *testing.T) {
+		t.Parallel()
+
+		u := NewUpgrader(&Config{HeartbeatInterval: pointer.To(config.Duration(100 * time.Millisecond))})
+		_, conn := upgraded(t, u, false)
+
+		pinged := make(chan struct{}, 1)
+		conn.SetPingHandler(func(string) error {
+			select {
+			case pinged <- struct{}{}:
+			default:
+			}
+
+			return nil
+		})
+		go func() { _, _, _ = conn.ReadMessage() }()
+
+		select {
+		case <-pinged:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no ping arrived")
+		}
+	})
+}
+
+func TestWSStream_Close_deliversQueued(T *testing.T) {
+	T.Parallel()
+
+	T.Run("events queued before Close arrive before the close frame", func(t *testing.T) {
+		t.Parallel()
+
+		stream, conn := upgraded(t, NewUpgrader(nil), false)
+
+		for range 100 {
+			must.NoError(t, stream.Send(t.Context(), &eventstream.Event{Type: "queued"}))
+		}
+		must.NoError(t, stream.Close())
+
+		for range 100 {
+			var received eventstream.Event
+			must.NoError(t, conn.ReadJSON(&received))
+		}
+
+		_, _, err := conn.ReadMessage()
+		test.True(t, gorillawebsocket.IsCloseError(err, gorillawebsocket.CloseGoingAway), test.Sprintf("got %v", err))
+	})
+}
+
+func TestWSStream_Send_encodingError(T *testing.T) {
+	T.Parallel()
+
+	T.Run("reports a payload that is not JSON and keeps the stream open", func(t *testing.T) {
+		t.Parallel()
+
+		stream, _ := upgraded(t, NewUpgrader(nil), false)
+
+		test.Error(t, stream.Send(t.Context(), &eventstream.Event{Payload: json.RawMessage("{")}))
+		test.NoError(t, stream.Send(t.Context(), &eventstream.Event{Type: "fine"}))
 	})
 }
 

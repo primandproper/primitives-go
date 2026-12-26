@@ -18,8 +18,8 @@ const (
 	o11yName = "async_notifications_sse"
 
 	// closeTimeout bounds how long Close waits for connections to finish closing.
-	// A stream's Close waits for a Send in progress, and a Send to a client that has
-	// stopped reading can block for as long as the server's write timeout allows.
+	// A stream's Close gives a client that is behind a moment to catch up before
+	// cutting it off.
 	closeTimeout = 5 * time.Second
 )
 
@@ -58,12 +58,16 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 
 	return &Notifier{
 		o11y:     observability.NewObserver(o11yName, o.logger, o.tracerProvider),
-		upgrader: essse.NewUpgrader(essse.WithLogger(o.logger), essse.WithTracerProvider(o.tracerProvider)),
+		upgrader: essse.NewUpgrader(essse.WithLogger(o.logger), essse.WithTracerProvider(o.tracerProvider), essse.WithMetricsProvider(o.metricsProvider)),
 		manager:  eventstream.NewStreamManager[eventstream.EventStream](eventstream.WithTracerProvider(o.tracerProvider), eventstream.WithLogger(o.logger)),
 	}, nil
 }
 
 // Publish sends an event to all connected clients on the given channel.
+//
+// It queues the event for each client and does not wait for any of them, so a client
+// that has stopped reading delays nobody. One whose queue fills is disconnected, and
+// has to reconnect.
 //
 // One client's failure does not stop the others: every connection on the channel
 // is attempted, and the joined per-client failures come back from here, so a
@@ -112,9 +116,9 @@ func (n *Notifier) AcceptConnection(w http.ResponseWriter, r *http.Request, chan
 	deregister := n.manager.Add(ctx, channel, memberID, stream)
 
 	// Deregister first, so no new publish picks the stream up, then close it,
-	// which waits for a publish already mid-Send. Only after both may this
-	// handler return: net/http recycles w's buffer the moment it does, and a Send
-	// still writing to it would be writing into another connection's response.
+	// which waits for a write already in progress. Only after both may this
+	// handler return: net/http recycles w's buffer the moment it does, and a write
+	// still going to it would be writing into another connection's response.
 	defer func(removeCtx context.Context) {
 		deregister(removeCtx)
 		_ = stream.Close() //nolint:errcheck // an SSE stream's Close cannot fail

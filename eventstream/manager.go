@@ -181,6 +181,10 @@ func (m *StreamManager[S]) GetGroupStreams(ctx context.Context, groupID string) 
 // BroadcastToGroup sends an event to all streams in a group, and returns the
 // joined Send failures of the streams that did not take it.
 //
+// Taking an event means queueing it: see EventStream.Send. A client that has
+// stopped reading does not delay the others, and is reported here once its queue
+// fills and its stream closes.
+//
 // A single stream's failure does not halt the broadcast: every stream in the
 // snapshot is attempted, and the failures are joined at the end. A caller that
 // gets a non-nil error therefore knows the event reached a subset, and can read

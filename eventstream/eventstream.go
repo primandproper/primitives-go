@@ -17,6 +17,11 @@ import (
 // and "there was nobody there", were the same answer.
 var ErrNoSuchMember = platformerrors.New("no stream for that member")
 
+// ErrSendQueueFull is returned by Send when the client has fallen so far behind that
+// its outbound queue is full. The stream is closed with it, so a client that is
+// still there has to reconnect.
+var ErrSendQueueFull = platformerrors.New("send queue full, stream closed")
+
 // Event represents a typed event with a JSON payload.
 type Event struct {
 	Type    string          `json:"type"`
@@ -25,7 +30,10 @@ type Event struct {
 
 // EventStream is a unidirectional server-to-client event stream.
 type EventStream interface {
-	// Send pushes an event to the client.
+	// Send queues an event for the client. It must not wait for the client to take
+	// it, because a StreamManager sends to a group's streams one after another. A
+	// nil error therefore means the event was accepted, not that it arrived; a
+	// client that cannot be written to has its stream closed instead.
 	Send(ctx context.Context, event *Event) error
 	// Done returns a channel that closes when the stream terminates.
 	Done() <-chan struct{}
