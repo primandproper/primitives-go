@@ -20,18 +20,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/routing"
 )
 
-const (
-	// MaxTimeout bounds how long any single request may run before the timeout
-	// middleware aborts it.
-	MaxTimeout = 120 * time.Second
-	// MaxCORSAge is the max-age (in seconds) advertised for CORS preflight caching.
-	MaxCORSAge = 300
-)
+// MaxCORSAge is the max-age (in seconds) advertised for CORS preflight caching.
+const MaxCORSAge = 300
 
 // healthCheckPaths are request paths that should not be traced or logged (e.g.
 // load balancer probes). Every backend reads this one set, so probes are quiet

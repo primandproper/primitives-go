@@ -1,9 +1,12 @@
 package stdlib
 
 import (
+	"time"
+
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 // Option configures the backend this package constructs. The zero
@@ -16,11 +19,14 @@ type options struct {
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
 
+	securityHeaders *routing.SecurityHeaders
+
+	requestTimeout   time.Duration
 	trustedProxyHops int
 }
 
 func newOptions(opts []Option) *options {
-	cfg := &options{}
+	cfg := &options{requestTimeout: routing.DefaultRequestTimeout}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(cfg)
@@ -54,4 +60,16 @@ func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 // choosing a value.
 func WithTrustedProxyHops(hops int) Option {
 	return func(o *options) { o.trustedProxyHops = hops }
+}
+
+// WithRequestTimeout sets how long a request may run before its context is
+// cancelled, for routes without a routing.RequestTimeout of their own. The
+// default is routing.DefaultRequestTimeout, and zero or less is no timeout.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(o *options) { o.requestTimeout = d }
+}
+
+// WithSecurityHeaders sets headers on every response. By default none are set.
+func WithSecurityHeaders(headers routing.SecurityHeaders) Option {
+	return func(o *options) { o.securityHeaders = &headers }
 }

@@ -196,6 +196,7 @@ var configTypes = []conformanceCase{
 	{zero: routingbackendshttprouterpkg.Config{}, operatorRequired: "the service name is the deployment's own"},
 	{zero: routingbackendsstdlibpkg.Config{}, operatorRequired: "the service name is the deployment's own"},
 	{zero: routingconfigpkg.Config{}, operatorRequired: "the router is a deployment choice"},
+	{zero: routingconfigpkg.SecurityHeadersConfig{}},
 	{zero: searchtextalgoliapkg.Config{}, operatorRequired: "the app ID and API key are the deployment's own"},
 	{zero: searchtextconfigpkg.Config{}, operatorRequired: "the search provider is a deployment choice"},
 	{zero: searchtextelasticsearchpkg.Config{}, operatorRequired: "the address is the deployment's own"},

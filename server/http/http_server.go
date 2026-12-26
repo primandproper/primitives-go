@@ -226,12 +226,12 @@ func (s *APIServer) listen(ctx context.Context) (net.Listener, error) {
 }
 
 const (
-	// maxTimeout mirrors the router's request timeout (routing/backends/chi maxTimeout). The server's
-	// write timeout must exceed it, or a slow handler is killed mid-write before the router's
-	// own timeout can ever fire.
-	maxTimeout  = 120 * time.Second
+	// maxTimeout is the router's default request timeout. The server's write timeout must
+	// exceed it, or a slow handler is killed mid-write before the router's own timeout can
+	// ever fire. A router configured with a longer one needs Config.WriteTimeout raised too.
+	maxTimeout  = routing.DefaultRequestTimeout
 	readTimeout = 5 * time.Second
-	// writeTimeout must be larger than maxTimeout so the router's 120s request timeout is
+	// writeTimeout must be larger than maxTimeout so the router's default request timeout is
 	// actually reachable and slow responses are not severed mid-write.
 	writeTimeout = maxTimeout + 30*time.Second
 	idleTimeout  = maxTimeout

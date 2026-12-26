@@ -3,18 +3,14 @@
 // path parameters, so the "/users/{id}" patterns the routing layer produces are
 // rewritten to "/users/:id" at registration; path values are read back from the
 // request context httprouter populates. httprouter matches on the decoded
-// request path and offers no way to change that, so the lookup for a request
-// carrying a percent-escaped path value is taken here instead — see
-// escapedPathDispatch. The shared observability, recovery,
-// CORS, and OpenTelemetry middleware stack is applied around the router,
-// matching the chi backend's behavior.
+// request path and offers no way to change that, so this backend takes its route
+// lookup and answers the request itself — see dispatch. The shared
+// observability, recovery, CORS, and OpenTelemetry middleware stack is applied
+// around it, matching the chi backend's behavior.
 package httprouter
 
 import (
 	"net/http"
-	"net/url"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -44,6 +40,7 @@ type Backend struct {
 	router   *hr.Router
 	standard []func(http.Handler) http.Handler
 	user     []func(http.Handler) http.Handler
+	methods  httpmw.Methods
 	once     sync.Once
 	sealed   atomic.Bool
 }
@@ -72,6 +69,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
 			ServiceName:            cfg.ServiceName,
 			ValidDomains:           cfg.ValidDomains,
+			SecurityHeaders:        o.securityHeaders,
+			RequestTimeout:         o.requestTimeout,
 			TrustedProxyHops:       o.trustedProxyHops,
 			EnableCORSForLocalhost: cfg.EnableCORSForLocalhost,
 			SilenceRouteLogging:    cfg.SilenceRouteLogging,
@@ -100,188 +99,43 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 // placeholders to httprouter's ":name" form.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
 	b.router.Handler(method, httpmw.ColonParams(pattern), handler)
+	b.methods.Add(method)
 }
 
 // PathValue returns the named path parameter from the httprouter params stored
-// on the request context, decoded. A match found by escapedPathDispatch captured
-// an escaped segment; one found by httprouter itself has nothing left to decode.
+// on the request context, decoded. dispatch matches on the escaped path, so what
+// was captured is an escaped segment.
 func (b *Backend) PathValue(req *http.Request, name string) string {
 	return pathvalues.Decode(hr.ParamsFromContext(req.Context()).ByName(name))
 }
 
-// probeMethods stands in for httprouter's unexported allowed(), which walks the
-// method trees it holds privately. Looking a method up that was never registered
-// costs a nil map read, so probing the fixed set is equivalent. OPTIONS is left
-// out for the same reason httprouter leaves it out: it is appended to the Allow
-// header rather than probed for.
-var probeMethods = []string{
-	http.MethodGet,
-	http.MethodHead,
-	http.MethodPost,
-	http.MethodPut,
-	http.MethodPatch,
-	http.MethodDelete,
-	http.MethodConnect,
-	http.MethodTrace,
-}
-
-// escapedPathDispatch matches on the escaped path, so a percent-escaped
-// separator stays inside its segment rather than splitting it. httprouter reads
-// URL.Path — already decoded — and has no raw-path setting of any kind, so for a
-// request carrying an escaped value the routing decision has to be taken here.
+// dispatch serves the route matching a request, or answers that there is none.
 //
-// It is only the decision that moves. Lookup neither reads nor writes the
-// request, and a request with nothing escaped is handed straight to ServeHTTP,
-// so the ordinary path is byte-for-byte what it was. The escaped path then has
-// to answer for itself, because "no route" and "wrong method" are different
-// answers and a caller is owed the right one: a match runs, a trailing-slash
-// near-miss redirects, and a path that exists under another verb is a 405 with
-// an Allow header, all decided on the escaped form.
-//
-// Anything left over falls through to ServeHTTP on the decoded path, which is
-// what httprouter did before. That keeps RedirectFixedPath — its case-insensitive
-// fixup reaches through an unexported tree method, so it cannot be mirrored here,
-// and the shared middleware stack deliberately leaves path normalization to the
-// router. The cost is one asymmetry: where the escaped path matches nothing at
-// all, httprouter still gets to try the decoded one, so "/things/x%2Fy" can reach
-// a registered "/things/{a}/{b}" that the other backends refuse.
-func escapedPathDispatch(router *hr.Router) http.Handler {
-	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
-		if redirectOffOrigin(res, req) {
-			return
-		}
+// It matches on the escaped path, so a percent-escaped separator stays inside
+// its segment rather than splitting it. httprouter's own ServeHTTP reads
+// URL.Path — already decoded — and has no raw-path setting of any kind. It is
+// not used at all, which also leaves out its redirects and its OPTIONS replies.
+func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
+	path := req.URL.EscapedPath()
 
-		// Equal whenever nothing needed escaping, which is the overwhelming
-		// majority of requests and the case this must not perturb.
-		escaped := req.URL.EscapedPath()
-		if escaped == req.URL.Path {
-			router.ServeHTTP(res, req)
+	handle, params, _ := b.router.Lookup(req.Method, path)
+	if handle == nil && req.Method == http.MethodHead {
+		// The handler still sees a HEAD request, and net/http discards the body
+		// it writes.
+		handle, params, _ = b.router.Lookup(http.MethodGet, path)
+	}
 
-			return
-		}
+	if handle != nil {
+		handle(res, req, params)
 
-		handle, params, tsr := router.Lookup(req.Method, escaped)
-		if handle != nil {
-			handle(res, req, params)
+		return
+	}
 
-			return
-		}
+	b.methods.Refuse(res, req, func(method string) bool {
+		found, _, _ := b.router.Lookup(method, path)
 
-		if tsr && router.RedirectTrailingSlash && req.Method != http.MethodConnect && escaped != "/" {
-			if redirectTrailingSlash(res, req, escaped) {
-				return
-			}
-		}
-
-		if allow := allowedMethods(router, escaped, req.Method); allow != "" {
-			if req.Method == http.MethodOptions && router.HandleOPTIONS {
-				res.Header().Set("Allow", allow)
-
-				return
-			}
-
-			if req.Method != http.MethodOptions && router.HandleMethodNotAllowed {
-				res.Header().Set("Allow", allow)
-				http.Error(res, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-
-				return
-			}
-		}
-
-		router.ServeHTTP(res, req)
+		return found != nil
 	})
-}
-
-// redirectOffOrigin sends a request whose path has more than one leading slash
-// to the same path with one, reporting whether it wrote a response.
-//
-// A path like "//example.com/" is where a same-origin redirect stops being one.
-// A Location of "//example.com" is protocol-relative: the browser reads what
-// follows the slashes as a host and leaves this origin entirely. httprouter's
-// own trailing-slash redirect builds Location from the path it was given and so
-// emits exactly that, which is why the collapse happens here, before the request
-// reaches the router, rather than inside redirectTrailingSlash — that helper
-// handles only the escaped-path cases this dispatcher intercepts, and the plain
-// ones never reach it.
-//
-// Collapsed and redirected rather than refused, which is what http.ServeMux does
-// with the same input: the caller named a path this origin can serve, spelled a
-// way it will not answer. The result begins with exactly one slash followed by
-// something that is not a slash, so it cannot be read as a host.
-func redirectOffOrigin(res http.ResponseWriter, req *http.Request) bool {
-	escaped := req.URL.EscapedPath()
-	if !strings.HasPrefix(escaped, "//") {
-		return false
-	}
-
-	location := "/" + strings.TrimLeft(escaped, "/")
-	if req.URL.RawQuery != "" {
-		location += "?" + req.URL.RawQuery
-	}
-
-	//nolint:gosec // G710: location is built to begin with exactly one slash, which is what makes it same-origin.
-	http.Redirect(res, req, location, http.StatusMovedPermanently)
-
-	return true
-}
-
-// redirectTrailingSlash sends the caller to escaped with its trailing slash
-// added or removed, reporting whether it wrote a response.
-//
-// httprouter builds this redirect by writing the path it routed on back into
-// req.URL.Path and calling URL.String(), which would escape an already-escaped
-// path a second time and send the caller to "%252F". Setting Path and RawPath
-// together keeps the two consistent, so String emits the escaping that arrived.
-func redirectTrailingSlash(res http.ResponseWriter, req *http.Request, escaped string) bool {
-	target, hadSlash := strings.CutSuffix(escaped, "/")
-	if !hadSlash {
-		target = escaped + "/"
-	}
-
-	decoded, err := url.PathUnescape(target)
-	if err != nil {
-		return false
-	}
-
-	// Go has no 308, which is why httprouter uses 307 for the methods where a
-	// 301 would let the client drop the body and the verb.
-	code := http.StatusTemporaryRedirect
-	if req.Method == http.MethodGet {
-		code = http.StatusMovedPermanently
-	}
-
-	location := *req.URL
-	location.Path, location.RawPath = decoded, target
-	//nolint:gosec // G710: redirectOffOrigin has already turned away every path that could leave this origin.
-	http.Redirect(res, req, location.String(), code)
-
-	return true
-}
-
-// allowedMethods returns the Allow header for escaped, or "" if no other method
-// serves it. It mirrors httprouter's allowed(): the requested method is skipped
-// because it has already been tried, and OPTIONS is appended rather than probed.
-func allowedMethods(router *hr.Router, escaped, reqMethod string) string {
-	var allowed []string
-
-	for _, method := range probeMethods {
-		if method == reqMethod {
-			continue
-		}
-
-		if handle, _, _ := router.Lookup(method, escaped); handle != nil {
-			allowed = append(allowed, method)
-		}
-	}
-
-	if len(allowed) == 0 {
-		return ""
-	}
-
-	allowed = append(allowed, http.MethodOptions)
-	slices.Sort(allowed)
-
-	return strings.Join(allowed, ", ")
 }
 
 // Handler returns the composed http.Handler: the standard middleware stack and
@@ -293,7 +147,7 @@ func (b *Backend) Handler() http.Handler {
 		all := make([]func(http.Handler) http.Handler, 0, len(b.standard)+len(b.user))
 		all = append(all, b.standard...)
 		all = append(all, b.user...)
-		b.built = httpmw.Chain(escapedPathDispatch(b.router), all...)
+		b.built = httpmw.Chain(http.HandlerFunc(b.dispatch), all...)
 	})
 
 	return b.built

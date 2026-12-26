@@ -7,12 +7,14 @@
 // Middleware is installed through chi.Router.Use, which takes the same plain
 // func(http.Handler) http.Handler the other backends chain by hand, so this
 // backend installs internal/httpmw's stack rather than a copy of it. What is
-// genuinely chi's own is the OpenTelemetry step: see otelMiddleware.
+// genuinely chi's own is the OpenTelemetry step: see otelMiddleware. chi answers
+// HEAD on a GET route with a 405, so headServedByGet sends it to the GET route.
 package chi
 
 import (
 	"net/http"
 
+	"github.com/primandproper/primitives-go/v3/internal/requesttimeout"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -22,7 +24,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/routing/backends/internal/pathvalues"
 
 	"github.com/go-chi/chi/v5"
-	chimiddleware "github.com/go-chi/chi/v5/middleware"
 )
 
 var _ routing.Backend = (*Backend)(nil)
@@ -31,33 +32,34 @@ var _ routing.Backend = (*Backend)(nil)
 // returned by NewBackend, so a caller who has chosen chi can depend on that
 // choice rather than on the seam every router backend shares.
 type Backend struct {
-	mux chi.Router
+	mux     chi.Router
+	methods httpmw.Methods
 }
 
 func buildChiMux(
 	o11y observability.Observer,
 	metricProvider metrics.Provider,
 	cfg *Config,
-	trustedProxyHops int,
+	o *options,
 ) chi.Router {
 	mux := chi.NewRouter()
 
-	// The order matches httpmw.Standard, with two chi-only additions: the otel
-	// step (see otel.go), and CleanPath, which needs chi's own RouteContext and
-	// so cannot live in the shared stack.
+	// The order matches httpmw.Standard, with chi's own otel step (see otel.go).
 	stack := []func(http.Handler) http.Handler{
-		// RequestID and ClientAddress must run before the observability middleware so
-		// that logs and spans see the request ID and the client address.
-		chimiddleware.RequestID,
-		httpmw.ClientAddress(trustedProxyHops),
+		httpmw.SecurityHeaders(o.securityHeaders),
+		// AssignRequestID and ClientAddress must run before the observability
+		// middleware so that logs and spans see the request ID and the client address.
+		httpmw.AssignRequestID,
+		httpmw.ClientAddress(o.trustedProxyHops),
 		httpmw.Recovery(o11y),
 	}
 	stack = append(stack, otelMiddleware(cfg.ServiceName, metricProvider)...)
 	stack = append(stack,
 		httpmw.Logging(o11y, cfg.SilenceRouteLogging),
-		chimiddleware.CleanPath,
-		chimiddleware.Timeout(httpmw.MaxTimeout),
+		requesttimeout.Limit(o.requestTimeout),
 		httpmw.CORS(o11y, cfg.ValidDomains, cfg.EnableCORSForLocalhost),
+		httpmw.ExactPath,
+		headServedByGet(mux),
 	)
 
 	mux.Use(stack...)
@@ -81,9 +83,47 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	o := newOptions(opts)
 	o11y := observability.NewObserver("router", logging.EnsureLogger(o.logger), tracing.EnsureTracerProvider(o.tracerProvider))
 
-	return &Backend{
-		mux: buildChiMux(o11y, metrics.EnsureMetricsProvider(o.metricsProvider), cfg, o.trustedProxyHops),
+	b := &Backend{
+		mux: buildChiMux(o11y, metrics.EnsureMetricsProvider(o.metricsProvider), cfg, o),
 	}
+
+	// Both, because chi reports an unknown method as not allowed whether or not
+	// the path exists.
+	b.mux.NotFound(b.refuse)
+	b.mux.MethodNotAllowed(b.refuse)
+
+	return b
+}
+
+// headServedByGet builds a middleware that routes a HEAD request to the GET
+// route for its path when there is no HEAD route. The handler still sees a HEAD
+// request, and net/http discards the body it writes.
+func headServedByGet(mux chi.Router) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodHead && !serves(mux, req, http.MethodHead) && serves(mux, req, http.MethodGet) {
+				chi.RouteContext(req.Context()).RouteMethod = http.MethodGet
+			}
+
+			next.ServeHTTP(res, req)
+		})
+	}
+}
+
+// serves reports whether mux has a route for the request's path under method.
+func serves(mux chi.Router, req *http.Request, method string) bool {
+	// The path chi itself matches on; see PathValue.
+	path := req.URL.RawPath
+	if path == "" {
+		path = req.URL.Path
+	}
+
+	return mux.Match(chi.NewRouteContext(), method, path)
+}
+
+// refuse answers a request no route matched.
+func (b *Backend) refuse(res http.ResponseWriter, req *http.Request) {
+	b.methods.Refuse(res, req, func(method string) bool { return serves(b.mux, req, method) })
 }
 
 // Use installs global middleware. It must be called before Handle (chi forbids
@@ -95,6 +135,7 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 // Handle registers handler for method at pattern.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
 	b.mux.Method(method, pattern, handler)
+	b.methods.Add(method)
 }
 
 // PathValue returns the named chi URL parameter from the request, decoded.

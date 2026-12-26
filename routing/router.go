@@ -56,6 +56,19 @@ type (
 	//
 	// Use must be called before Handle (many muxes, chi included, forbid adding
 	// global middleware after routes are registered).
+	//
+	// Every implementation answers requests that match no route the same way:
+	//
+	//   - HEAD on a path with a GET route and no HEAD route runs the GET handler,
+	//     and the response has no body.
+	//   - A method the path has no route for is a 405, whose Allow header lists the
+	//     methods it does have. OPTIONS is no exception, except for a CORS
+	//     preflight, which the CORS middleware answers.
+	//   - Paths match exactly. A trailing slash, a doubled slash, a dot segment or
+	//     a difference in case makes a different path, which is a 404 unless it is
+	//     registered. Nothing is redirected.
+	//
+	// routing/backends/internal/conformance holds this module's backends to it.
 	Backend interface {
 		// Handle registers handler for method at pattern. pattern uses the
 		// "/users/{id}" placeholder syntax (already stripped of any type

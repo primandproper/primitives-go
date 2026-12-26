@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/routing"
@@ -87,6 +89,31 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
 
 		cfg.MaxRequestBody = new(int64(-1))
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("a request timeout must not be negative", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderChi, Chi: &chi.Config{ServiceName: "svc"}, RequestTimeout: new(config.Duration(0))}
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.RequestTimeout = new(config.Duration(-time.Second))
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("the security headers are validated", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderChi, Chi: &chi.Config{ServiceName: "svc"}}
+
+		cfg.SecurityHeaders = SecurityHeadersConfig{FrameOptions: routing.FrameOptionsSameOrigin, HSTSMaxAge: new(config.Duration(0))}
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.SecurityHeaders = SecurityHeadersConfig{FrameOptions: "ALLOWALL"}
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.SecurityHeaders = SecurityHeadersConfig{HSTSMaxAge: new(config.Duration(-time.Second))}
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
@@ -181,11 +208,32 @@ func TestConfig_WithDefaults(T *testing.T) {
 		test.Nil(t, cfg.MaxRequestBody)
 	})
 
+	T.Run("sets the request timeout and security headers without enabling them", func(t *testing.T) {
+		t.Parallel()
+
+		resolved := Config{}.WithDefaults()
+
+		must.NotNil(t, resolved.RequestTimeout)
+		test.EqOp(t, routing.DefaultRequestTimeout, resolved.RequestTimeout.Duration())
+		must.NotNil(t, resolved.SecurityHeaders.HSTSMaxAge)
+		test.EqOp(t, DefaultHSTSMaxAge, resolved.SecurityHeaders.HSTSMaxAge.Duration())
+		test.EqOp(t, routing.FrameOptionsDeny, resolved.SecurityHeaders.FrameOptions)
+		test.False(t, resolved.SecurityHeaders.Enabled)
+	})
+
 	T.Run("keeps an explicit zero", func(t *testing.T) {
 		t.Parallel()
 
-		resolved := Config{MaxRequestBody: new(int64(0))}.WithDefaults()
+		resolved := Config{
+			MaxRequestBody:  new(int64(0)),
+			RequestTimeout:  new(config.Duration(0)),
+			SecurityHeaders: SecurityHeadersConfig{HSTSMaxAge: new(config.Duration(0))},
+		}.WithDefaults()
 
+		must.NotNil(t, resolved.RequestTimeout)
+		test.EqOp(t, 0, resolved.RequestTimeout.Duration())
+		must.NotNil(t, resolved.SecurityHeaders.HSTSMaxAge)
+		test.EqOp(t, 0, resolved.SecurityHeaders.HSTSMaxAge.Duration())
 		must.NotNil(t, resolved.MaxRequestBody)
 		test.EqOp(t, int64(0), *resolved.MaxRequestBody)
 	})

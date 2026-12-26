@@ -3,12 +3,12 @@ package httpmw
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/routing"
 
-	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -150,14 +150,12 @@ func TestColonParams(T *testing.T) {
 func TestRequestID(T *testing.T) {
 	T.Parallel()
 
-	T.Run("reads the ID chi's middleware assigned", func(t *testing.T) {
+	T.Run("reads the ID AssignRequestID gave it", func(t *testing.T) {
 		t.Parallel()
 
-		// Read from chi's context key regardless of backend, because every
-		// backend in this module installs chi's RequestID middleware.
 		var got string
 
-		h := chimiddleware.RequestID(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		h := AssignRequestID(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 			got = RequestID(req)
 		}))
 
@@ -173,6 +171,56 @@ func TestRequestID(T *testing.T) {
 
 		test.EqOp(t, "", RequestID(req))
 	})
+}
+
+func TestAssignRequestID(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		kept bool
+	}{
+		{name: "a UUID", id: "5b1f5f9e-6f0a-4c3e-9a7d-0d9d1f3c2b1a", kept: true},
+		{name: "an AWS trace header", id: "Root=1-67891233-abcdef012345678912345678;Sampled=1", kept: true},
+		{name: "base64", id: "a+b/c==", kept: true},
+		{name: "the longest allowed", id: strings.Repeat("a", 128), kept: true},
+		{name: "one over the longest", id: strings.Repeat("a", 129)},
+		{name: "300 characters", id: strings.Repeat("a", 300)},
+		{name: "a newline", id: "abc\nlevel=error"},
+		{name: "an escape character", id: "\x1b[31mred"},
+		{name: "a space", id: "a b"},
+		{name: "a quote", id: `a"b`},
+		{name: "not ASCII", id: "réq"},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got, header string
+
+			h := AssignRequestID(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				got, header = RequestID(req), req.Header.Get("X-Request-Id")
+			}))
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			req.Header.Set("X-Request-Id", tc.id)
+			h.ServeHTTP(httptest.NewRecorder(), req)
+
+			// The caller's request is not written to.
+			test.EqOp(t, tc.id, req.Header.Get("X-Request-Id"))
+
+			if tc.kept {
+				test.EqOp(t, tc.id, got)
+				test.EqOp(t, tc.id, header)
+
+				return
+			}
+
+			test.NotEqOp(t, "", got)
+			test.NotEqOp(t, tc.id, got)
+			test.EqOp(t, "", header)
+		})
+	}
 }
 
 func TestRecovery(T *testing.T) {
@@ -245,7 +293,7 @@ func TestStandard(T *testing.T) {
 		cfg := &StackConfig{ServiceName: "test", ValidDomains: []string{"example.com"}}
 
 		mws := Standard(observability.NewRecordingObserver(), cfg)
-		must.SliceLen(t, 7, mws)
+		must.SliceLen(t, 9, mws)
 
 		for i, mw := range mws {
 			must.NotNil(t, mw, must.Sprintf("middleware %d", i))

@@ -4,10 +4,15 @@
 // values, which is exactly the shape routing.Backend needs. The shared
 // observability, recovery, CORS, and OpenTelemetry middleware stack is applied
 // around the mux, matching the chi backend's behavior.
+//
+// ServeMux also redirects, and treats a pattern ending in a slash as a prefix.
+// Neither is what the other backends do, so a pattern here matches exactly and
+// dispatch answers what no pattern matched.
 package stdlib
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -34,6 +39,7 @@ type Backend struct {
 	mux      *http.ServeMux
 	standard []func(http.Handler) http.Handler
 	user     []func(http.Handler) http.Handler
+	methods  httpmw.Methods
 	once     sync.Once
 	sealed   atomic.Bool
 }
@@ -60,6 +66,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
 			ServiceName:            cfg.ServiceName,
 			ValidDomains:           cfg.ValidDomains,
+			SecurityHeaders:        o.securityHeaders,
+			RequestTimeout:         o.requestTimeout,
 			TrustedProxyHops:       o.trustedProxyHops,
 			EnableCORSForLocalhost: cfg.EnableCORSForLocalhost,
 			SilenceRouteLogging:    cfg.SilenceRouteLogging,
@@ -85,10 +93,45 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 	b.user = append(b.user, httpmw.Convert(middleware...)...)
 }
 
+// route marks a handler registered through Handle, so that dispatch can tell it
+// from the redirect and error handlers ServeMux makes up.
+type route struct{ http.Handler }
+
 // Handle registers handler for method at pattern, using net/http's native
-// "METHOD /path/{name}" pattern syntax.
+// "METHOD /path/{name}" pattern syntax. A pattern ending in a slash matches only
+// that path; "/path/{rest...}" matches everything beneath it.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
-	b.mux.Handle(method+" "+pattern, handler)
+	if strings.HasSuffix(pattern, "/") {
+		pattern += "{$}"
+	}
+
+	b.mux.Handle(method+" "+pattern, route{handler})
+	b.methods.Add(method)
+}
+
+// serves reports whether a registered route, rather than a redirect to one,
+// matches req.
+func (b *Backend) serves(req *http.Request) bool {
+	handler, _ := b.mux.Handler(req)
+	_, ok := handler.(route)
+
+	return ok
+}
+
+// dispatch serves the route matching a request, or answers that there is none.
+func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
+	if b.serves(req) {
+		b.mux.ServeHTTP(res, req)
+
+		return
+	}
+
+	b.methods.Refuse(res, req, func(method string) bool {
+		probe := *req
+		probe.Method = method
+
+		return b.serves(&probe)
+	})
 }
 
 // PathValue returns the named path parameter, resolved by the ServeMux from the
@@ -106,7 +149,7 @@ func (b *Backend) Handler() http.Handler {
 		all := make([]func(http.Handler) http.Handler, 0, len(b.standard)+len(b.user))
 		all = append(all, b.standard...)
 		all = append(all, b.user...)
-		b.built = httpmw.Chain(b.mux, all...)
+		b.built = httpmw.Chain(http.HandlerFunc(b.dispatch), all...)
 	})
 
 	return b.built

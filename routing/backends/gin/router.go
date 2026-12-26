@@ -1,20 +1,20 @@
 // Package gin provides a routing.Backend built on gin-gonic/gin. gin uses
 // ":name" path parameters, so the "/users/{id}" patterns the routing layer
 // produces are rewritten to "/users/:id" at registration. gin keeps path
-// parameters on its own *gin.Context rather than the request context, so each
-// registered handler stashes them onto the request context where PathValue can
-// read them. The engine is set to match on the escaped path, so a
-// percent-escaped path value survives the round trip; the decoding gin would
-// otherwise do for itself is done in PathValue instead. The shared
-// observability, recovery, CORS, and OpenTelemetry middleware stack is applied
-// around the gin engine (which is itself an http.Handler), matching the chi
+// parameters on its own *gin.Context rather than the request context, so this
+// backend copies them onto the request context where PathValue can read them.
+// The engine is set to match on the escaped path, so a percent-escaped path value
+// survives the round trip; the decoding gin would otherwise do for itself is done
+// in PathValue instead. The shared observability, recovery, CORS, and
+// OpenTelemetry middleware stack is applied around the engine, matching the chi
 // backend's behavior; gin's own logger and recovery middleware are intentionally
-// not installed.
+// not installed. The engine only matches routes: see dispatch.
 package gin
 
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -35,6 +35,16 @@ var _ routing.Backend = (*Backend)(nil)
 // are stored so PathValue can retrieve them from a bare *http.Request.
 type paramsCtxKey struct{}
 
+// matchCtxKey is the private context key under which match hands a route the
+// *routeMatch to fill in.
+type matchCtxKey struct{}
+
+// routeMatch is the route the engine found for a request.
+type routeMatch struct {
+	handler http.Handler
+	params  gin.Params
+}
+
 // Backend is a gin-gonic/gin implementation of routing.Backend. Global
 // middleware is composed around the engine lazily in Handler; because the engine
 // is wrapped by reference, routes registered after the first Handler call are
@@ -47,6 +57,7 @@ type Backend struct {
 	engine   *gin.Engine
 	standard []func(http.Handler) http.Handler
 	user     []func(http.Handler) http.Handler
+	methods  httpmw.Methods
 	once     sync.Once
 	sealed   atomic.Bool
 }
@@ -93,6 +104,9 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	// alone.
 	engine.UnescapePathValues = false
 
+	// A path with a slash added or missing is a different path.
+	engine.RedirectTrailingSlash = false
+
 	return &Backend{
 		engine: engine,
 		standard: httpmw.Standard(o11y, &httpmw.StackConfig{
@@ -100,6 +114,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
 			ServiceName:            cfg.ServiceName,
 			ValidDomains:           cfg.ValidDomains,
+			SecurityHeaders:        o.securityHeaders,
+			RequestTimeout:         o.requestTimeout,
 			TrustedProxyHops:       o.trustedProxyHops,
 			EnableCORSForLocalhost: cfg.EnableCORSForLocalhost,
 			SilenceRouteLogging:    cfg.SilenceRouteLogging,
@@ -125,21 +141,72 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 }
 
 // Handle registers handler for method at pattern, rewriting the "{name}"
-// placeholders to gin's ":name" form. The gin path parameters are copied onto
-// the request context so PathValue can resolve them.
+// placeholders to gin's ":name" form. What the engine is given only reports that
+// it matched; dispatch runs the handler.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
 	b.engine.Handle(method, httpmw.ColonParams(pattern), func(c *gin.Context) {
-		req := c.Request
-		if len(c.Params) > 0 {
-			req = req.WithContext(context.WithValue(req.Context(), paramsCtxKey{}, c.Params))
+		if found, ok := c.Request.Context().Value(matchCtxKey{}).(*routeMatch); ok {
+			// Cloned, because the engine reuses the slice for the next request.
+			found.handler, found.params = handler, slices.Clone(c.Params)
 		}
-
-		handler.ServeHTTP(c.Writer, req)
 	})
+	b.methods.Add(method)
 }
 
+// match returns the route for the request's path under method, and whether there
+// is one. gin has no lookup to ask, so the engine is sent the request and
+// Handle's wrapper reports what it reached.
+func (b *Backend) match(req *http.Request, method string) (routeMatch, bool) {
+	var found routeMatch
+
+	lookup := req.WithContext(context.WithValue(req.Context(), matchCtxKey{}, &found))
+	lookup.Method = method
+	b.engine.ServeHTTP(discardResponse{}, lookup)
+
+	return found, found.handler != nil
+}
+
+// dispatch serves the route matching a request, or answers that there is none.
+//
+// The engine only does the matching. Left to run the handler, it would send a
+// 200 as soon as one returned without writing, ahead of the timeout middleware's
+// 504. Its HandleMethodNotAllowed is not used either, because the Allow header
+// can name a method the path has no route for: gin carries tree state over from
+// one method's lookup to the next.
+func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
+	found, ok := b.match(req, req.Method)
+	if !ok && req.Method == http.MethodHead {
+		// The handler still sees a HEAD request, and net/http discards the body
+		// it writes.
+		found, ok = b.match(req, http.MethodGet)
+	}
+
+	if !ok {
+		b.methods.Refuse(res, req, func(method string) bool {
+			_, served := b.match(req, method)
+
+			return served
+		})
+
+		return
+	}
+
+	if len(found.params) > 0 {
+		req = req.WithContext(context.WithValue(req.Context(), paramsCtxKey{}, found.params))
+	}
+
+	found.handler.ServeHTTP(res, req)
+}
+
+// discardResponse is the http.ResponseWriter the engine is given to match with.
+type discardResponse struct{}
+
+func (discardResponse) Header() http.Header         { return http.Header{} }
+func (discardResponse) Write(p []byte) (int, error) { return len(p), nil }
+func (discardResponse) WriteHeader(int)             {}
+
 // PathValue returns the named path parameter from the gin params stashed on the
-// request context by Handle, decoded. The engine matches on the escaped path, so
+// request context by dispatch, decoded. The engine matches on the escaped path, so
 // what it captured is an escaped segment.
 func (b *Backend) PathValue(req *http.Request, name string) string {
 	if params, ok := req.Context().Value(paramsCtxKey{}).(gin.Params); ok {
@@ -158,7 +225,7 @@ func (b *Backend) Handler() http.Handler {
 		all := make([]func(http.Handler) http.Handler, 0, len(b.standard)+len(b.user))
 		all = append(all, b.standard...)
 		all = append(all, b.user...)
-		b.built = httpmw.Chain(b.engine, all...)
+		b.built = httpmw.Chain(http.HandlerFunc(b.dispatch), all...)
 	})
 
 	return b.built
