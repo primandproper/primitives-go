@@ -25,10 +25,6 @@ type scopeHolder struct {
 type scopeCodec struct {
 	roundTrip func(t *rapid.T, in scopeHolder) scopeHolder
 	name      string
-	// blockedBy is the issue whose fix this codec's round trip waits on, or
-	// zero. The property is written and kept, so the fix turns it on by
-	// deleting this field rather than by remembering to write the test.
-	blockedBy int
 }
 
 var scopeCodecs = []scopeCodec{
@@ -45,8 +41,7 @@ var scopeCodecs = []scopeCodec{
 		},
 	},
 	{
-		name:      "yaml",
-		blockedBy: 105,
+		name: "yaml",
 		roundTrip: func(t *rapid.T, in scopeHolder) scopeHolder {
 			encoded, err := yaml.Marshal(in)
 			must.NoError(t, err)
@@ -61,8 +56,7 @@ var scopeCodecs = []scopeCodec{
 		// The cache's default codec, rather than a CBOR library called
 		// directly: what matters is whether a Scope survives being cached,
 		// and NewDefaultCodec is what moves if the default ever does.
-		name:      "cbor (cache default codec)",
-		blockedBy: 105,
+		name: "cbor (cache default codec)",
 		roundTrip: func(t *rapid.T, in scopeHolder) scopeHolder {
 			codec := cache.NewDefaultCodec[scopeHolder]()
 
@@ -88,10 +82,6 @@ func TestProperty_Scope_CodecRoundTrip(T *testing.T) {
 	for _, codec := range scopeCodecs {
 		T.Run(codec.name, func(t *testing.T) {
 			t.Parallel()
-
-			if codec.blockedBy != 0 {
-				t.Skipf("blocked by #%d", codec.blockedBy)
-			}
 
 			rapid.Check(t, func(rt *rapid.T) {
 				in := scopeHolder{Scope: gen.Scope().Draw(rt, "scope")}
@@ -143,5 +133,33 @@ func TestProperty_Scope_SQLRoundTrip(T *testing.T) {
 				test.NoError(rt, err)
 			}
 		})
+	})
+}
+
+// TestProperty_Scope_UnmarshalBinary checks that whatever UnmarshalBinary
+// accepts is exactly what MarshalBinary writes for the scope it returned, and
+// that whatever it refuses leaves the scope alone.
+func TestProperty_Scope_UnmarshalBinary(T *testing.T) {
+	T.Parallel()
+
+	rapid.Check(T, func(rt *rapid.T) {
+		// The tag is drawn separately so that valid ones come up often.
+		data := append(
+			rapid.SliceOfN(rapid.ByteRange(0, 4), 0, 1).Draw(rt, "tag"),
+			rapid.SliceOfN(rapid.Byte(), 0, 8).Draw(rt, "owner")...,
+		)
+
+		before := tenancy.Of("before")
+		scope := before
+
+		if err := scope.UnmarshalBinary(data); err != nil {
+			test.EqOp(rt, before, scope)
+
+			return
+		}
+
+		encoded, err := scope.MarshalBinary()
+		must.NoError(rt, err)
+		test.Eq(rt, data, encoded)
 	})
 }
