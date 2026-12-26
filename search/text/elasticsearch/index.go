@@ -12,6 +12,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
@@ -79,7 +80,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 
 	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "indexing value")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "indexing value")
 	}
 
 	sm.circuitBreaker.Succeeded()
@@ -98,7 +99,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 		return nil, op.Error(circuitbreaking.ErrCircuitBroken, "searching index")
 	}
 
-	op.Set(keys.SearchQueryKey, req.Query)
+	op.Set(keys.SearchQueryLengthKey, len(req.Query))
 
 	if req.Query == "" {
 		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
@@ -191,7 +192,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 		// decoded and thrown away in favor of res.Warnings(), a slice that is
 		// empty on almost every error. What came back was an error whose whole
 		// message was the empty string.
-		return nil, op.Error(decodeErrorBody(res.Body, res.Status()), "querying elasticsearch")
+		return nil, op.Error(decodeErrorBody(res.Body, res.Status(), append(backenderr.FilterStrings(req.Filter), req.Query)...), "querying elasticsearch")
 	}
 
 	// Read before it is decoded, because the two failures say different things: a
@@ -253,17 +254,22 @@ type errorResponse struct {
 // them. A body that will not decode is reported as such rather than swallowed,
 // because "the cluster answered something this client cannot read" is itself
 // worth knowing.
-func decodeErrorBody(body io.Reader, status string) error {
+//
+// What it quotes is bounded, and rid of searched: a reason can repeat the value that
+// would not parse.
+func decodeErrorBody(body io.Reader, status string, searched ...string) error {
 	var decoded errorResponse
 	if err := json.NewDecoder(body).Decode(&decoded); err != nil {
 		return platformerrors.Wrapf(err, "elasticsearch responded %s with an undecodable body", status)
 	}
 
+	errType, reason := backenderr.Text(decoded.Error.Type), backenderr.Text(decoded.Error.Reason, searched...)
+
 	switch {
-	case decoded.Error.Type != "" && decoded.Error.Reason != "":
-		return platformerrors.Newf("elasticsearch responded %s: %s: %s", status, decoded.Error.Type, decoded.Error.Reason)
-	case decoded.Error.Reason != "":
-		return platformerrors.Newf("elasticsearch responded %s: %s", status, decoded.Error.Reason)
+	case errType != "" && reason != "":
+		return platformerrors.Newf("elasticsearch responded %s: %s: %s", status, errType, reason)
+	case reason != "":
+		return platformerrors.Newf("elasticsearch responded %s: %s", status, reason)
 	default:
 		return platformerrors.Newf("elasticsearch responded %s", status)
 	}
@@ -302,7 +308,7 @@ func (sm *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 
 	if res.IsError() {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "wiping index")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "wiping index")
 	}
 
 	sm.circuitBreaker.Succeeded()
@@ -352,7 +358,7 @@ func (sm *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 	// failed delete would count as a success and leave the document in place.
 	if res.IsError() {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "deleting from elasticsearch")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "deleting from elasticsearch")
 	}
 
 	op.Logger().Debug("removed from index")

@@ -281,7 +281,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 		test.SliceLen(t, 1, cb.SucceededCalls())
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.SearchQueryKey: "test",
+			keys.SearchQueryLengthKey: len("test"),
 		})
 	})
 

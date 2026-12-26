@@ -69,7 +69,14 @@ const (
 	// where credentials travel.
 	URLQueryKeysKey = "url.query_keys"
 	// SearchQueryKey is the standard key for referring to a search query parameter value.
+	// Nothing in this module records under it: people search for names and email
+	// addresses. Use SearchQueryLengthKey for text a user typed.
 	SearchQueryKey = "search_query"
+	// SearchQueryLengthKey is the standard key for the length, in bytes, of a search query.
+	SearchQueryLengthKey = "search_query.length"
+	// SearchFilterShapeKey is the standard key for the fields and operators of a search
+	// filter, without the values it compares them with.
+	SearchFilterShapeKey = "search_filter.shape"
 	// UserAgentOSKey is the standard key for referring to a user agent's OS.
 	UserAgentOSKey = "os"
 	// UserAgentBotKey is the standard key for referring to a user agent's bot status.

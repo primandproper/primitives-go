@@ -11,10 +11,18 @@ import (
 )
 
 // resourceOptions returns the detectors every pillar's resource is built from.
+//
+// The process attributes are named one by one because resource.WithProcess also adds the
+// command line, which is where a credential passed as a flag is, along with the
+// executable's path and the process's owner.
 func resourceOptions(serviceName string) []resource.Option {
 	options := []resource.Option{
 		resource.WithFromEnv(),
-		resource.WithProcess(),
+		resource.WithProcessPID(),
+		resource.WithProcessExecutableName(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithProcessRuntimeDescription(),
 		resource.WithTelemetrySDK(),
 		resource.WithHost(),
 		resource.WithOSType(),
