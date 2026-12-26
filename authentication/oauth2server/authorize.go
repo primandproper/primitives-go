@@ -247,9 +247,10 @@ func (s *Server) resolveAuthorizeRequest(ctx context.Context, query url.Values) 
 			"redirect_uri is required", platformerrors.ErrEmptyInputParameter)
 	}
 
-	// Exact, byte for byte. Not a prefix, not "same host", not "ignoring the
-	// query string" — every one of those has been somebody's takeover.
-	if !slices.Contains(client.RedirectURIs, redirectURI) {
+	// Exact, byte for byte, except for the port of a loopback IP literal. The
+	// URI carried forward is the one requested, port included, so the code is
+	// bound to it and /token compares against it with no exception at all.
+	if !redirectURIRegistered(client.RedirectURIs, redirectURI) {
 		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest,
 			"redirect_uri is not registered for this client", ErrInvalidRedirectURI)
 	}
@@ -411,7 +412,7 @@ func (s *Server) redirect(res http.ResponseWriter, req *http.Request, redirectUR
 	target, err := url.Parse(redirectURI)
 	if err != nil {
 		// Unreachable in practice: this URI was validated at registration and
-		// matched exactly at /authorize. If it somehow is not parseable, the
+		// matched at /authorize, where only a loopback port may differ. If it somehow is not parseable, the
 		// browser is the only place left to say so, and it must not be a
 		// redirect to an unparsed string.
 		http.Error(res, "invalid redirect_uri", http.StatusBadRequest)
@@ -431,7 +432,7 @@ func (s *Server) redirect(res http.ResponseWriter, req *http.Request, redirectUR
 	// 302 rather than 303: this is what every OAuth client expects, and the
 	// response has no body a GET-after-POST would be avoiding.
 	res.Header().Set("Cache-Control", "no-store")
-	//nolint:gosec // G710: redirectURI was exact-matched against the client's registered set before this request was authorized.
+	//nolint:gosec // G710: redirectURI was matched by redirectURIRegistered against the client's registered set before this request was authorized.
 	http.Redirect(res, req, target.String(), http.StatusFound)
 }
 
