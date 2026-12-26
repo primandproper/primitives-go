@@ -82,6 +82,22 @@ type (
 		CurrentPeriodStart *time.Time
 		CurrentPeriodEnd   *time.Time
 
+		// GracePeriodEnd is when the store's grace period for a failed renewal
+		// runs out, in UTC, and is nil where the delivery did not report one.
+		//
+		// Nil says nothing about whether a grace period exists. RevenueCat
+		// reports the boundary on BILLING_ISSUE only, and not for every store,
+		// while the CANCELLATION it sends for the same failure never carries
+		// it — and the two can arrive in either order. A consumer storing this
+		// therefore keeps the value it has when a SubscriptionStatusPastDue
+		// delivery reports none, and discards it once the status moves on.
+		// Stripe has no such field, so it is always nil there.
+		//
+		// It is not an instruction to revoke. The provider sends an event when
+		// access ends, and that is what moves Status to
+		// SubscriptionStatusCanceled.
+		GracePeriodEnd *time.Time
+
 		// ID is the provider's subscription identifier.
 		ID string
 

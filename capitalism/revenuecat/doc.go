@@ -53,8 +53,8 @@ and lands on SubscriptionState.ProductID. RevenueCat has no price object to put
 beside it, so SubscriptionState.PriceID is always empty here; a consumer whose
 catalog is keyed on prices maps a store product onto one of its own.
 
-Two of RevenueCat's folds do not fall out of the type alone, and both are
-applied on top of the table:
+Some of RevenueCat's folds do not fall out of the type alone, and are applied on
+top of the table:
 
   - A purchase or renewal inside a free trial is period_type TRIAL, and lands
     on capitalism.SubscriptionStatusTrialing rather than Active. The other
@@ -64,8 +64,15 @@ applied on top of the table:
   - CANCELLATION does not mean access ended. RevenueCat reports it when
     auto-renew is switched off, and the subscriber keeps what they paid for
     until EXPIRATION arrives; the exceptions are the cancel_reason values that
-    do end it now — a refund, a developer cancellation, a store cancellation
-    after a billing failure. See cancellationsThatEndAccess.
+    do end it now — a refund, a developer cancellation. See
+    cancellationsThatEndAccess.
+
+  - CANCELLATION with cancel_reason BILLING_ERROR is a failed renewal, and lands
+    on capitalism.SubscriptionStatusPastDue. RevenueCat sends it together with
+    BILLING_ISSUE as soon as the charge fails, in either order, and the
+    subscriber keeps access through any grace period; EXPIRATION is what says it
+    ran out. BILLING_ISSUE alone may carry grace_period_expiration_at_ms, which
+    lands on SubscriptionState.GracePeriodEnd; see that field on storing it.
 
 An event type this package has never seen is reported as
 capitalism.SubscriptionStatusUnknown with the type in ProviderStatus, and
@@ -80,6 +87,14 @@ module has one implementation of the t=…,v1= format that Stripe published and
 RevenueCat adopted. RevenueCat also offers a dashboard-configured Authorization
 header, which proves the sender knew a secret and says nothing about the body
 it arrived with; only the signed mode is implemented, and turning it on is a
-toggle on the same dashboard page.
+toggle on the same dashboard page. The scheme is documented under "Webhook
+Signature Verification (HMAC)":
+https://www.revenuecat.com/docs/integrations/webhooks#webhook-signature-verification-hmac
+
+RevenueCat rotates signing secrets with no overlap window: rotating one in the
+dashboard invalidates the old secret immediately. Deliveries fail verification
+from then until the new secret is deployed here, so deploy it promptly.
+RevenueCat retries a failed delivery on a limited schedule and signs each attempt
+afresh; one that exhausts its retries has to be resent from the dashboard.
 */
 package revenuecat
