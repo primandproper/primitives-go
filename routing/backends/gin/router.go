@@ -160,6 +160,8 @@ func (b *Backend) match(req *http.Request, method string) (routeMatch, bool) {
 // can name a method the path has no route for: gin carries tree state over from
 // one method's lookup to the next.
 func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
+	req = httpmw.Rooted(req)
+
 	found, ok := b.match(req, req.Method)
 	if !ok && req.Method == http.MethodHead {
 		// The handler still sees a HEAD request, and net/http discards the body

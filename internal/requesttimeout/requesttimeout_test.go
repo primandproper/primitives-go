@@ -2,6 +2,7 @@ package requesttimeout
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -105,5 +106,30 @@ func TestReplace(T *testing.T) {
 		}))))
 
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/", http.NoBody))
+	})
+
+	T.Run("the cause is the client's, not the replaced timeout's", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, disconnect := context.WithCancelCause(t.Context())
+			gone := errors.New("client went away")
+
+			h := Limit(time.Minute)(withValue(Replace(0)(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				derived, cancel := context.WithCancel(req.Context())
+				defer cancel()
+
+				time.Sleep(time.Hour)
+				test.NoError(t, context.Cause(req.Context()))
+
+				disconnect(gone)
+				<-derived.Done()
+
+				test.ErrorIs(t, context.Cause(req.Context()), gone)
+				test.ErrorIs(t, context.Cause(derived), gone)
+			}))))
+
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/", http.NoBody))
+		})
 	})
 }

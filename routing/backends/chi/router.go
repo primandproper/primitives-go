@@ -109,6 +109,7 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 func (b *Backend) resolve(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		rctx := chi.RouteContext(req.Context())
+		req = httpmw.Rooted(req)
 		rctx.RoutePath = pathvalues.Canonical(escapedRoutePath(req, rctx))
 
 		if req.Method == http.MethodHead && !b.serves(rctx, http.MethodHead) && b.serves(rctx, http.MethodGet) {

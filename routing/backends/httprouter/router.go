@@ -116,6 +116,7 @@ func (b *Backend) PathValue(req *http.Request, name string) string {
 // URL.Path — already decoded — and has no raw-path setting of any kind. It is
 // not used at all, which also leaves out its redirects and its OPTIONS replies.
 func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
+	req = httpmw.Rooted(req)
 	path := httpmw.ColonPath(req)
 
 	handle, params, _ := b.router.Lookup(req.Method, path)

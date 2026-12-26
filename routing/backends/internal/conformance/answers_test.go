@@ -209,6 +209,33 @@ func TestBackend_AnswersForARewrittenPath(T *testing.T) {
 	}
 }
 
+// TestBackend_EmptyRewrittenPath checks that a path middleware leaves empty is
+// the root.
+func TestBackend_EmptyRewrittenPath(T *testing.T) {
+	T.Parallel()
+
+	for _, impl := range implementations {
+		T.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := impl.newBackend(t.Name())
+			b.Use(func(next http.Handler) http.Handler { return http.StripPrefix("/v1", next) })
+			b.Handle(http.MethodGet, "/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+			for method, status := range map[string]int{
+				http.MethodGet:  http.StatusOK,
+				http.MethodHead: http.StatusOK,
+				http.MethodPost: http.StatusMethodNotAllowed,
+			} {
+				rec := httptest.NewRecorder()
+				b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, "/v1", http.NoBody))
+
+				test.EqOp(t, status, rec.Code, test.Sprint(method))
+			}
+		})
+	}
+}
+
 // TestBackend_AllowIsNotCarriedOver covers a static route beside a parameter,
 // which only some of the libraries accept, so httprouter is left out. gin's own
 // Allow header lists POST here, for a path that has no POST route.

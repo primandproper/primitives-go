@@ -27,8 +27,16 @@ type replacementContext struct {
 	values context.Context //nolint:containedctx // read only for its values.
 }
 
-// Value implements context.Context.
-func (c replacementContext) Value(key any) any { return c.values.Value(key) }
+// Value implements context.Context. values has to be detached from its own
+// cancellation, because the context package looks up what canceled a context as
+// a value: context.Cause would otherwise blame the timeout that was dropped.
+func (c replacementContext) Value(key any) any {
+	if value := c.values.Value(key); value != nil {
+		return value
+	}
+
+	return c.Context.Value(key)
+}
 
 // Limit builds a middleware that cancels a request's context after d, and
 // answers 504 if the handler then returns without having responded. A d of zero
@@ -65,7 +73,7 @@ func withoutTimeout(ctx context.Context) context.Context {
 
 	outer.replaced.Store(true)
 
-	return replacementContext{Context: outer.base, values: ctx}
+	return replacementContext{Context: outer.base, values: context.WithoutCancel(ctx)}
 }
 
 func serve(base context.Context, d time.Duration, next http.Handler, res http.ResponseWriter, req *http.Request) {

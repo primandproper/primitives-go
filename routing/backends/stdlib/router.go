@@ -8,10 +8,15 @@
 // ServeMux also redirects, and treats a pattern ending in a slash as a prefix.
 // Neither is what the other backends do, so a pattern here matches exactly and
 // dispatch answers what no pattern matched.
+//
+// One difference is left: ServeMux does not match "{name}" to a segment that is
+// only an escaped slash, so "/things/%2F" is a 404 here.
 package stdlib
 
 import (
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,13 +40,14 @@ var _ routing.Backend = (*Backend)(nil)
 // standard library mux can depend on that choice rather than on the seam every
 // router backend shares.
 type Backend struct {
-	built    http.Handler
-	mux      *http.ServeMux
-	standard []func(http.Handler) http.Handler
-	user     []func(http.Handler) http.Handler
-	methods  httpmw.Methods
-	once     sync.Once
-	sealed   atomic.Bool
+	built     http.Handler
+	mux       *http.ServeMux
+	catchAlls *http.ServeMux // the catch-all routes again; see match.
+	standard  []func(http.Handler) http.Handler
+	user      []func(http.Handler) http.Handler
+	methods   httpmw.Methods
+	once      sync.Once
+	sealed    atomic.Bool
 }
 
 // NewBackend constructs a net/http-backed routing.Backend with the standard
@@ -60,7 +66,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	o11y := observability.NewObserver("router", logging.EnsureLogger(o.logger), tracerProvider)
 
 	return &Backend{
-		mux: http.NewServeMux(),
+		mux:       http.NewServeMux(),
+		catchAlls: http.NewServeMux(),
 		standard: httpmw.Standard(o11y, &httpmw.StackConfig{
 			TracerProvider:         tracerProvider,
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
@@ -97,6 +104,12 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 // from the redirect and error handlers ServeMux makes up.
 type route struct{ http.Handler }
 
+// catchAllRE matches the "{name...}" that ends a catch-all pattern.
+var catchAllRE = regexp.MustCompile(`\{([^{}/]+)\.{3}\}$`)
+
+// catchAllRest names the wildcard Handle adds to a catch-all pattern.
+const catchAllRest = "routing_catch_all_rest"
+
 // Handle registers handler for method at pattern, using net/http's native
 // "METHOD /path/{name}" pattern syntax. A pattern ending in a slash matches only
 // that path; "/path/{rest...}" matches everything beneath it.
@@ -105,14 +118,77 @@ func (b *Backend) Handle(method, pattern string, handler http.Handler) {
 		pattern += "{$}"
 	}
 
-	b.mux.Handle(method+" "+pattern, route{handler})
+	pattern = method + " " + pattern
+
+	b.mux.Handle(pattern, route{handler})
 	b.methods.Add(method)
+
+	if name := catchAllRE.FindStringSubmatch(pattern); name != nil {
+		split := catchAllRE.ReplaceAllString(pattern, "{$1}/{"+catchAllRest+"...}")
+		b.catchAlls.Handle(split, route{rejoined(pattern, name[1], handler)})
+	}
 }
 
-// serves reports whether a registered route, rather than a redirect to one,
-// matches req.
-func (b *Backend) serves(req *http.Request) bool {
-	handler, _ := b.mux.Handler(req)
+// rejoined adapts handler to being served by catchAlls. It undoes what slashed
+// did to the path and what Handle did to the pattern, so handler sees the request
+// that mux would have given it.
+func rejoined(pattern, name string, handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		value := req.PathValue(name) + "/" + req.PathValue(catchAllRest)
+		req.SetPathValue(name, strings.TrimSuffix(value, "/"))
+		req.Pattern = pattern
+
+		original := *req.URL
+		original.Path = strings.TrimSuffix(original.Path, "/")
+		original.RawPath = strings.TrimSuffix(original.RawPath, "/")
+		req.URL = &original
+
+		handler.ServeHTTP(res, req)
+	})
+}
+
+// slashed returns a copy of req with a slash added to its path.
+func slashed(req *http.Request) *http.Request {
+	out := new(http.Request)
+	*out = *req
+	out.URL = new(url.URL)
+	*out.URL = *req.URL
+
+	out.URL.Path += "/"
+	if out.URL.RawPath != "" {
+		out.URL.RawPath += "/"
+	}
+
+	return out
+}
+
+// match returns the mux with a registered route for req, and the request to give
+// it, or a nil mux when there is no route.
+//
+// ServeMux would sooner redirect "/docs" to a registered "/docs/" than serve it
+// from "/{path...}", and has no setting for that. It never redirects a path that
+// ends in a slash, so catchAlls holds each "/docs/{rest...}" as
+// "/docs/{rest}/{more...}" and is asked for the path with a slash added. "/docs/"
+// then matches what "/docs" should: "/{path...}", but not "/docs/{rest...}",
+// which needs something beneath it.
+func (b *Backend) match(req *http.Request) (*http.ServeMux, *http.Request) {
+	if hasRoute(b.mux, req) {
+		return b.mux, req
+	}
+
+	if !strings.HasSuffix(req.URL.EscapedPath(), "/") {
+		if lookup := slashed(req); hasRoute(b.catchAlls, lookup) {
+			return b.catchAlls, lookup
+		}
+	}
+
+	return nil, nil
+}
+
+// hasRoute reports whether a registered route, rather than a redirect to one,
+// matches req in mux.
+func hasRoute(mux *http.ServeMux, req *http.Request) bool {
+	handler, _ := mux.Handler(req)
 	_, ok := handler.(route)
 
 	return ok
@@ -120,8 +196,10 @@ func (b *Backend) serves(req *http.Request) bool {
 
 // dispatch serves the route matching a request, or answers that there is none.
 func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
-	if b.serves(req) {
-		b.mux.ServeHTTP(res, req)
+	req = httpmw.Rooted(req)
+
+	if mux, matched := b.match(req); mux != nil {
+		mux.ServeHTTP(res, matched)
 
 		return
 	}
@@ -130,7 +208,9 @@ func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
 		probe := *req
 		probe.Method = method
 
-		return b.serves(&probe)
+		mux, _ := b.match(&probe)
+
+		return mux != nil
 	})
 }
 
