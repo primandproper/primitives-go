@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -419,7 +420,7 @@ func Test_provideStdLibHTTPServer(T *testing.T) {
 		test.EqOp(t, writeTimeout, srv.WriteTimeout)
 		test.EqOp(t, idleTimeout, srv.IdleTimeout)
 		test.NotNil(t, srv.TLSConfig)
-		test.EqOp(t, uint16(tls.VersionTLS12), srv.TLSConfig.MinVersion)
+		test.EqOp(t, uint16(tls.VersionTLS13), srv.TLSConfig.MinVersion)
 		test.SliceContains(t, srv.TLSConfig.CurvePreferences, tls.X25519MLKEM768)
 		test.SliceContains(t, srv.TLSConfig.CurvePreferences, tls.X25519)
 	})
@@ -522,5 +523,108 @@ func TestAPIServer_Addr(T *testing.T) {
 		addr, err := srv.Addr(ctx)
 		test.Nil(t, addr)
 		test.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestServer_tlsPolicy(T *testing.T) {
+	T.Parallel()
+
+	// dial handshakes with a served TLS server as the given client, and reports
+	// what was negotiated.
+	dial := func(t *testing.T, cfg *Config, clientConfig *tls.Config) (tls.ConnectionState, error) {
+		t.Helper()
+
+		cfg.SSLCertificateFile, cfg.SSLCertificateKeyFile = generateTestTLSCerts(t)
+
+		srv, err := NewHTTPServer(t.Context(), cfg, testRouter(t))
+		must.NoError(t, err)
+
+		go func() { _ = srv.Serve(t.Context()) }()
+		t.Cleanup(func() { _ = srv.httpServer.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		addr, err := srv.Addr(ctx)
+		must.NoError(t, err)
+
+		tcp, ok := addr.(*net.TCPAddr)
+		must.True(t, ok)
+
+		clientConfig.InsecureSkipVerify = true // the certificate is not what is under test
+		clientConfig.NextProtos = []string{"h2"}
+
+		conn, err := (&tls.Dialer{Config: clientConfig}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(tcp.Port)))
+		if err != nil {
+			return tls.ConnectionState{}, err
+		}
+		defer func() { _ = conn.Close() }()
+
+		tlsConn, ok := conn.(*tls.Conn)
+		must.True(t, ok)
+
+		return tlsConn.ConnectionState(), nil
+	}
+
+	T.Run("a default client negotiates TLS 1.3 and a post-quantum key exchange", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{}, &tls.Config{})
+
+		must.NoError(t, err)
+		test.EqOp(t, uint16(tls.VersionTLS13), state.Version)
+		test.EqOp(t, tls.X25519MLKEM768, state.CurveID)
+	})
+
+	T.Run("a classical-only client still connects", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{}, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}})
+
+		must.NoError(t, err)
+		test.EqOp(t, tls.X25519, state.CurveID)
+	})
+
+	T.Run("a TLS 1.2 client is refused", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := dial(t, &Config{}, &tls.Config{MaxVersion: tls.VersionTLS12})
+
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "protocol version")
+	})
+
+	T.Run("AllowTLS12 admits a TLS 1.2 client", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{AllowTLS12: true}, &tls.Config{MaxVersion: tls.VersionTLS12})
+
+		must.NoError(t, err)
+		test.EqOp(t, uint16(tls.VersionTLS12), state.Version)
+		// The test certificate is ECDSA, so these are the listed suites it can use.
+		test.SliceContains(t, []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		}, state.CipherSuite)
+	})
+
+	T.Run("RequirePostQuantumKeyExchange refuses a classical-only client", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := dial(t, &Config{RequirePostQuantumKeyExchange: true}, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}})
+
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "handshake failure")
+	})
+
+	T.Run("RequirePostQuantumKeyExchange admits a client with a hybrid", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{RequirePostQuantumKeyExchange: true},
+			&tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}})
+
+		must.NoError(t, err)
+		test.EqOp(t, tls.X25519MLKEM768, state.CurveID)
 	})
 }

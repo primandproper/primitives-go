@@ -78,6 +78,18 @@ type (
 		ShutdownTimeout config.Duration `env:"SHUTDOWN_TIMEOUT" json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty"`
 
 		Port uint16 `env:"PORT" json:"port,omitempty" yaml:"port,omitempty"`
+
+		// AllowTLS12 lowers the TLS floor from 1.3 to 1.2. It exists for a load
+		// balancer that cannot speak TLS 1.3 to its backends, such as an AWS
+		// Application Load Balancer with no HTTPS listener on a TLS 1.3 security
+		// policy. It cannot be combined with RequirePostQuantumKeyExchange.
+		AllowTLS12 bool `env:"ALLOW_TLS12" json:"allowTLS12,omitempty" yaml:"allowTLS12,omitempty"`
+
+		// RequirePostQuantumKeyExchange refuses a TLS client that offers no hybrid
+		// post-quantum key exchange, rather than falling back to a classical one.
+		// It is for a deployment that controls both ends. Like AllowTLS12 it
+		// shapes TLS where it is served, and does not turn TLS on.
+		RequirePostQuantumKeyExchange bool `env:"REQUIRE_POST_QUANTUM_KEY_EXCHANGE" json:"requirePostQuantumKeyExchange,omitempty" yaml:"requirePostQuantumKeyExchange,omitempty"`
 	}
 
 	Server struct {
@@ -162,7 +174,10 @@ func NewGRPCServer(
 
 		// No client certificate is requested: this is server authentication,
 		// not mutual TLS.
-		tlsConfig := tlspolicy.ServerConfig()
+		tlsConfig := tlspolicy.ServerConfig(tlspolicy.Options{
+			AllowTLS12:                    resolved.AllowTLS12,
+			RequirePostQuantumKeyExchange: resolved.RequirePostQuantumKeyExchange,
+		})
 		tlsConfig.Certificates = []tls.Certificate{serverCert}
 
 		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
