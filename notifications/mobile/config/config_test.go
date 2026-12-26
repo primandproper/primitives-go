@@ -101,7 +101,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: "x", KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: "x", KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      nil,
 		}
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -113,7 +113,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := &Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{},
 		}
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -188,7 +188,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := Config{
 			Provider: ProviderAPNs,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      nil,
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
@@ -205,7 +205,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: filepath.Join(t.TempDir(), "nonexistent.p8"), KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: filepath.Join(t.TempDir(), "nonexistent.p8"), KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
@@ -219,7 +219,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{CredentialsPath: filepath.Join(t.TempDir(), "nonexistent.json")},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
@@ -275,7 +275,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		credsPath := createTestFCMCredsFile(t)
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{CredentialsPath: credsPath},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))

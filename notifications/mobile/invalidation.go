@@ -7,8 +7,9 @@ import (
 )
 
 // ErrTokenInvalid marks a send that failed because the device token will never
-// receive another notification: the app was uninstalled, the token was reissued,
-// or it was minted for a different application entirely.
+// receive another notification: the app was uninstalled, the token was reissued
+// or expired, it was never well formed, or, on FCM, it was minted for a
+// different Firebase project.
 //
 // It is a sentinel wrapped around the provider's own error rather than a
 // replacement for it, so a caller reads errors.Is for the classification and

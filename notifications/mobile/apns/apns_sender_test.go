@@ -21,6 +21,7 @@ import (
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"github.com/sideshow/apns2"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -41,6 +42,7 @@ func createTestSenderWithTransport(t *testing.T, fn roundTripFunc) (*Sender, *ob
 		KeyID:       "KEY123",
 		TeamID:      "TEAM123",
 		BundleID:    "com.example.app",
+		Environment: EnvironmentSandbox,
 	}
 	sender, err := NewSender(t.Context(), cfg)
 	must.NoError(t, err)
@@ -90,10 +92,10 @@ func TestNewSender(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			KeyID:      "KEY123",
-			TeamID:     "TEAM123",
-			BundleID:   "com.example.app",
-			Production: false,
+			KeyID:       "KEY123",
+			TeamID:      "TEAM123",
+			BundleID:    "com.example.app",
+			Environment: EnvironmentSandbox,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		test.Nil(t, sender)
@@ -109,7 +111,7 @@ func TestNewSender(T *testing.T) {
 			AuthKeyPath: p8Path,
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
-			Production:  false,
+			Environment: EnvironmentSandbox,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		test.Nil(t, sender)
@@ -125,7 +127,7 @@ func TestNewSender(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
-			Production:  false,
+			Environment: EnvironmentSandbox,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		test.Nil(t, sender)
@@ -141,6 +143,7 @@ func TestNewSender(T *testing.T) {
 			AuthKeyPath: p8Path,
 			KeyID:       "KEY123",
 			BundleID:    "com.example.app",
+			Environment: EnvironmentSandbox,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		test.Nil(t, sender)
@@ -172,7 +175,7 @@ func TestNewSender(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
-			Production:  false,
+			Environment: EnvironmentSandbox,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		must.NoError(t, err)
@@ -189,12 +192,55 @@ func TestNewSender(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
-			Production:  true,
+			Environment: EnvironmentProduction,
 		}
 		sender, err := NewSender(t.Context(), cfg)
 		must.NoError(t, err)
 		must.NotNil(t, sender)
 		test.EqOp(t, "com.example.app", sender.topic)
+	})
+
+	T.Run("environment selects the gateway", func(t *testing.T) {
+		t.Parallel()
+
+		p8Path := createTestP8File(t)
+
+		for environment, host := range map[string]string{
+			EnvironmentProduction: apns2.HostProduction,
+			EnvironmentSandbox:    apns2.HostDevelopment,
+		} {
+			sender, err := NewSender(t.Context(), &Config{
+				AuthKeyPath: p8Path,
+				KeyID:       "KEY123",
+				TeamID:      "TEAM123",
+				BundleID:    "com.example.app",
+				Environment: environment,
+			})
+			must.NoError(t, err)
+			test.EqOp(t, host, sender.client.Host, test.Sprintf("%q", environment))
+		}
+	})
+
+	T.Run("with a missing or unknown environment", func(t *testing.T) {
+		t.Parallel()
+
+		p8Path := createTestP8File(t)
+
+		for environment, message := range map[string]string{
+			"":     "environment: cannot be blank",
+			"prod": "environment: must be a valid value",
+		} {
+			sender, err := NewSender(t.Context(), &Config{
+				AuthKeyPath: p8Path,
+				KeyID:       "KEY123",
+				TeamID:      "TEAM123",
+				BundleID:    "com.example.app",
+				Environment: environment,
+			})
+			test.Nil(t, sender)
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), message)
+		}
 	})
 
 	T.Run("with send counter creation error", func(t *testing.T) {
@@ -206,6 +252,7 @@ func TestNewSender(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
+			Environment: EnvironmentSandbox,
 		}
 
 		mp := &metricsmock.ProviderMock{
@@ -232,6 +279,7 @@ func TestNewSender(T *testing.T) {
 			KeyID:       "KEY123",
 			TeamID:      "TEAM123",
 			BundleID:    "com.example.app",
+			Environment: EnvironmentSandbox,
 		}
 
 		mp := &metricsmock.ProviderMock{
@@ -253,6 +301,34 @@ func TestNewSender(T *testing.T) {
 		test.StrContains(t, err.Error(), "creating error counter")
 
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
+	})
+
+	T.Run("with token mismatch counter creation error", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			AuthKeyPath: createTestP8File(t),
+			KeyID:       "KEY123",
+			TeamID:      "TEAM123",
+			BundleID:    "com.example.app",
+			Environment: EnvironmentSandbox,
+		}
+
+		mp := &metricsmock.ProviderMock{
+			NewInt64CounterFunc: func(counterName string, _ ...metric.Int64CounterOption) (metrics.Int64Counter, error) {
+				if counterName == o11yName+"_token_mismatches" {
+					return (*metrics.Int64CounterImpl)(nil), errors.New("counter error")
+				}
+				return (*metrics.Int64CounterImpl)(nil), nil
+			},
+		}
+
+		sender, err := NewSender(t.Context(), cfg, WithMetricsProvider(mp))
+		test.Nil(t, sender)
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "creating token mismatch counter")
+
+		test.SliceLen(t, 3, mp.NewInt64CounterCalls())
 	})
 }
 
@@ -343,7 +419,7 @@ func TestSender_Send_rejectsInvalidDeviceToken(T *testing.T) {
 		KeyID:       "KEY123",
 		TeamID:      "TEAM123",
 		BundleID:    "com.example.app",
-		Production:  false,
+		Environment: EnvironmentSandbox,
 	}
 	sender, err := NewSender(T.Context(), cfg)
 	must.NoError(T, err)

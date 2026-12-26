@@ -128,9 +128,8 @@ func (s *Sender) Send(ctx context.Context, deviceToken, title, body string) erro
 // tokenIsDead reports whether an FCM failure means the registration token will
 // never accept another notification.
 //
-// Two of the SDK's classifications rather than every 4xx, and the line is the
-// same one the APNs sibling draws: the token is what Firebase is refusing, not
-// the request around it.
+// Two of the SDK's classifications rather than every 4xx, and the line is
+// drawn where the token is what Firebase is refusing, not the request around it.
 //
 //   - UNREGISTERED: the app is gone from the device, or the token was reissued.
 //   - SENDER_ID_MISMATCH: the token was minted for a different Firebase project.
