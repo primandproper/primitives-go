@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,12 +225,10 @@ func TestNotifier_AcceptConnection(T *testing.T) {
 		n, err := NewNotifier(&Config{})
 		must.NoError(t, err)
 
-		// Each connection gets its own member ID. The manager keys streams on
-		// (channel, member), so with one shared ID a disconnecting handler's
-		// Remove can land after its successor's Add and deregister it, leaving
-		// that client waiting for an event that will never come.
+		// Every connection shares a member ID, so each one is a reconnect racing
+		// its predecessor's cleanup.
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = n.AcceptConnection(w, r, "test-channel", r.URL.Query().Get("member"))
+			_ = n.AcceptConnection(w, r, "test-channel", "member-1")
 		}))
 		defer server.Close()
 
@@ -250,12 +248,12 @@ func TestNotifier_AcceptConnection(T *testing.T) {
 			}
 		}()
 
-		for i := range 200 {
+		for range 200 {
 			// The timeout only bounds a client that never sees an event: it gives
 			// up and the loop moves on, rather than hanging the run.
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 
-			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"?member=member-"+strconv.Itoa(i), http.NoBody)
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, http.NoBody)
 			must.NoError(t, reqErr)
 
 			resp, doErr := http.DefaultClient.Do(req)
@@ -287,3 +285,149 @@ func TestNotifier_Close(T *testing.T) {
 		test.NoError(t, n.Close())
 	})
 }
+
+// connect opens an SSE connection and returns once the notifier has it registered.
+func connect(t *testing.T, n *Notifier, url string, want int) *http.Response {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	must.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	waitForStreams(t, n, want)
+
+	return resp
+}
+
+func waitForStreams(t *testing.T, n *Notifier, want int) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for n.manager.GetStreamCount(t.Context(), "test-channel") != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("never reached %d registered streams", want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestNotifier_multipleConnectionsPerMember(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closing one leaves the other receiving", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			test.NoError(t, n.AcceptConnection(w, r, "test-channel", "member-1"))
+		}))
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { _ = n.Close() })
+
+		first := connect(t, n, server.URL, 1)
+		second := connect(t, n, server.URL, 2)
+		secondReader := bufio.NewReader(second.Body)
+
+		must.NoError(t, n.Publish(t.Context(), "test-channel", &async.Event{Type: "one"}))
+		line, err := bufio.NewReader(first.Body).ReadString('\n')
+		must.NoError(t, err)
+		test.EqOp(t, "event: one\n", line)
+		line, err = secondReader.ReadString('\n')
+		must.NoError(t, err)
+		test.EqOp(t, "event: one\n", line)
+
+		must.NoError(t, first.Body.Close())
+		waitForStreams(t, n, 1)
+
+		must.NoError(t, n.Publish(t.Context(), "test-channel", &async.Event{Type: "two"}))
+		for line != "event: two\n" {
+			line, err = secondReader.ReadString('\n')
+			must.NoError(t, err)
+		}
+	})
+}
+
+func TestNotifier_Close_openConnections(T *testing.T) {
+	T.Parallel()
+
+	T.Run("handlers return and the server shuts down promptly", func(t *testing.T) {
+		t.Parallel()
+
+		n, err := NewNotifier(&Config{})
+		must.NoError(t, err)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			test.NoError(t, n.AcceptConnection(w, r, "test-channel", "member-1"))
+		}))
+		t.Cleanup(server.Close)
+
+		first := connect(t, n, server.URL, 1)
+		second := connect(t, n, server.URL, 2)
+
+		must.NoError(t, n.Close())
+		test.EqOp(t, 0, n.manager.GetStreamCount(t.Context(), "test-channel"))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		must.NoError(t, server.Config.Shutdown(ctx))
+
+		// Both response bodies ended cleanly rather than being cut off.
+		for _, resp := range []*http.Response{first, second} {
+			_, err = io.ReadAll(resp.Body)
+			test.NoError(t, err)
+		}
+
+		test.NoError(t, n.Close())
+	})
+
+	T.Run("refuses connections afterwards without writing a response", func(t *testing.T) {
+		t.Parallel()
+
+		n, _ := newRecordingNotifier(t)
+		must.NoError(t, n.Close())
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+
+		test.ErrorIs(t, n.AcceptConnection(rec, req, "test-channel", "member-1"), async.ErrNotifierClosed)
+		test.False(t, rec.Flushed)
+		test.MapEmpty(t, rec.Header())
+	})
+
+	T.Run("a connection still upgrading when Close runs is closed too", func(t *testing.T) {
+		t.Parallel()
+
+		n, _ := newRecordingNotifier(t)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+
+		// Flush is the last thing the upgrade does before the stream is registered,
+		// so closing there lands between AcceptConnection's check and its Add.
+		w := &flushHookWriter{ResponseRecorder: httptest.NewRecorder(), onFlush: func() {
+			test.NoError(t, n.Close())
+		}}
+
+		returned := make(chan error, 1)
+		go func() { returned <- n.AcceptConnection(w, req, "test-channel", "member-1") }()
+
+		select {
+		case err := <-returned:
+			test.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("AcceptConnection is still blocked on a closed notifier")
+		}
+		test.EqOp(t, 0, n.manager.GetStreamCount(t.Context(), "test-channel"))
+	})
+}
+
+// flushHookWriter runs onFlush in place of flushing.
+type flushHookWriter struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (w *flushHookWriter) Flush() { w.onFlush() }

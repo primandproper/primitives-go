@@ -3,6 +3,8 @@ package websocket
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/eventstream"
@@ -12,7 +14,14 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 )
 
-const o11yName = "async_notifications_websocket"
+const (
+	o11yName = "async_notifications_websocket"
+
+	// closeTimeout bounds how long Close waits for connections to finish closing.
+	// A stream's Close waits for a Send in progress, and a Send to a client that has
+	// stopped reading blocks until its own write deadline.
+	closeTimeout = 5 * time.Second
+)
 
 var (
 	_ async.AsyncNotifier      = (*Notifier)(nil)
@@ -26,6 +35,7 @@ type Notifier struct {
 	o11y     observability.Observer
 	upgrader *eswebsocket.Upgrader
 	manager  *eventstream.StreamManager[eventstream.EventStream]
+	closed   atomic.Bool
 }
 
 // NewNotifier creates a new WebSocket-backed AsyncNotifier.
@@ -76,28 +86,58 @@ func (n *Notifier) Publish(ctx context.Context, channel string, event *async.Eve
 
 // AcceptConnection upgrades the HTTP connection to a WebSocket and registers it
 // under the given channel and memberID.
+//
+// A member may hold several connections to a channel at once. Once the notifier has
+// been closed it returns async.ErrNotifierClosed without writing a response.
 func (n *Notifier) AcceptConnection(w http.ResponseWriter, r *http.Request, channel, memberID string) error {
 	ctx, op := n.o11y.Begin(r.Context())
 	defer op.End()
 
 	op.Set(keys.ChannelKey, channel).Set(keys.MemberIDKey, memberID)
 
+	if n.closed.Load() {
+		return op.Error(async.ErrNotifierClosed, "accepting connection")
+	}
+
 	stream, err := n.upgrader.UpgradeToEventStream(w, r)
 	if err != nil {
 		return op.Error(err, "upgrading websocket connection")
 	}
 
-	n.manager.Add(ctx, channel, memberID, stream)
+	deregister := n.manager.Add(ctx, channel, memberID, stream)
 
 	go func(removeCtx context.Context) {
 		<-stream.Done()
-		n.manager.Remove(removeCtx, channel, memberID)
+		deregister(removeCtx)
 	}(ctx)
+
+	// Close may have run since the check above. It sets closed before it empties the
+	// manager, so a stream added too late for Close to find is always seen here.
+	if n.closed.Load() {
+		_ = stream.Close() //nolint:errcheck // the notifier is closed and the client is being dropped
+	}
 
 	return nil
 }
 
-// Close releases resources held by the notifier.
+// Close closes every connection the notifier holds and refuses new ones. Each
+// peer is sent a close frame. http.Server.Shutdown does not track these
+// connections, so this is the only thing that closes them on a deploy.
+//
+// It waits up to five seconds for them to finish closing, and returns an error if
+// some had not. Closing more than once is harmless.
 func (n *Notifier) Close() error {
+	n.closed.Store(true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+
+	ctx, op := n.o11y.Begin(ctx)
+	defer op.End()
+
+	if err := n.manager.CloseAll(ctx); err != nil {
+		return op.Error(err, "closing connections")
+	}
+
 	return nil
 }
