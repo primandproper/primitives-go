@@ -304,6 +304,32 @@ func TestGuard_Count(T *testing.T) {
 	})
 }
 
+func TestGuard_zeroValue(T *testing.T) {
+	T.Parallel()
+
+	T.Run("returns a readable error and logs nothing", func(t *testing.T) {
+		t.Parallel()
+
+		logger := newRecordingLogger()
+
+		err := (&Guard{}).Count(t.Context(), beginOpWith(t, logger), 0, nil, "abc", "finish", "finishing thing")
+		must.Error(t, err)
+
+		test.EqOp(t, `guarded write of "abc" matched no row`, err.Error())
+		test.SliceEmpty(t, logger.recorded())
+	})
+
+	T.Run("a sentinel with no reason stays matchable and readable", func(t *testing.T) {
+		t.Parallel()
+
+		err := (&Guard{NotFound: errNotFound}).Count(t.Context(), beginOp(t), 0, nil, "abc", "finish", "finishing thing")
+
+		test.ErrorIs(t, err, errNotFound)
+		test.StrContains(t, err.Error(), `guarded write of "abc" matched no row`)
+		test.StrNotContains(t, err.Error(), "%!")
+	})
+}
+
 func TestGuard_OpAttr(T *testing.T) {
 	T.Parallel()
 

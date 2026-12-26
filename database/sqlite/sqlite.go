@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,11 @@ import (
 
 const (
 	tracingName = "db_client"
+
+	// busyTimeout is how long a connection waits for another's write lock before
+	// failing with SQLITE_BUSY. SQLite's own default is not to wait at all. A DSN
+	// that sets busy_timeout itself keeps what it says.
+	busyTimeout = 5 * time.Second
 )
 
 // Client is the primary database querying client.
@@ -152,14 +159,22 @@ func connect(ctx context.Context, connStr string, cfg database.ClientConfig, opt
 	// the single connection that served it, leaving every other pooled/recycled conn with
 	// enforcement off. Setting it in the DSN makes modernc.org/sqlite apply it on every
 	// connection it opens.
-	db, err := otelsql.Open("sqlite", withSQLitePragma(connStr, "foreign_keys(1)"), opts...)
+	dsn := withSQLitePragma(connStr, "foreign_keys(1)")
+
+	// busy_timeout is per-connection too. It is for file databases: shared-cache
+	// connections contend on table locks, which it does not govern.
+	inMemory := isMemorySQLiteDSN(connStr)
+	if !inMemory && !setsBusyTimeout(connStr) {
+		dsn = withSQLitePragma(dsn, "busy_timeout("+strconv.FormatInt(busyTimeout.Milliseconds(), 10)+")")
+	}
+
+	db, err := otelsql.Open("sqlite", dsn, opts...)
 	if err != nil {
 		return nil, errors.Wrap(err, "connecting to sqlite database")
 	}
 
-	// journal_mode=WAL is persisted in the database file, so setting it once is sufficient.
-	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		return nil, errors.Wrap(err, "enabling WAL mode")
+	if err = enableWALOrClose(ctx, db); err != nil {
+		return nil, err
 	}
 
 	if isWriter {
@@ -169,22 +184,72 @@ func connect(ctx context.Context, connStr string, cfg database.ClientConfig, opt
 		db.SetMaxOpenConns(cfg.GetMaxOpenConns())
 	}
 
-	db.SetMaxIdleConns(cfg.GetMaxIdleConns())
-	db.SetConnMaxLifetime(cfg.GetConnMaxLifetime())
+	// A shared in-memory database is destroyed when its last connection closes, so
+	// the limits that close idle or old connections would wipe it. Left alone,
+	// database/sql never retires a connection for its age and keeps idle ones.
+	if !inMemory {
+		db.SetMaxIdleConns(cfg.GetMaxIdleConns())
+		db.SetConnMaxLifetime(cfg.GetConnMaxLifetime())
+	}
 
 	return db, nil
 }
 
-// isUnsafeMemorySQLiteDSN reports whether a DSN designates an in-memory database
-// (":memory:" or "mode=memory") without a shared cache. Such a database is
-// per-connection, which the multi-connection read/write pools here cannot use.
-func isUnsafeMemorySQLiteDSN(dsn string) bool {
+// enableWALOrClose puts the database in WAL mode, closing db if that fails.
+// journal_mode=WAL is persisted in the database file, so setting it once is
+// sufficient.
+func enableWALOrClose(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+	if err == nil {
+		return nil
+	}
+
+	err = errors.Wrap(err, "enabling WAL mode")
+	if closeErr := db.Close(); closeErr != nil {
+		err = errors.Join(err, errors.Wrap(closeErr, "closing sqlite database"))
+	}
+
+	return err
+}
+
+// isMemorySQLiteDSN reports whether a DSN designates an in-memory database
+// (":memory:" or "mode=memory"), shared or not.
+func isMemorySQLiteDSN(dsn string) bool {
 	lower := strings.ToLower(dsn)
-	if !strings.Contains(lower, ":memory:") && !strings.Contains(lower, "mode=memory") {
+
+	return strings.Contains(lower, ":memory:") || strings.Contains(lower, "mode=memory")
+}
+
+// isUnsafeMemorySQLiteDSN reports whether a DSN designates an in-memory database
+// without a shared cache. Such a database is per-connection, which the
+// multi-connection read/write pools here cannot use.
+func isUnsafeMemorySQLiteDSN(dsn string) bool {
+	return isMemorySQLiteDSN(dsn) && !strings.Contains(strings.ToLower(dsn), "cache=shared")
+}
+
+// setsBusyTimeout reports whether a DSN already sets busy_timeout, in any of the
+// spellings modernc.org/sqlite accepts.
+func setsBusyTimeout(dsn string) bool {
+	_, query, _ := strings.Cut(dsn, "?")
+
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		// The driver parses the query the same way and reports the failure when it
+		// opens a connection.
 		return false
 	}
 
-	return !strings.Contains(lower, "cache=shared")
+	if params.Has("_busy_timeout") || params.Has("_timeout") {
+		return true
+	}
+
+	for _, pragma := range params["_pragma"] {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pragma)), "busy_timeout") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // withSQLitePragma appends a modernc.org/sqlite `_pragma=` query parameter to a DSN,

@@ -218,6 +218,17 @@ func TestSchema_ValidatePrefix(T *testing.T) {
 		}
 	})
 
+	// Every name a dotted namespace renders is a valid schema-qualified identifier,
+	// so only asking about the namespace itself refuses it.
+	T.Run("rejects a namespace naming another schema", func(t *testing.T) {
+		t.Parallel()
+
+		test.ErrorIs(t, testSchema.ValidatePrefix("other.ns"), dialect.ErrInvalidIdentifier)
+
+		_, err := testSchema.Statements(dialect.Postgres, "other.ns")
+		test.ErrorIs(t, err, dialect.ErrInvalidIdentifier)
+	})
+
 	T.Run("rejects a namespace that pushes an identifier past the limit", func(t *testing.T) {
 		t.Parallel()
 

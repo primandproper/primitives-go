@@ -41,10 +41,13 @@ const (
 	storeOpSuffix      = ".store_operation"
 )
 
+// defaultReason is what a Guard with no Reason says.
+const defaultReason = "guarded write of %q matched no row"
+
 // Guard describes one package's guarded writes: what the row is called, and
 // what it means when the guard matches nothing.
 //
-// The zero value works and is silent — no counter, no identifier in the line —
+// The zero value works and is silent — no counter, no line, a generic error —
 // which is the honest behavior for a caller that has not said what a miss
 // means. Everything it does say is a field rather than a parameter because it
 // is fixed for the lifetime of a store, while the query and the identifier
@@ -71,11 +74,11 @@ type Guard struct {
 	// Message is the line logged when the guard matches nothing. It is logged
 	// rather than merely counted because this one is worth reading: the work
 	// already ran — the export is written, the charge is posted — and the row
-	// that should record it has moved on without us.
+	// that should record it has moved on without us. Empty logs nothing.
 	Message string
 
 	// Reason renders the returned error, as a format taking the identifier:
-	// "saga instance %q is no longer advanceable".
+	// "saga instance %q is no longer advanceable". Empty takes a generic one.
 	Reason string
 }
 
@@ -160,16 +163,23 @@ func (g *Guard) report(ctx context.Context, op observability.Operation, affected
 		g.MissCounter.Add(ctx, 1, g.OpAttr(operation))
 	}
 
-	logger := op.Logger()
-	if g.IDKey != "" {
-		logger = logger.WithValue(g.IDKey, id)
+	if g.Message != "" {
+		logger := op.Logger()
+		if g.IDKey != "" {
+			logger = logger.WithValue(g.IDKey, id)
+		}
+
+		logger.Info(g.Message)
 	}
 
-	logger.Info(g.Message)
+	reason := g.Reason
+	if reason == "" {
+		reason = defaultReason
+	}
 
 	if g.NotFound == nil {
-		return platformerrors.Newf(g.Reason, id)
+		return platformerrors.Newf(reason, id)
 	}
 
-	return platformerrors.Wrapf(g.NotFound, g.Reason, id)
+	return platformerrors.Wrapf(g.NotFound, reason, id)
 }

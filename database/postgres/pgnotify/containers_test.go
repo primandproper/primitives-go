@@ -35,7 +35,7 @@ func startListener(t *testing.T, dsn, channel string) *Listener {
 	l, err := NewListener(t.Context(), &Config{ConnectionString: config.Secret(dsn), Channel: channel})
 	must.NoError(t, err)
 
-	go l.Run()
+	go func() { _ = l.Run() }()
 
 	t.Cleanup(func() {
 		must.NoError(t, l.Close(context.WithoutCancel(t.Context())))

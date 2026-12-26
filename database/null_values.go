@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/database/nullable"
@@ -187,6 +188,11 @@ func CoerceTime(v any) (time.Time, bool) {
 	default:
 		return time.Time{}, false
 	}
+
+	// String() on a time carrying a monotonic reading, which is what time.Now()
+	// returns, appends it as " m=+0.008". It is not part of the timestamp and no
+	// layout matches it.
+	s, _, _ = strings.Cut(s, " m=")
 
 	// Go's String() layout comes first: it is what the SQLite path actually
 	// produces, and the others are here so a driver change does not silently
