@@ -235,12 +235,7 @@ func consentAction(req *http.Request) string {
 // the prefix. A request path the advertised one does not end in means a
 // deployment mounted the handler somewhere else, and there the request is right.
 func (s *Server) authorizeCookiePath(req *http.Request) string {
-	advertised := PathAuthorize
-
-	_, rest, _ := strings.Cut(s.issuer, "://")
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		advertised = rest[i:] + PathAuthorize
-	}
+	advertised := s.endpointPath(PathAuthorize)
 
 	if requested := req.URL.EscapedPath(); !strings.HasSuffix(advertised, requested) {
 		return requested

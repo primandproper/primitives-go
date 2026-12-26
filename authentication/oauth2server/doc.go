@@ -93,7 +93,16 @@ in the query string was never anything but an artifact of where the seam was.
 	POST /revoke                                   RFC 7009 revocation
 
 Mount registers all six on a routing.Router; Handler returns them as one
-http.Handler for a caller not using routing. The seventh document — RFC 9728
+http.Handler for a caller not using routing.
+
+Those are the paths for an issuer with none of its own. An issuer with a path,
+https://auth.example/tenant1, has its endpoints served and advertised under that
+path, at /tenant1/authorize and so on, and its discovery document at
+/.well-known/oauth-authorization-server/tenant1, which is where RFC 8414 §3.1
+has a client look. Both Mount and Handler already include the issuer's path, so
+they go at the root of the host rather than under a prefix.
+
+The seventh document — RFC 9728
 protected resource metadata — is emitted by the resource server, which is not
 necessarily this process, so it is a separate mountable thing: ResourceMetadata.
 

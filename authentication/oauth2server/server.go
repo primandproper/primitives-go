@@ -192,27 +192,49 @@ func (s *Server) Metadata() AuthorizationServerMetadata {
 	}
 }
 
+// MetadataPath is the request path the discovery document is served at.
+//
+// RFC 8414 §3.1 puts the well-known path between the issuer's host and its own
+// path, so for https://auth.example/tenant1 it is
+// /.well-known/oauth-authorization-server/tenant1, and for an issuer with no
+// path it is PathAuthorizationServerMetadata. Handler and Mount serve it there;
+// it is exported for a deployment that routes MetadataHandler itself.
+func (s *Server) MetadataPath() string {
+	_, path := wellKnownLocation(s.issuer, PathAuthorizationServerMetadata)
+
+	return path
+}
+
+// endpointPath is the request path one endpoint is served at: under the
+// issuer's path, which is where Metadata advertises it.
+func (s *Server) endpointPath(endpoint string) string {
+	_, issuerPath, _ := splitIdentifier(s.issuer)
+
+	return issuerPath + endpoint
+}
+
 // Handler returns every endpoint on one http.Handler, for a caller not using
 // routing.
 //
-// The metadata document is served from the .well-known path RFC 8414 fixes,
-// which is at the root of the host rather than under whatever prefix the rest
-// is mounted at. A deployment serving the authorization server under a path
-// therefore has to route that one document separately — hence
-// MetadataHandler, which exists to be mounted on its own.
+// Each is served at the path of the URL the discovery document gives for it, so
+// an issuer with a path has its endpoints under that path, and the document
+// itself at MetadataPath, which is not under it. The handler therefore belongs
+// at the root of the host, with nothing stripping the issuer's path in front of
+// it. A deployment behind a proxy that does strip it routes the individual
+// handlers instead: MetadataHandler, AuthorizeHandler and the rest.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.Handle("GET "+PathAuthorizationServerMetadata, s.MetadataHandler())
-	mux.Handle("GET "+PathAuthorize, s.AuthorizeHandler())
-	mux.Handle("POST "+PathAuthorize, s.AuthorizeHandler())
-	mux.Handle("POST "+PathToken, s.TokenHandler())
-	mux.Handle("POST "+PathRevoke, s.RevokeHandler())
+	mux.Handle("GET "+s.MetadataPath(), s.MetadataHandler())
+	mux.Handle("GET "+s.endpointPath(PathAuthorize), s.AuthorizeHandler())
+	mux.Handle("POST "+s.endpointPath(PathAuthorize), s.AuthorizeHandler())
+	mux.Handle("POST "+s.endpointPath(PathToken), s.TokenHandler())
+	mux.Handle("POST "+s.endpointPath(PathRevoke), s.RevokeHandler())
 
 	// Absent rather than answering 404 from the handler, so that the routes
 	// this returns are the routes the discovery document names.
 	if s.dynamicRegistration {
-		mux.Handle("POST "+PathRegister, s.RegisterHandler())
+		mux.Handle("POST "+s.endpointPath(PathRegister), s.RegisterHandler())
 	}
 
 	return mux
@@ -220,6 +242,10 @@ func (s *Server) Handler() http.Handler {
 
 // Mount registers every endpoint on a routing.Router, with middleware applied
 // to all of them.
+//
+// The paths are the ones Handler serves, and are from the root of the host: an
+// issuer's own path is already in them. So r is the root router, not a Group
+// with the issuer's path as its prefix.
 //
 // The routes are raw handlers rather than typed ones, and record no OpenAPI
 // operation. That is not a shortcut: these endpoints are specified elsewhere —
@@ -236,16 +262,16 @@ func (s *Server) Handler() http.Handler {
 // not want the endpoint at all says so with WithDynamicRegistration(false),
 // which takes it out of the discovery document as well as off the router.
 func (s *Server) Mount(r *routing.Router, middleware ...routing.Middleware) {
-	r.Handle(http.MethodGet, PathAuthorizationServerMetadata, s.MetadataHandler(), middleware...)
-	r.Handle(http.MethodGet, PathAuthorize, s.AuthorizeHandler(), middleware...)
-	r.Handle(http.MethodPost, PathAuthorize, s.AuthorizeHandler(), middleware...)
-	r.Handle(http.MethodPost, PathToken, s.TokenHandler(), middleware...)
-	r.Handle(http.MethodPost, PathRevoke, s.RevokeHandler(), middleware...)
+	r.Handle(http.MethodGet, s.MetadataPath(), s.MetadataHandler(), middleware...)
+	r.Handle(http.MethodGet, s.endpointPath(PathAuthorize), s.AuthorizeHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathAuthorize), s.AuthorizeHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathToken), s.TokenHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathRevoke), s.RevokeHandler(), middleware...)
 
 	// Not routed at all under WithDynamicRegistration(false); see Metadata,
 	// which stops naming it in the same breath.
 	if s.dynamicRegistration {
-		r.Handle(http.MethodPost, PathRegister, s.RegisterHandler(), middleware...)
+		r.Handle(http.MethodPost, s.endpointPath(PathRegister), s.RegisterHandler(), middleware...)
 	}
 }
 

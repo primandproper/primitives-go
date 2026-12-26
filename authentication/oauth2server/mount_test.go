@@ -1,9 +1,11 @@
 package oauth2server_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
@@ -176,6 +178,99 @@ func TestResourceMetadata_Mount(T *testing.T) {
 		test.EqOp(t, http.StatusOK, res.StatusCode)
 		test.StrContains(t, readBody(t, res), testResource)
 	})
+}
+
+// A resource with a path, on a router where only Mount was called: whatever a
+// client goes by, it has to reach the document.
+func TestResourceMetadata_Mount_resourceWithPath(T *testing.T) {
+	T.Parallel()
+
+	const resource = "https://api.example/mcp"
+
+	doc, err := oauth2server.NewResourceMetadata(resource, []string{testIssuer})
+	must.NoError(T, err)
+
+	server, err := oauth2server.NewServer(testIssuer, memory.NewStore(), &passwordAuthenticator{})
+	must.NoError(T, err)
+
+	verifier, err := oauth2server.NewVerifier(doc, server)
+	must.NoError(T, err)
+
+	router := newTestRouter(T)
+	router.Handle(http.MethodPost, "/mcp", http.NotFoundHandler(), verifier.Middleware())
+	doc.Mount(router)
+	must.NoError(T, router.Err())
+
+	handler := router.Handler()
+
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, httptest.NewRequestWithContext(T.Context(), http.MethodPost, resource, http.NoBody))
+	must.EqOp(T, http.StatusUnauthorized, refused.Code)
+
+	challenge := refused.Header().Get("WWW-Authenticate")
+	_, advertised, found := strings.Cut(challenge, `resource_metadata="`)
+	must.True(T, found)
+	advertised, _, _ = strings.Cut(advertised, `"`)
+
+	for name, target := range map[string]string{
+		"the address the challenge names":  advertised,
+		"the address RFC 9728 derives":     "https://api.example/.well-known/oauth-protected-resource/mcp",
+		"the address previously published": "https://api.example/mcp/.well-known/oauth-protected-resource",
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+
+			must.EqOp(t, http.StatusOK, recorder.Code)
+			test.StrContains(t, recorder.Body.String(), `"resource":"`+resource+`"`)
+		})
+	}
+}
+
+// An issuer with a path, read the way a client reads it: the document from where
+// RFC 8414 puts it, then every endpoint from the document.
+func TestServer_issuerWithPath(T *testing.T) {
+	T.Parallel()
+
+	for _, issuer := range []string{"https://auth.example/tenant1", "https://auth.example/tenant1/"} {
+		server, err := oauth2server.NewServer(issuer, memory.NewStore(), &passwordAuthenticator{})
+		must.NoError(T, err)
+		test.EqOp(T, "/.well-known/oauth-authorization-server/tenant1", server.MetadataPath())
+
+		router := newTestRouter(T)
+		server.Mount(router)
+		must.NoError(T, router.Err())
+
+		for name, handler := range map[string]http.Handler{"Mount": router.Handler(), "Handler": server.Handler()} {
+			T.Run(name+" "+issuer, func(t *testing.T) {
+				t.Parallel()
+
+				send := func(method, target string) *httptest.ResponseRecorder {
+					recorder := httptest.NewRecorder()
+					handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), method, target, http.NoBody))
+
+					return recorder
+				}
+
+				served := send(http.MethodGet, "https://auth.example/.well-known/oauth-authorization-server/tenant1")
+				must.EqOp(t, http.StatusOK, served.Code)
+
+				var doc oauth2server.AuthorizationServerMetadata
+				must.NoError(t, json.Unmarshal(served.Body.Bytes(), &doc))
+				test.EqOp(t, "https://auth.example/tenant1", doc.Issuer)
+				test.EqOp(t, "https://auth.example/tenant1/authorize", doc.AuthorizationEndpoint)
+
+				// Each endpoint's own answer to an empty request, not a 404 or 405.
+				test.EqOp(t, http.StatusBadRequest, send(http.MethodGet, doc.AuthorizationEndpoint).Code)
+				test.EqOp(t, http.StatusBadRequest, send(http.MethodPost, doc.AuthorizationEndpoint).Code)
+				test.EqOp(t, http.StatusUnauthorized, send(http.MethodPost, doc.TokenEndpoint).Code)
+				test.EqOp(t, http.StatusBadRequest, send(http.MethodPost, doc.RegistrationEndpoint).Code)
+				test.EqOp(t, http.StatusUnauthorized, send(http.MethodPost, doc.RevocationEndpoint).Code)
+			})
+		}
+	}
 }
 
 // failingMetricsProvider serves the noop provider's instruments for every name

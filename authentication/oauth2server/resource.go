@@ -109,9 +109,34 @@ func (m *ResourceMetadata) Handler() http.Handler {
 	})
 }
 
-// Mount registers the document on a routing.Router at the path RFC 9728 fixes.
+// Paths are the request paths the document is served at, the path of URL first.
+//
+// A resource with a path has a second one. Earlier releases advertised
+// https://api.example/mcp/.well-known/oauth-protected-resource, with the
+// well-known path appended to the resource, and a client that cached that
+// address still has to reach the document.
+//
+// Mount serves all of them. It is exported for a caller that routes Handler
+// itself.
+func (m *ResourceMetadata) Paths() []string {
+	_, path := wellKnownLocation(m.doc.Resource, PathProtectedResourceMetadata)
+	paths := []string{path}
+
+	if _, resourcePath, _ := splitIdentifier(m.doc.Resource); resourcePath != "" {
+		paths = append(paths, resourcePath+PathProtectedResourceMetadata)
+	}
+
+	return paths
+}
+
+// Mount registers the document on a routing.Router at every one of Paths.
+//
+// They are paths from the root of the host, so r is the root router rather than
+// a Group with a prefix, whatever path the resource itself is served under.
 func (m *ResourceMetadata) Mount(r *routing.Router, middleware ...routing.Middleware) {
-	r.Handle(http.MethodGet, PathProtectedResourceMetadata, m.Handler(), middleware...)
+	for _, path := range m.Paths() {
+		r.Handle(http.MethodGet, path, m.Handler(), middleware...)
+	}
 }
 
 // Challenge renders the WWW-Authenticate header a protected resource sends with
@@ -155,14 +180,17 @@ func (m *ResourceMetadata) ScopeChallenge(description string, scopes []string) s
 // middleware — the MCP SDK's bearer middleware takes it as a string — so that
 // address is derived from the resource identifier once, here, rather than
 // spelled a second time in configuration that can drift from the document.
+//
+// The well-known path goes between the host and the resource's own path, per
+// RFC 9728 §3.1: https://api.example/mcp is described at
+// https://api.example/.well-known/oauth-protected-resource/mcp.
 func (m *ResourceMetadata) URL() string {
-	// The trailing slash is trimmed rather than assumed absent. A resource
-	// identifier is conventionally written with one — "https://api.example/" —
-	// and concatenating the path onto that renders a double slash, which some
-	// clients follow and some do not. The identifier in the document keeps
-	// whatever form it was given, because that is the string a token's audience
-	// is compared against; only the derived URL is normalized.
-	return strings.TrimSuffix(m.doc.Resource, "/") + PathProtectedResourceMetadata
+	// Only the derived URL loses a trailing slash. The identifier in the
+	// document keeps whatever form it was given, because that is the string a
+	// token's audience is compared against.
+	location, _ := wellKnownLocation(m.doc.Resource, PathProtectedResourceMetadata)
+
+	return location
 }
 
 // challenge builds a WWW-Authenticate value, and is the one place this package
