@@ -15,7 +15,8 @@ import (
 // defaultWatchInterval is how often a Watch stream re-runs the checks looking
 // for a change. The health protocol has no push side — the registry's checkers
 // answer a question, they do not announce anything — so a watcher is a poll, and
-// the interval is the resolution a watching load balancer gets.
+// the interval is the resolution a watching load balancer gets. Watchers do not
+// multiply the checks: the registry shares its runs between them.
 const defaultWatchInterval = 5 * time.Second
 
 // healthService answers grpc_health_v1 from a healthcheck.Registry, which is
@@ -101,7 +102,17 @@ func (h *healthService) Watch(req *grpc_health_v1.HealthCheckRequest, stream grp
 	)
 
 	for {
-		if serving := h.statusFor(ctx, req.GetService()); !sent || serving != last {
+		serving := h.statusFor(ctx, req.GetService())
+
+		// The client hanging up is how a watch ends, so it is reported as the
+		// cancellation it is rather than as a failure of this server. It is asked
+		// before the answer is used, because a registry tells a caller that has
+		// gone that everything is down.
+		if err := ctx.Err(); err != nil {
+			return status.FromContextError(err).Err()
+		}
+
+		if !sent || serving != last {
 			if err := stream.Send(&grpc_health_v1.HealthCheckResponse{Status: serving}); err != nil {
 				return err
 			}
@@ -111,8 +122,6 @@ func (h *healthService) Watch(req *grpc_health_v1.HealthCheckRequest, stream grp
 
 		select {
 		case <-ctx.Done():
-			// The client hanging up is how a watch ends, so it is reported as
-			// the cancellation it is rather than as a failure of this server.
 			return status.FromContextError(ctx.Err()).Err()
 		case <-ticker.C:
 		}

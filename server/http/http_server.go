@@ -102,7 +102,12 @@ func NewHTTPServer(
 	// The operational routes are mounted before anything else this constructor
 	// registers, so a service whose router is otherwise empty still answers a
 	// probe.
-	mountOperationalEndpoints(router.Backend(), o.healthRegistry, o.versionRoute, WithLogger(srv.logger))
+	operationalOpts := []Option{WithLogger(srv.logger)}
+	if o.verboseReadiness {
+		operationalOpts = append(operationalOpts, WithVerboseReadiness())
+	}
+
+	mountOperationalEndpoints(router.Backend(), o.healthRegistry, o.versionRoute, operationalOpts...)
 
 	if resolved.AppleAppSiteAssociation.Enabled() {
 		// Registered on the backend rather than through routing's typed registration:

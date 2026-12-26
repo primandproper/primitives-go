@@ -95,7 +95,7 @@ func TestCheckerRegistry_LogsTransitions(T *testing.T) {
 
 		logger := newRecordingLogger()
 
-		registry, err := NewRegistry(WithLogger(logger))
+		registry, err := NewRegistry(WithLogger(logger), WithMinInterval(0))
 		must.NoError(t, err)
 
 		failure := platformerrors.New("connection refused")

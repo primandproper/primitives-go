@@ -73,7 +73,7 @@ func TestReadinessHandler(T *testing.T) {
 		t.Parallel()
 
 		// The body is the reason the probe is worth reading: an operator gets
-		// which component failed and what it said, not just the status.
+		// which component failed, not just the status.
 		registry := newHealthRegistry(t)
 		registry.Register(&stubChecker{name: "database"})
 		registry.Register(&stubChecker{name: "message_queue", err: errors.New("no broker")})
@@ -88,7 +88,20 @@ func TestReadinessHandler(T *testing.T) {
 		test.EqOp(t, healthcheck.StatusDown, result.Status)
 		test.EqOp(t, healthcheck.StatusUp, result.Components["database"].Status)
 		test.EqOp(t, healthcheck.StatusDown, result.Components["message_queue"].Status)
-		test.EqOp(t, "no broker", result.Components["message_queue"].Message)
+		test.StrNotContains(t, res.Body.String(), "no broker")
+		test.StrNotContains(t, res.Body.String(), "message\":")
+	})
+
+	T.Run("the verbose option includes the reason", func(t *testing.T) {
+		t.Parallel()
+
+		registry := newHealthRegistry(t)
+		registry.Register(&stubChecker{name: "database", err: errors.New("dial tcp 10.4.2.17:5432")})
+
+		res := serve(t, ReadinessHandler(registry, WithVerboseReadiness()), ReadinessPath)
+
+		test.EqOp(t, http.StatusServiceUnavailable, res.Code)
+		test.StrContains(t, res.Body.String(), "dial tcp 10.4.2.17:5432")
 	})
 
 	T.Run("a nil registry checks nothing and reports ready", func(t *testing.T) {
@@ -190,7 +203,7 @@ func TestNewHTTPServer_operationalEndpoints(T *testing.T) {
 		t.Parallel()
 
 		registry := newHealthRegistry(t)
-		registry.Register(&stubChecker{name: "database", err: errors.New("down")})
+		registry.Register(&stubChecker{name: "database", err: errors.New("no route to 10.4.2.17")})
 
 		router := testRouter(t)
 
@@ -199,6 +212,22 @@ func TestNewHTTPServer_operationalEndpoints(T *testing.T) {
 
 		res := serve(t, router.Handler(), ReadinessPath)
 		test.EqOp(t, http.StatusServiceUnavailable, res.Code)
+		test.StrNotContains(t, res.Body.String(), "10.4.2.17")
+	})
+
+	T.Run("carries the verbose option through to the mounted route", func(t *testing.T) {
+		t.Parallel()
+
+		registry := newHealthRegistry(t)
+		registry.Register(&stubChecker{name: "database", err: errors.New("no route to 10.4.2.17")})
+
+		router := testRouter(t)
+
+		_, err := NewHTTPServer(t.Context(), &Config{}, router, WithHealthRegistry(registry), WithVerboseReadiness())
+		must.NoError(t, err)
+
+		res := serve(t, router.Handler(), ReadinessPath)
+		test.StrContains(t, res.Body.String(), "10.4.2.17")
 	})
 }
 

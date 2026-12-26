@@ -3,10 +3,10 @@ package mobile
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/nilcheck"
 	"github.com/primandproper/primitives-go/v3/observability"
 )
 
@@ -76,29 +76,6 @@ func NewMultiPlatformPushSender(
 // answering it six weeks later.
 func (s *MultiPlatformPushSender) TokenInvalidator() TokenInvalidator { return s.tokenInvalidator }
 
-// isNil reports whether v is nil, including a typed nil pointer held in an
-// interface.
-//
-// The senders are interfaces so this type has a testable seam, and the config
-// path builds `var s *apns.Sender` and passes it unset when that platform is
-// not configured — which is a non-nil interface holding a nil pointer. A plain
-// `== nil` misses it, and the "platform not configured" branch below then calls
-// through the nil pointer instead of reporting ErrPlatformNotSupported.
-func isNil(v any) bool {
-	if v == nil {
-		return true
-	}
-
-	rv := reflect.ValueOf(v)
-
-	switch rv.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
-		return rv.IsNil()
-	default:
-		return false
-	}
-}
-
 // SendPush sends a push notification to a single device token, routing by platform.
 func (s *MultiPlatformPushSender) SendPush(ctx context.Context, platform, token string, msg PushMessage) error {
 	ctx, op := s.o11y.Begin(ctx)
@@ -107,15 +84,18 @@ func (s *MultiPlatformPushSender) SendPush(ctx context.Context, platform, token 
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	op.Set("platform", platform)
 
+	// The senders are interfaces so this type has a testable seam, and the config
+	// path builds `var s *apns.Sender` and passes it unset when that platform is
+	// not configured, which a plain `== nil` misses.
 	switch platform {
 	case platformIOS:
-		if isNil(s.apnsSender) {
+		if nilcheck.IsNil(s.apnsSender) {
 			return op.Error(ErrPlatformNotSupported, "sending apns notification")
 		}
 		return s.reportInvalid(ctx, op, platform, token,
 			s.apnsSender.Send(ctx, token, msg.Title, msg.Body, msg.BadgeCount))
 	case platformAndroid:
-		if isNil(s.fcmSender) {
+		if nilcheck.IsNil(s.fcmSender) {
 			return op.Error(ErrPlatformNotSupported, "sending fcm notification")
 		}
 		if msg.BadgeCount != nil {

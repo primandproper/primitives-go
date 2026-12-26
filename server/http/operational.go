@@ -73,19 +73,26 @@ func LivenessHandler(opts ...Option) http.Handler {
 // ReadinessHandler runs every checker in the registry and reports the
 // aggregate: 200 when all of them are up, 503 when any is down. The body is the
 // per-component breakdown either way, so an operator reading the probe's
-// response learns which component is the reason.
+// response learns which component is the reason. Why it is down is in the
+// registry's log and not in the body, since the route answers anonymous callers;
+// WithVerboseReadiness adds it for a private listener.
 //
 // A nil registry checks nothing and therefore always reports ready, which is
 // what a registry with no checkers registered would have said too.
 //
-// The checks run on the request's context, so a probe that gives up disconnects
-// the checks with it, and each individual check is bounded by the registry's own
-// timeout.
+// How often the checkers actually run, and for how long, is the registry's to
+// decide: healthcheck.CheckerRegistry shares one run between concurrent probes
+// and serves its results for a minimum interval. A probe that gives up stops
+// waiting without cancelling that run.
 func ReadinessHandler(registry healthcheck.Registry, opts ...Option) http.Handler {
-	logger := logging.EnsureLogger(newOptions(opts).logger)
+	o := newOptions(opts)
+	logger := logging.EnsureLogger(o.logger)
 
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		result := healthcheck.Check(req.Context(), registry)
+		if !o.verboseReadiness {
+			result = withoutMessages(result)
+		}
 
 		status := http.StatusOK
 		if result.Status != healthcheck.StatusUp {
@@ -99,6 +106,21 @@ func ReadinessHandler(registry healthcheck.Registry, opts ...Option) http.Handle
 			logger.Error("writing readiness response", err)
 		}
 	})
+}
+
+// withoutMessages copies result down to component names and statuses. It copies
+// rather than edits because a Registry may hand the same Result to every caller.
+func withoutMessages(result *healthcheck.Result) *healthcheck.Result {
+	redacted := &healthcheck.Result{
+		Status:     result.Status,
+		Components: make(map[string]healthcheck.ComponentResult, len(result.Components)),
+	}
+
+	for name := range result.Components {
+		redacted.Components[name] = healthcheck.ComponentResult{Status: result.Components[name].Status}
+	}
+
+	return redacted
 }
 
 // VersionHandler serves the build metadata from the version package, which is

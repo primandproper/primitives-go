@@ -111,7 +111,7 @@ func TestCheckerRegistry_ReportsTransitionsOnce(T *testing.T) {
 
 		instruments := &recordingInstruments{}
 
-		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()))
+		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()), WithMinInterval(0))
 		must.NoError(t, err)
 
 		component := &mockChecker{name: "database"}
@@ -153,7 +153,7 @@ func TestCheckerRegistry_ReportsTransitionsOnce(T *testing.T) {
 
 		instruments := &recordingInstruments{}
 
-		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()))
+		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()), WithMinInterval(0))
 		must.NoError(t, err)
 
 		failure := platformerrors.New("connection refused")

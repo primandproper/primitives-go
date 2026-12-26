@@ -2,13 +2,19 @@ package healthcheck
 
 import (
 	"context"
+	stderrors "errors"
+	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/clock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/panicking"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -17,10 +23,6 @@ import (
 // serviceName scopes this package's spans, logger, and instrument names.
 const serviceName = "healthcheck"
 
-// defaultCheckTimeout bounds each individual health check so one slow/hung
-// component can't stall the whole probe endpoint. Checks must honor ctx cancellation.
-const defaultCheckTimeout = 5 * time.Second
-
 // Span and log attribute keys.
 const (
 	componentKey      = "healthcheck.component"
@@ -28,6 +30,7 @@ const (
 	previousStatusKey = "healthcheck.previous_status"
 	componentCountKey = "healthcheck.component_count"
 	downCountKey      = "healthcheck.components_down"
+	panicStackKey     = "healthcheck.panic_stack"
 )
 
 // Status represents component health status.
@@ -39,6 +42,10 @@ const (
 )
 
 // ComponentResult is the result of a single component check.
+//
+// Message is the failure's raw error text, which routinely names internal hosts,
+// users and databases. It is for operators: do not serve it to callers you would
+// not show a log line to.
 type ComponentResult struct {
 	Status  Status `json:"status"`
 	Message string `json:"message,omitempty"`
@@ -51,6 +58,12 @@ type Result struct {
 }
 
 // Checker performs a health check for a component.
+//
+// Check must honor its context. A check still running when its timeout expires is
+// reported down, and is not started again until it returns, so one that never
+// returns leaves its component down for the life of the process.
+//
+// Name is read once, when the checker is registered.
 type Checker interface {
 	Name() string
 	Check(ctx context.Context) error
@@ -87,9 +100,18 @@ type CheckerRegistry struct {
 	// something once one of them breaks.
 	last map[string]Status
 
-	checkers []Checker
+	clock clock.Clock
 
-	mu sync.RWMutex
+	// current is the run callers are handed: the one in flight, or the last one
+	// to finish until it is minInterval old.
+	current *run
+
+	registrations []*registration
+
+	minInterval  time.Duration
+	checkTimeout time.Duration
+
+	mu sync.Mutex
 }
 
 // NewRegistry returns a Registry that runs the checkers registered with it.
@@ -101,10 +123,20 @@ type CheckerRegistry struct {
 func NewRegistry(opts ...Option) (*CheckerRegistry, error) {
 	o := newOptions(opts)
 
+	if o.minInterval < 0 {
+		return nil, platformerrors.Newf("healthcheck minimum interval must not be negative, got %s", o.minInterval)
+	}
+
+	if o.checkTimeout <= 0 {
+		return nil, platformerrors.Newf("healthcheck check timeout must be positive, got %s", o.checkTimeout)
+	}
+
 	r := &CheckerRegistry{
-		checkers: make([]Checker, 0),
-		last:     make(map[string]Status),
-		o11y:     observability.NewObserver(serviceName, o.logger, o.tracerProvider),
+		last:         make(map[string]Status),
+		o11y:         observability.NewObserver(serviceName, o.logger, o.tracerProvider),
+		clock:        clock.NewClock(),
+		minInterval:  o.minInterval,
+		checkTimeout: o.checkTimeout,
 	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
@@ -124,29 +156,170 @@ func NewRegistry(opts ...Option) (*CheckerRegistry, error) {
 	return r, nil
 }
 
-// Register adds a checker to the registry.
+// Register adds a checker to the registry. The next CheckAll includes it, even
+// one made while an earlier run's results are still fresh.
 func (r *CheckerRegistry) Register(checker Checker) {
 	if checker == nil {
 		return
 	}
 
+	reg := &registration{checker: checker, name: checkerName(checker)}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.checkers = append(r.checkers, checker)
+	r.registrations = append(r.registrations, reg)
+	r.current = nil
 }
 
-// CheckAll runs all registered checkers and returns the aggregate result.
+// checkerName reads a checker's name, falling back to its type for one that
+// panics instead of answering. A typed-nil checker does, and it has to appear in
+// the results as down rather than take the process with it or go missing.
+func checkerName(checker Checker) string {
+	var name string
+
+	if err := panicking.Contain(func() error {
+		name = checker.Name()
+
+		return nil
+	}); err != nil {
+		return fmt.Sprintf("%T", checker)
+	}
+
+	return name
+}
+
+// registration is one registered checker and the call to it in flight, if any.
+type registration struct {
+	checker  Checker
+	inFlight *checkCall
+	name     string
+	mu       sync.Mutex
+}
+
+// checkCall is one call to a checker. err is written before done is closed.
+type checkCall struct {
+	err  error
+	done chan struct{}
+}
+
+// call starts the check, or joins the one still running. Joining is what bounds a
+// checker that ignores its context to a single stuck goroutine, rather than one
+// more per run.
+func (reg *registration) call(ctx context.Context) *checkCall {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	if reg.inFlight != nil {
+		return reg.inFlight
+	}
+
+	c := &checkCall{done: make(chan struct{})}
+	reg.inFlight = c
+
+	go func() {
+		c.err = panicking.Contain(func() error { return reg.checker.Check(ctx) })
+
+		reg.mu.Lock()
+		reg.inFlight = nil
+		reg.mu.Unlock()
+
+		close(c.done)
+	}()
+
+	return c
+}
+
+// run is one pass over the checkers, shared by every caller that arrives while it
+// is in flight or fresh. result and finishedAt are written before done is closed.
+type run struct {
+	finishedAt    time.Time
+	result        *Result
+	done          chan struct{}
+	registrations []*registration
+}
+
+// finished reports whether the run has a result to read.
+func (r *run) finished() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// abandoned is the answer for a caller whose context ended before the run did.
+// Nothing was learned about any component, and unknown is not up.
+func (r *run) abandoned(cause error) *Result {
+	result := &Result{
+		Status:     StatusDown,
+		Components: make(map[string]ComponentResult, len(r.registrations)),
+	}
+
+	message := platformerrors.Wrap(cause, "waiting for health checks").Error()
+	for _, reg := range r.registrations {
+		result.Components[reg.name] = ComponentResult{Status: StatusDown, Message: message}
+	}
+
+	return result
+}
+
+// CheckAll returns the aggregate result of all registered checkers, running them
+// only if the last run is older than the minimum interval. Concurrent calls share
+// one run.
+//
+// Because the run is shared it does not inherit the caller's cancellation: a
+// probe that hangs up must not report every dependency down to everyone else.
+// Each check is bounded by the registry's timeout instead. A caller whose own
+// context ends first stops waiting, and is told every component is down.
 func (r *CheckerRegistry) CheckAll(ctx context.Context) *Result {
+	current := r.currentRun(ctx)
+
+	if !current.finished() {
+		select {
+		case <-current.done:
+		case <-ctx.Done():
+			return current.abandoned(ctx.Err())
+		}
+	}
+
+	// Copied, because the caller owns what it is given and the original is
+	// everybody's.
+	return &Result{
+		Status:     current.result.Status,
+		Components: maps.Clone(current.result.Components),
+	}
+}
+
+// currentRun returns the run in flight or still fresh, starting one if there is
+// neither.
+func (r *CheckerRegistry) currentRun(ctx context.Context) *run {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.current != nil && (!r.current.finished() || r.clock.Since(r.current.finishedAt) < r.minInterval) {
+		return r.current
+	}
+
+	started := &run{done: make(chan struct{}), registrations: slices.Clone(r.registrations)}
+	r.current = started
+
+	go func() {
+		started.result = r.execute(context.WithoutCancel(ctx), started.registrations)
+		started.finishedAt = r.clock.Now()
+		close(started.done)
+	}()
+
+	return started
+}
+
+// execute runs the checks and reports what they found.
+func (r *CheckerRegistry) execute(ctx context.Context, registrations []*registration) *Result {
 	ctx, op := r.o11y.Begin(ctx)
 	defer op.End()
 
-	r.mu.RLock()
-	checkers := make([]Checker, len(r.checkers))
-	copy(checkers, r.checkers)
-	r.mu.RUnlock()
-
-	outcomes := r.runChecks(ctx, checkers)
+	outcomes := r.runChecks(ctx, registrations)
 
 	result := &Result{
 		Status:     StatusUp,
@@ -188,14 +361,14 @@ type outcome struct {
 
 // runChecks runs the checks concurrently, each under its own timeout, so a
 // single slow check bounds only itself instead of serially stalling the probe.
-func (r *CheckerRegistry) runChecks(ctx context.Context, checkers []Checker) []outcome {
-	outcomes := make([]outcome, len(checkers))
+func (r *CheckerRegistry) runChecks(ctx context.Context, registrations []*registration) []outcome {
+	outcomes := make([]outcome, len(registrations))
 
 	var wg sync.WaitGroup
 
-	for i, c := range checkers {
+	for i, reg := range registrations {
 		wg.Go(func() {
-			outcomes[i] = r.check(ctx, c)
+			outcomes[i] = r.check(ctx, reg)
 		})
 	}
 
@@ -204,22 +377,31 @@ func (r *CheckerRegistry) runChecks(ctx context.Context, checkers []Checker) []o
 	return outcomes
 }
 
-// check runs one checker under its own span and timeout.
-func (r *CheckerRegistry) check(ctx context.Context, c Checker) outcome {
+// check runs one checker under its own span and timeout, and stops waiting for it
+// when the timeout expires whether or not the checker noticed.
+func (r *CheckerRegistry) check(ctx context.Context, reg *registration) outcome {
 	ctx, op := r.o11y.Begin(ctx)
 	defer op.End()
 
-	name := c.Name()
-	op.SpanOnly(componentKey, name)
+	op.SpanOnly(componentKey, reg.name)
 
-	checkCtx, cancel := context.WithTimeout(ctx, defaultCheckTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, r.checkTimeout)
 	defer cancel()
 
-	err := c.Check(checkCtx)
+	var err error
+
+	call := reg.call(checkCtx)
+	select {
+	case <-call.done:
+		err = call.err
+	case <-checkCtx.Done():
+		err = platformerrors.Wrapf(checkCtx.Err(), "health check did not finish within %s", r.checkTimeout)
+	}
+
 	if err == nil {
 		op.SpanOnly(statusKey, string(StatusUp))
 
-		return outcome{name: name, result: ComponentResult{Status: StatusUp}}
+		return outcome{name: reg.name, result: ComponentResult{Status: StatusUp}}
 	}
 
 	// Recorded on the span but not logged here. A component that is down stays
@@ -229,7 +411,7 @@ func (r *CheckerRegistry) check(ctx context.Context, c Checker) outcome {
 	op.SpanOnly(statusKey, string(StatusDown))
 	tracing.AttachErrorToSpan(op.Span(), "health check failed", err)
 
-	return outcome{name: name, err: err, result: ComponentResult{Status: StatusDown, Message: err.Error()}}
+	return outcome{name: reg.name, err: err, result: ComponentResult{Status: StatusDown, Message: err.Error()}}
 }
 
 // reportTransitions logs and counts the components whose status changed since
@@ -245,6 +427,10 @@ func (r *CheckerRegistry) reportTransitions(ctx context.Context, op observabilit
 			WithValue(statusKey, string(c.result.Status))
 		if c.previous != "" {
 			logger = logger.WithValue(previousStatusKey, string(c.previous))
+		}
+
+		if pe, ok := stderrors.AsType[*panicking.PanicError](c.err); ok {
+			logger = logger.WithValue(panicStackKey, string(pe.Stack))
 		}
 
 		if c.result.Status == StatusDown {
