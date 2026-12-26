@@ -10,13 +10,27 @@ import (
 	"github.com/shoenig/test"
 )
 
+// validSession is a session ValidateSession has nothing to say about, for a case
+// to break one field of.
+func validSession() *SessionData {
+	return &SessionData{
+		Challenge: "chal", Expires: time.Now().Add(time.Minute),
+		Ceremony: CeremonyLogin,
+	}
+}
+
 func TestValidateSession(T *testing.T) {
 	T.Parallel()
 
-	T.Run("accepts a ceremony with a challenge and a positive TTL", func(t *testing.T) {
+	T.Run("accepts every kind of ceremony", func(t *testing.T) {
 		t.Parallel()
 
-		test.NoError(t, ValidateSession(&SessionData{Challenge: "chal"}, time.Minute))
+		for _, ceremony := range []Ceremony{CeremonyRegistration, CeremonyLogin, CeremonyDiscoverableLogin} {
+			session := validSession()
+			session.Ceremony = ceremony
+
+			test.NoError(t, ValidateSession(session, time.Minute), test.Sprintf("ceremony %q", ceremony))
+		}
 	})
 
 	T.Run("refuses a nil ceremony", func(t *testing.T) {
@@ -37,6 +51,30 @@ func TestValidateSession(T *testing.T) {
 		test.ErrorIs(t, err, platformerrors.ErrEmptyInputParameter)
 	})
 
+	T.Run("refuses a ceremony of no known kind", func(t *testing.T) {
+		t.Parallel()
+
+		for _, ceremony := range []Ceremony{"", "step_up"} {
+			session := validSession()
+			session.Ceremony = ceremony
+
+			test.ErrorIs(t, ValidateSession(session, time.Minute), ErrUnknownCeremony,
+				test.Sprintf("ceremony %q", ceremony))
+		}
+	})
+
+	// The library reads a zero deadline as no deadline at all.
+	T.Run("refuses a ceremony with no deadline", func(t *testing.T) {
+		t.Parallel()
+
+		session := validSession()
+		session.Expires = time.Time{}
+
+		err := ValidateSession(session, time.Minute)
+		test.ErrorIs(t, err, ErrDeadlineRequired)
+		test.ErrorIs(t, err, platformerrors.ErrEmptyInputParameter)
+	})
+
 	// Zero is refused rather than read as "no expiry", which is the reading
 	// every cache gives it: ceremony state that never expires is a challenge
 	// that can be answered next year.
@@ -44,7 +82,7 @@ func TestValidateSession(T *testing.T) {
 		t.Parallel()
 
 		for _, ttl := range []time.Duration{0, -time.Nanosecond, -time.Hour} {
-			test.ErrorIs(t, ValidateSession(&SessionData{Challenge: "chal"}, ttl), ErrNonPositiveTTL,
+			test.ErrorIs(t, ValidateSession(validSession(), ttl), ErrNonPositiveTTL,
 				test.Sprintf("ttl %v", ttl))
 		}
 	})

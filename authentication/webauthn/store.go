@@ -22,7 +22,10 @@ import (
 //
 // Save stores session under its own Challenge for ttl. It reports
 // ErrNilSession for a nil session, ErrChallengeRequired for one whose Challenge
-// is empty, and ErrNonPositiveTTL for a ttl of zero or less. The challenge is
+// is empty, ErrUnknownCeremony for one whose Ceremony is empty or not a kind
+// this package defines, ErrDeadlineRequired for one whose Expires is zero, and
+// ErrNonPositiveTTL for a ttl of zero or less; ValidateSession is those rules.
+// The challenge is
 // taken from the session rather than passed beside it, so a session cannot be
 // stored under a key that is not the one a Finish will look it up by.
 //
@@ -36,9 +39,10 @@ import (
 // declares the deviation to the conformance suite in
 // authentication/webauthn/webauthntest.
 //
-// A round trip preserves what the ceremony needs: the challenge, the user
-// handle, the allowed credential IDs, the user verification requirement, and
-// the deadline. Timestamps come back as UTC and may be truncated to
+// A round trip preserves what the ceremony needs: the kind of ceremony, the
+// challenge, the user handle, the allowed credential IDs, the user verification
+// requirement, and the deadline. A store that loses the kind fails every
+// ceremony with ErrCeremonyMismatch. Timestamps come back as UTC and may be truncated to
 // microseconds, which is what the supported column types store.
 //
 // # What it does not own
@@ -66,6 +70,16 @@ func ValidateSession(session *SessionData, ttl time.Duration) error {
 
 	if session.Challenge == "" {
 		return ErrChallengeRequired
+	}
+
+	switch session.Ceremony {
+	case CeremonyRegistration, CeremonyLogin, CeremonyDiscoverableLogin:
+	default:
+		return ErrUnknownCeremony
+	}
+
+	if session.Expires.IsZero() {
+		return ErrDeadlineRequired
 	}
 
 	if ttl <= 0 {

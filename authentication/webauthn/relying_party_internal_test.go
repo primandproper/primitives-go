@@ -26,7 +26,7 @@ func TestRelyingParty_ttl(T *testing.T) {
 
 		rp := newTTLRelyingParty(clock.NewClock())
 
-		ttl := rp.ttl(&SessionData{Expires: time.Now().Add(30 * time.Second)})
+		ttl := rp.ttl(expiring(time.Now().Add(30 * time.Second)))
 		test.True(t, ttl > 25*time.Second && ttl <= 30*time.Second, test.Sprintf("ttl %v", ttl))
 	})
 
@@ -40,22 +40,24 @@ func TestRelyingParty_ttl(T *testing.T) {
 		now := time.Date(2026, time.August, 15, 12, 0, 0, 0, time.UTC)
 		rp := newTTLRelyingParty(&fixedClock{now: now})
 
-		test.EqOp(t, DefaultCeremonyTimeout, rp.ttl(&SessionData{Expires: now}))
-		test.EqOp(t, time.Nanosecond, rp.ttl(&SessionData{Expires: now.Add(time.Nanosecond)}))
+		test.EqOp(t, DefaultCeremonyTimeout, rp.ttl(expiring(now)))
+		test.EqOp(t, time.Nanosecond, rp.ttl(expiring(now.Add(time.Nanosecond))))
 	})
 
-	// A session with no deadline is what a caller who built this package's
-	// store into their own go-webauthn configuration, with enforcement off,
-	// produces. It gets the configured ceremony timeout rather than a TTL of
-	// zero, which every store refuses.
-	T.Run("falls back to the configured timeout for a ceremony with no deadline", func(t *testing.T) {
+	// A ceremony already past its deadline is stored all the same, and refused at
+	// its finish, rather than failing its begin on a TTL every store refuses.
+	T.Run("falls back to the configured timeout for a ceremony past its deadline", func(t *testing.T) {
 		t.Parallel()
 
 		rp := newTTLRelyingParty(clock.NewClock())
 
-		test.EqOp(t, DefaultCeremonyTimeout, rp.ttl(&SessionData{}))
-		test.EqOp(t, DefaultCeremonyTimeout, rp.ttl(&SessionData{Expires: time.Now().Add(-time.Minute)}))
+		test.EqOp(t, DefaultCeremonyTimeout, rp.ttl(expiring(time.Now().Add(-time.Minute))))
 	})
+}
+
+// expiring is a session with a deadline and nothing else, which is all ttl reads.
+func expiring(deadline time.Time) *SessionData {
+	return &SessionData{Expires: deadline}
 }
 
 // newTTLRelyingParty builds just enough of a relying party to ask it for a TTL:

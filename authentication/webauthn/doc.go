@@ -48,6 +48,30 @@ interface's whole reason for having Consume rather than a Get and a Delete: a
 store that hands the same challenge to two callers is a store that has to be
 remembered about, and this one cannot be forgotten.
 
+# What a Begin asked for is not what a Finish got
+
+The options passed to a Begin shape the challenge the client is offered. They
+are not a guarantee about the assertion that comes back. A finish call finds its
+ceremony by the challenge the client echoes, and the client may echo any
+outstanding challenge it holds: a step-up endpoint that began its login with
+user verification required, and one credential allowed, can be sent an answer to
+a plain login begun a moment earlier that asked for neither.
+
+Each session records its [Ceremony], so a challenge issued for one kind is
+refused by the finish of another with [ErrCeremonyMismatch]. That does not tell
+one login from another. An endpoint whose policy depends on user verification,
+or on which credential answered, says so where it finishes, with the matching
+[FinishOption]:
+
+	credential, err := rp.FinishLogin(ctx, user, req,
+		webauthn.RequireUserVerification(),
+		webauthn.RequireCredential(pinned.ID))
+
+These are checked against the assertion itself, so they hold whichever challenge
+was answered. "Preferred" user verification in particular checks nothing: a
+caller that did not require it reads Flags.UserVerified on the returned
+[Credential] to learn whether it happened.
+
 # Usage
 
 	store, err := webauthndatabase.NewSessionStore(&webauthndatabase.Config{}, db,

@@ -108,7 +108,9 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		// ceremony that fails verification for a reason the caller cannot see:
 		// the user handle decides who is registering, the allowed credential
 		// IDs decide which passkey may answer, and the verification
-		// requirement decides whether an unverified one is accepted.
+		// requirement decides whether an unverified one is accepted. The kind
+		// of ceremony decides which Finish may answer it at all.
+		test.EqOp(t, want.Ceremony, got.Ceremony)
 		test.EqOp(t, want.Challenge, got.Challenge)
 		test.EqOp(t, want.RelyingPartyID, got.RelyingPartyID)
 		test.Eq(t, want.UserID, got.UserID)
@@ -116,6 +118,28 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		test.EqOp(t, want.UserVerification, got.UserVerification)
 		test.True(t, want.Expires.Equal(got.Expires),
 			test.Sprintf("saved %v, read %v", want.Expires, got.Expires))
+	})
+
+	t.Run("keeps every kind of ceremony apart", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		store := newStore(t)
+
+		for _, ceremony := range []webauthn.Ceremony{
+			webauthn.CeremonyRegistration,
+			webauthn.CeremonyLogin,
+			webauthn.CeremonyDiscoverableLogin,
+		} {
+			session := newSession(uniqueChallenge(string(ceremony)))
+			session.Ceremony = ceremony
+
+			must.NoError(t, store.Save(ctx, session, liveTTL))
+
+			got, err := store.Consume(ctx, session.Challenge)
+			must.NoError(t, err)
+			test.EqOp(t, ceremony, got.Ceremony)
+		}
 	})
 
 	t.Run("a challenge can be answered once", func(t *testing.T) {
@@ -172,7 +196,19 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		test.ErrorIs(t, store.Save(ctx, session, 0), webauthn.ErrNonPositiveTTL)
 		test.ErrorIs(t, store.Save(ctx, session, -time.Second), webauthn.ErrNonPositiveTTL)
 
-		// And none of the three wrote anything.
+		// A session of no known kind is one no Finish would accept.
+		for _, ceremony := range []webauthn.Ceremony{"", "step_up"} {
+			unknown := *session
+			unknown.Ceremony = ceremony
+			test.ErrorIs(t, store.Save(ctx, &unknown, liveTTL), webauthn.ErrUnknownCeremony)
+		}
+
+		// And one with no deadline is one the library would never expire.
+		endless := *session
+		endless.Expires = time.Time{}
+		test.ErrorIs(t, store.Save(ctx, &endless, liveTTL), webauthn.ErrDeadlineRequired)
+
+		// And none of them wrote anything.
 		_, err := store.Consume(ctx, session.Challenge)
 		test.ErrorIs(t, err, webauthn.ErrSessionNotFound)
 	})
@@ -303,7 +339,8 @@ func newSession(challenge string) *webauthn.SessionData {
 		// that a round trip through one of them is comparable to the value that
 		// went in. UTC for the same reason: Postgres hands a timestamp back in
 		// the session's zone.
-		Expires: time.Now().UTC().Add(liveTTL).Truncate(time.Microsecond),
+		Expires:  time.Now().UTC().Add(liveTTL).Truncate(time.Microsecond),
+		Ceremony: webauthn.CeremonyLogin,
 	}
 }
 

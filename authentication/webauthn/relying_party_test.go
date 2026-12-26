@@ -508,7 +508,7 @@ func TestRelyingParty_discoverableLogin(T *testing.T) {
 
 		_, _, err = rp.FinishDiscoverableLogin(ctx, handlerFor(user),
 			post(t, authenticator.Assert(t, assertion.Response.Challenge.String(), user.handle)))
-		test.Error(t, err)
+		test.ErrorIs(t, err, webauthn.ErrCeremonyMismatch)
 	})
 
 	T.Run("refuses an assertion replayed inside the ceremony window", func(t *testing.T) {
