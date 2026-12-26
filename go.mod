@@ -53,7 +53,6 @@ require (
 	github.com/launchdarkly/go-sdk-common/v3 v3.5.0
 	github.com/launchdarkly/go-server-sdk-evaluation/v2 v2.0.2
 	github.com/launchdarkly/go-server-sdk/v6 v6.2.1
-	github.com/luna-duclos/instrumentedsql v1.1.3
 	github.com/mailgun/mailgun-go/v4 v4.23.0
 	github.com/mailjet/mailjet-apiv3-go/v4 v4.0.8
 	github.com/modelcontextprotocol/go-sdk v1.6.1

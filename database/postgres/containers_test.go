@@ -193,6 +193,42 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			test.EqOp(t, otelsqlScope, prepares[0].InstrumentationScope().Name)
 		})
 
+		T.Run("a derived database/sql query's span is a child of the caller's", func(t *testing.T) {
+			t.Parallel()
+
+			client, provider, recorder := tracedClient(t, pg.ConnectionString)
+
+			ctx, caller := provider.Tracer(t.Name()).Start(t.Context(), "caller")
+
+			var got int
+			must.NoError(t, client.Reader().QueryRowContext(ctx, "SELECT 1").Scan(&got))
+			caller.End()
+
+			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
+			must.SliceLen(t, 1, spans)
+			test.EqOp(t, otelsqlScope, spans[0].InstrumentationScope().Name)
+			test.EqOp(t, caller.SpanContext().TraceID(), spans[0].SpanContext().TraceID())
+			test.EqOp(t, caller.SpanContext().SpanID(), spans[0].Parent().SpanID())
+		})
+
+		T.Run("a native pool query's span is a child of the caller's", func(t *testing.T) {
+			t.Parallel()
+
+			client, provider, recorder := tracedClient(t, pg.ConnectionString)
+
+			ctx, caller := provider.Tracer(t.Name()).Start(t.Context(), "caller")
+
+			var got int
+			must.NoError(t, client.ReadPool().QueryRow(ctx, "SELECT 1").Scan(&got))
+			caller.End()
+
+			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
+			must.SliceLen(t, 1, spans)
+			test.EqOp(t, tracingName, spans[0].InstrumentationScope().Name)
+			test.EqOp(t, caller.SpanContext().TraceID(), spans[0].SpanContext().TraceID())
+			test.EqOp(t, caller.SpanContext().SpanID(), spans[0].Parent().SpanID())
+		})
+
 		T.Run("a client that does not log queries puts query text on neither surface's spans", func(t *testing.T) {
 			t.Parallel()
 

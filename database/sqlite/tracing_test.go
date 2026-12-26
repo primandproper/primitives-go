@@ -118,6 +118,34 @@ func TestNewDatabaseClient_QuerySpans(T *testing.T) {
 	})
 }
 
+func TestClient_QuerySpanIsChildOfCallerSpan(T *testing.T) {
+	T.Parallel()
+
+	T.Run("standard", func(t *testing.T) {
+		t.Parallel()
+
+		provider, recorder := recordingTracerProvider(t)
+
+		client, err := NewDatabaseClient(t.Context(), &testClientConfig{
+			connectionString: filepath.Join(t.TempDir(), "test.db"),
+			maxPingAttempts:  1,
+		}, WithTracerProvider(provider))
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+
+		ctx, caller := provider.Tracer(t.Name()).Start(t.Context(), "caller")
+
+		var got int
+		must.NoError(t, client.Reader().QueryRowContext(ctx, "SELECT 1").Scan(&got))
+		caller.End()
+
+		spans := spansNamed(recorder, querySpanName)
+		must.SliceLen(t, 1, spans)
+		test.EqOp(t, caller.SpanContext().TraceID(), spans[0].SpanContext().TraceID())
+		test.EqOp(t, caller.SpanContext().SpanID(), spans[0].Parent().SpanID())
+	})
+}
+
 //nolint:paralleltest // it replaces the process-wide tracer provider.
 func TestNewDatabaseClient_IgnoresGlobalTracerProvider(t *testing.T) {
 	global := recordGlobalSpans(t)
