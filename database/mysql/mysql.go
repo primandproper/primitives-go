@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/XSAM/otelsql"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -55,6 +56,10 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 				Value: attribute.StringValue("database"),
 			},
 		),
+		// otelsql otherwise resolves the global provider, which would send the
+		// query spans somewhere other than the provider this client was given,
+		// and would give a client built with none spans it never asked for.
+		otelsql.WithTracerProvider(tracing.EnsureTracerProvider(o.tracerProvider)),
 	}
 	if o.metricsProvider != nil {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithMeterProvider(o.metricsProvider.MeterProvider()))
@@ -63,7 +68,7 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
 	// config opts out (the default), suppress db.statement so query text is not
 	// leaked into traces.
-	if lq, ok := cfg.(interface{ GetLogQueries() bool }); ok && !lq.GetLogQueries() {
+	if !cfg.GetLogQueries() {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
 	}
 

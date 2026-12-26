@@ -233,10 +233,9 @@ func (cfg *Config) GetConnMaxLifetime() time.Duration {
 	return cfg.WithDefaults().ConnMaxLifetime.Duration()
 }
 
-// GetLogQueries reports whether SQL query text should be recorded on database
-// spans. The database client providers consume this via an optional interface
-// assertion; when false (the default), otelsql is configured to suppress the
-// db.statement attribute so raw SQL is not emitted into traces.
+// GetLogQueries implements database.ClientConfig. It reports whether SQL query
+// text should be recorded on database spans; when false (the default), the
+// clients suppress it so raw SQL is not emitted into traces.
 func (cfg *Config) GetLogQueries() bool {
 	return cfg.LogQueries
 }

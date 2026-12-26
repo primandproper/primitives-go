@@ -36,7 +36,7 @@ func tracedClient(t *testing.T, connectionString string) (*Client, tracing.Provi
 
 	client, err := NewDatabaseClient(
 		t.Context(),
-		&testClientConfig{connectionString: connectionString},
+		&testClientConfig{connectionString: connectionString, logQueries: true},
 		WithTracerProvider(provider),
 	)
 	must.NoError(t, err)
@@ -188,6 +188,41 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			prepares := spansNamed(t, provider, recorder, pgxPrepareSpanName)
 			must.SliceLen(t, 1, prepares)
 			test.EqOp(t, otelsqlScope, prepares[0].InstrumentationScope().Name)
+		})
+
+		T.Run("a client that does not log queries puts query text on neither surface's spans", func(t *testing.T) {
+			t.Parallel()
+
+			provider, recorder := recordingTracerProvider(t)
+
+			client, err := NewDatabaseClient(
+				t.Context(),
+				&testClientConfig{connectionString: pg.ConnectionString},
+				WithTracerProvider(provider),
+			)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+
+			var got int
+			must.NoError(t, client.ReadDB().QueryRowContext(t.Context(), "SELECT 1").Scan(&got))
+			must.NoError(t, client.ReadPool().QueryRow(t.Context(), "SELECT 1").Scan(&got))
+
+			batch := &pgx.Batch{}
+			batch.Queue("SELECT 1")
+			must.NoError(t, client.WritePool().SendBatch(t.Context(), batch).Close())
+
+			must.SliceLen(t, 2, spansNamed(t, provider, recorder, pgxQuerySpanName))
+			must.SliceLen(t, 1, spansNamed(t, provider, recorder, pgxBatchSpanName))
+
+			for _, span := range recorder.Ended() {
+				test.EqOp(t, "", statementAttribute(span))
+
+				for _, event := range span.Events() {
+					for _, attr := range event.Attributes {
+						test.StrNotContains(t, attr.Value.String(), "SELECT 1")
+					}
+				}
+			}
 		})
 
 		T.Run("a client given no tracer provider installs no pgx tracer", func(t *testing.T) {
