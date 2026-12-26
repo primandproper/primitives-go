@@ -259,14 +259,17 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 		pid, idErr := pointID(v.ID)
 		if idErr != nil {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return idErr
 		}
 		if len(v.Embedding) == 0 {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return vectorsearch.ErrEmptyEmbedding
 		}
 		if len(v.Embedding) != i.dimension {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.Wrapf(vectorsearch.ErrDimensionMismatch, "got %d, want %d", len(v.Embedding), i.dimension)
 		}
 		points = append(points, point{
@@ -280,7 +283,7 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 	status, respBody, err := i.jsonReq(ctx, http.MethodPut, i.collectionPath("/points?wait=true"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "upserting qdrant points")
 	}
 	if status/100 != 2 {
@@ -313,6 +316,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 		pid, idErr := pointID(id)
 		if idErr != nil {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return idErr
 		}
 		points = append(points, pid)
@@ -322,7 +326,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/delete?wait=true"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting qdrant points")
 	}
 	if status/100 != 2 {
@@ -354,7 +358,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	status, respBody, err := i.jsonReq(ctx, http.MethodDelete, i.collectionPath(""), nil)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "dropping qdrant collection")
 	}
 	if status/100 != 2 && status != http.StatusNotFound {
@@ -364,7 +368,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	}
 
 	if recreateErr := i.ensureCollection(ctx); recreateErr != nil {
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, recreateErr)
 		return recreateErr
 	}
 
@@ -408,7 +412,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/search"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return nil, op.Error(err, "qdrant search request")
 	}
 	if status/100 != 2 {
@@ -416,6 +420,10 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 		i.circuitBreaker.Failed()
 		return nil, op.Error(wrapStatusError(status, respBody), "qdrant search request")
 	}
+
+	// Qdrant answered. Failing to decode what it answered with is not evidence
+	// that it is unwell.
+	i.circuitBreaker.Succeeded()
 
 	var decoded struct {
 		Result []struct {
@@ -426,7 +434,6 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	}
 	if decodeErr := json.Unmarshal(respBody, &decoded); decodeErr != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
 		return nil, op.Error(decodeErr, "decoding qdrant response")
 	}
 
@@ -436,13 +443,11 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 		idStr, idErr := stringifyID(r.ID)
 		if idErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
 			return nil, op.Error(idErr, "decoding qdrant point id")
 		}
 		meta, unmarshalErr := unmarshalPayload[T](r.Payload)
 		if unmarshalErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
 			return nil, op.Error(unmarshalErr, "decoding qdrant payload")
 		}
 		results = append(results, vectorsearch.QueryResult[T]{
@@ -455,7 +460,6 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	op.Set(keys.LengthKey, len(results))
 
 	i.queryCounter.Add(ctx, 1)
-	i.circuitBreaker.Succeeded()
 	return results, nil
 }
 

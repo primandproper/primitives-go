@@ -1,6 +1,8 @@
 package httpclient
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
@@ -30,7 +32,8 @@ type BreakerOption func(*breakerTransport)
 // about the health of the host it was sent to.
 //
 // The default, DefaultOutcome, counts transport errors and 5xx responses
-// against the host and nothing else. That is the right reading of a standard
+// against the host and nothing else, and a request its caller canceled as
+// neither. That is the right reading of a standard
 // HTTP API and the wrong reading of a great many real ones: a service that
 // answers 200 with an error document, or 400 for its own overload, or 503 for a
 // tenant that is merely out of quota, will either trip a circuit that should
@@ -104,18 +107,26 @@ func (t *breakerTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 	resp, err := t.base.RoundTrip(req)
 
-	outcome := t.classifier(resp, err)
+	// net/http answers a canceled request with context.Cause, which under
+	// context.WithCancelCause — and so under errgroup — is whatever the caller
+	// canceled with. The classifier is shown the cancellation as well, or it would
+	// read the caller's own reason as the host's failure.
+	classified := err
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		classified = platformerrors.Join(err, context.Canceled)
+	}
+
+	outcome := t.classifier(resp, classified)
 
 	t.obs.circuitOutcomes.Add(ctx, 1, requestAttrs(req, attribute.String(keys.OutcomeKey, outcome.String())))
 
-	switch outcome {
-	case OutcomeFailure:
+	// Every outcome is reported, OutcomeIgnored as a success: the breaker let this
+	// request through, and one that limits the trial requests a half-open circuit
+	// admits holds this one's place until it hears back.
+	if outcome == OutcomeFailure {
 		breaker.Failed()
-	case OutcomeSuccess:
+	} else {
 		breaker.Succeeded()
-	case OutcomeIgnored:
-		// Recorded above and deliberately not reported to the breaker: the
-		// exchange says nothing about whether the host is well.
 	}
 
 	return resp, err

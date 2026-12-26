@@ -539,18 +539,21 @@ func TestUploader_SignedURL(T *testing.T) {
 		test.EqOp(t, "", signedURL)
 	})
 
-	T.Run("an unsupported refusal touches neither side of the breaker", func(t *testing.T) {
+	T.Run("an unsupported refusal is not held against the breaker", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		// FailedFunc and SucceededFunc are deliberately unset: the mock panics if either is called.
-		cb := &circuitbreakingmock.CircuitBreakerMock{CannotProceedFunc: func() bool { return false }}
+		// FailedFunc is deliberately unset: the mock panics if it is called.
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
+		}
 		u := newTestUploader(t, memblob.OpenBucket(&memblob.Options{}), observability.NewObserverForTest(t.Name()), cb)
 
 		_, err := u.SignedURL(ctx, "greeting.txt", nil)
 		test.ErrorIs(t, err, uploads.ErrSigningUnsupported)
-		test.SliceEmpty(t, cb.FailedCalls())
-		test.SliceEmpty(t, cb.SucceededCalls())
+		// The breaker let the call through, so it still has to hear back.
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("repeated unsupported refusals do not open the breaker", func(t *testing.T) {

@@ -163,7 +163,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 
 	messageID, err := e.client.SendEmail(ctx, msg)
 	if err != nil {
-		e.circuitBreaker.Failed()
+		circuitbreaking.Report(e.circuitBreaker, err)
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}

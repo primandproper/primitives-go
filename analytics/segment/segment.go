@@ -87,7 +87,7 @@ func messageIdentity(msg segment.Message) map[string]any {
 func (cb *breakerCallback) Failure(msg segment.Message, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("segment event delivery failed", err)
 }
@@ -177,7 +177,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		circuitbreaking.Report(c.circuitBreaker, err)
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -229,7 +229,7 @@ func (c *EventReporter) eventOccurred(ctx context.Context, event, userID string,
 
 	if err := c.client.Enqueue(track); err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		circuitbreaking.Report(c.circuitBreaker, err)
 		return op.Error(err, "enqueueing track event")
 	}
 

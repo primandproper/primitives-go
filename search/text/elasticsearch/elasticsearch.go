@@ -186,7 +186,7 @@ func (sm *IndexManager[T]) ensureIndices(ctx context.Context) error {
 		FilterPath:        nil,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return observability.PrepareError(err, op.Span(), "checking index existence successfully")
 	}
 	defer func() {
@@ -199,7 +199,7 @@ func (sm *IndexManager[T]) ensureIndices(ctx context.Context) error {
 	case res.StatusCode == http.StatusNotFound:
 		createRes, createErr := esapi.IndicesCreateRequest{Index: sm.indexName}.Do(ctx, sm.esClient)
 		if createErr != nil {
-			sm.circuitBreaker.Failed()
+			circuitbreaking.Report(sm.circuitBreaker, createErr)
 			return observability.PrepareError(createErr, op.Span(), "creating index")
 		}
 		defer func() {

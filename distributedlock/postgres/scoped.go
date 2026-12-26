@@ -133,7 +133,7 @@ func (s *ScopedLocker) WithLock(ctx context.Context, key string, fn func(ctx con
 	// pass through without tripping the breaker or the error counter.
 	if !acquired && err != nil {
 		s.errCounter.Add(ctx, 1)
-		s.circuitBreaker.Failed()
+		circuitbreaking.Report(s.circuitBreaker, err)
 		return op.Error(err, "acquiring scoped advisory lock")
 	}
 
@@ -183,7 +183,7 @@ func (s *ScopedLocker) TryWithLock(ctx context.Context, key string, fn func(ctx 
 
 	if !acquired && err != nil {
 		s.errCounter.Add(ctx, 1)
-		s.circuitBreaker.Failed()
+		circuitbreaking.Report(s.circuitBreaker, err)
 		return false, op.Error(err, "trying scoped advisory lock")
 	}
 

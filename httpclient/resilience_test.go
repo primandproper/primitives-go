@@ -230,9 +230,10 @@ func TestResilienceComposition(T *testing.T) {
 		// The breaker sees the error, but the wire was never touched: this says
 		// something about the local budget and nothing about the host. Counting
 		// it would let ordinary throttling trip — and keep tripped — a circuit
-		// against a dependency that is perfectly well.
+		// against a dependency that is perfectly well. The breaker let the
+		// request through all the same, so it hears back exactly once.
 		test.SliceLen(t, 0, breaker.FailedCalls())
-		test.SliceLen(t, 0, breaker.SucceededCalls())
+		test.SliceLen(t, 1, breaker.SucceededCalls())
 	})
 
 	T.Run("a cache hit spends no token and reports to no circuit", func(t *testing.T) {

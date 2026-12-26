@@ -253,19 +253,23 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 		v := vectors[n]
 		if v.ID == "" {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.ErrInvalidIDProvided
 		}
 		if len(v.Embedding) == 0 {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return vectorsearch.ErrEmptyEmbedding
 		}
 		if len(v.Embedding) != i.dimension {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.Wrapf(vectorsearch.ErrDimensionMismatch, "got %d, want %d", len(v.Embedding), i.dimension)
 		}
 		payload, err := marshalMetadata(v.Metadata)
 		if err != nil {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return op.Error(err, "marshaling metadata for id %q", v.ID)
 		}
 		rows = append(rows, row{
@@ -295,7 +299,7 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 		return nil
 	}); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return err
 	}
 
@@ -321,7 +325,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 	stmt := fmt.Sprintf(`DELETE FROM %s WHERE id = ANY($1)`, i.quotedIndex)
 	if _, err := i.db.Writer().ExecContext(ctx, stmt, pgTextArray(ids)); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting vectors")
 	}
 
@@ -344,7 +348,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	stmt := fmt.Sprintf(`TRUNCATE TABLE %s`, i.quotedIndex)
 	if _, err := i.db.Writer().ExecContext(ctx, stmt); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "wiping pgvector index")
 	}
 
@@ -378,6 +382,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	if req.Filter != nil {
 		filterFragment, ok := req.Filter.(string)
 		if !ok {
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return nil, platformerrors.Wrapf(ErrInvalidFilter, "got %T", req.Filter)
 		}
 		if trimmed := strings.TrimSpace(filterFragment); trimmed != "" {
@@ -401,7 +406,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	rows, err := i.db.Reader().QueryContext(ctx, stmt, encodeVector(req.Embedding), req.TopK)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return nil, op.Error(err, "querying pgvector")
 	}
 	defer func() {
@@ -419,14 +424,16 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 		)
 		if scanErr := rows.Scan(&id, &rawMeta, &dist); scanErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			// A row that arrived and will not scan still proves postgres answered;
+			// one that did not arrive has its reason in rows.Err.
+			circuitbreaking.Report(i.circuitBreaker, rows.Err())
 			return nil, op.Error(scanErr, "scanning pgvector row")
 		}
 
 		meta, unmarshalErr := unmarshalMetadata[T](rawMeta)
 		if unmarshalErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			i.circuitBreaker.Succeeded()
 			return nil, op.Error(unmarshalErr, "decoding pgvector metadata")
 		}
 
@@ -438,7 +445,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, rowsErr)
 		return nil, op.Error(rowsErr, "iterating pgvector rows")
 	}
 

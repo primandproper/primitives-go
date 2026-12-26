@@ -160,7 +160,7 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 	ok, err := l.client.SetNX(ctx, fullKey, token, ttl).Result()
 	if err != nil {
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err)
 		return nil, op.Error(err, "acquiring lock %q", key)
 	}
 	if !ok {
@@ -209,10 +209,12 @@ func (l *Locker) release(ctx context.Context, key, fullKey, token string) error 
 	res, err := l.client.Eval(ctx, releaseScript, []string{fullKey}, token).Int64()
 	if err != nil {
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err)
 		return op.Error(err, "releasing lock")
 	}
 	if res == 0 {
+		// Redis answered: the key no longer holds this handle's token.
+		l.circuitBreaker.Succeeded()
 		return distributedlock.ErrLockNotHeld
 	}
 
@@ -242,10 +244,12 @@ func (l *Locker) refresh(ctx context.Context, key, fullKey, token string, ttl ti
 	res, err := l.client.Eval(ctx, refreshScript, []string{fullKey}, token, ttl.Milliseconds()).Int64()
 	if err != nil {
 		l.errCounter.Add(ctx, 1)
-		l.circuitBreaker.Failed()
+		circuitbreaking.Report(l.circuitBreaker, err)
 		return op.Error(err, "refreshing lock")
 	}
 	if res == 0 {
+		// Redis answered: the key no longer holds this handle's token.
+		l.circuitBreaker.Succeeded()
 		return distributedlock.ErrLockNotHeld
 	}
 

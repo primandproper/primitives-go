@@ -93,7 +93,9 @@ func (e *Evaluator) begin(ctx context.Context, feature string, evalCtx featurefl
 // a failure is what let a flag name shipped ahead of its flag open a breaker
 // that every other flag in the process shares.
 //
-// Everything else is a failure the breaker should hear about. That includes the
+// Neither is the caller's own cancellation held against the service; see
+// circuitbreaking.Report. Everything else is a failure the breaker should hear
+// about. That includes the
 // SDK's pre-evaluation short circuits, which return empty resolution details and
 // so arrive here with an empty code: an unready or fatally broken provider is
 // exactly what the breaker is for.
@@ -106,7 +108,9 @@ func (e *Evaluator) evaluationError(ctx context.Context, feature string, code op
 	}
 
 	e.ErrorCounter.Add(ctx, 1)
-	e.CircuitBreaker.Failed()
+	// Providers put the cause of a failed resolution in its message, so a
+	// cancellation is only recognizable from ctx.
+	circuitbreaking.Report(e.CircuitBreaker, platformerrors.Join(err, ctx.Err()))
 
 	return err
 }

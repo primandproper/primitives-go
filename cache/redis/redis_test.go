@@ -405,6 +405,7 @@ func Test_Cache_Get_Unit(T *testing.T) {
 		impl, client, cb, _ := buildTestImpl(t)
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		client.GetFunc = func(_ context.Context, key string) *redis.StringCmd {
 			test.EqOp(t, exampleKey, key)
@@ -418,6 +419,8 @@ func Test_Cache_Get_Unit(T *testing.T) {
 		test.Nil(t, actual)
 
 		test.SliceLen(t, 1, client.GetCalls())
+		// Redis answered, so an undecodable value is not held against it.
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -878,6 +881,7 @@ func Test_Cache_GetMany_Unit(T *testing.T) {
 		impl, client, cb, _ := buildTestImpl(t)
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		client.MGetFunc = func(_ context.Context, _ ...string) *redis.SliceCmd {
 			cmd := redis.NewSliceCmd(ctx)
@@ -888,6 +892,7 @@ func Test_Cache_GetMany_Unit(T *testing.T) {
 		out, err := impl.GetMany(ctx, []string{"a"})
 		test.Error(t, err)
 		test.Nil(t, out)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("cluster mode issues one MGET per slot", func(t *testing.T) {
@@ -1307,9 +1312,11 @@ func Test_Cache_CodecFailures_Unit(T *testing.T) {
 		impl.codec = brokenCodec{}
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		test.Error(t, impl.Set(t.Context(), exampleKey, &example{Name: "spot"}))
 		test.SliceLen(t, 0, client.SetCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("SetMany fails the whole batch before any write", func(t *testing.T) {
@@ -1319,9 +1326,11 @@ func Test_Cache_CodecFailures_Unit(T *testing.T) {
 		impl.codec = brokenCodec{}
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		test.Error(t, impl.SetMany(t.Context(), map[string]*example{"a": {Name: "spot"}}))
 		test.SliceLen(t, 0, client.EvalCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 

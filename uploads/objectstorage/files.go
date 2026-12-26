@@ -38,6 +38,12 @@ func (u *Uploader) rejected(ctx context.Context, op observability.Operation, ope
 	return op.Error(circuitbreaking.ErrCircuitBroken, "%s rejected by open circuit breaker", operation)
 }
 
+// isNotFound accepts, for circuitbreaking.Report, the error that proves the
+// storage backend answered: there is no such object.
+func isNotFound(err error) bool {
+	return gcerrors.Code(err) == gcerrors.NotFound
+}
+
 // Save writes the contents of r to the object at path.
 func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...uploads.SaveOption) error {
 	ctx, op := u.o11y.Begin(ctx, observability.WithValue(keys.FilenameKey, path))
@@ -63,7 +69,7 @@ func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...u
 	})
 	if err != nil {
 		u.instruments.failed(ctx, opSave, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err)
 		return op.Error(err, "creating object writer")
 	}
 
@@ -73,7 +79,15 @@ func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...u
 	}
 	if err = errors.Join(copyErr, writer.Close()); err != nil {
 		u.instruments.failed(ctx, opSave, startTime)
-		u.circuitBreaker.Failed()
+
+		// Aborting the write above makes Close report a cancellation of this
+		// method's own making, which must not pass for the caller's and hide the
+		// failure that prompted it.
+		outcome := err
+		if copyErr != nil && ctx.Err() == nil {
+			outcome = copyErr
+		}
+		circuitbreaking.Report(u.circuitBreaker, outcome)
 		return op.Error(err, "writing object content")
 	}
 
@@ -108,7 +122,7 @@ func (u *Uploader) openRange(ctx context.Context, path string, offset, length in
 	reader, err := u.bucket.NewRangeReader(ctx, path, offset, length, nil)
 	if err != nil {
 		u.instruments.failed(ctx, operation, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
 		return nil, op.Error(err, "%s", failureDesc)
 	}
 
@@ -133,7 +147,7 @@ func (u *Uploader) Delete(ctx context.Context, path string) error {
 	err := u.bucket.Delete(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opDelete, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
 		return op.Error(err, "deleting object")
 	}
 
@@ -156,7 +170,7 @@ func (u *Uploader) Exists(ctx context.Context, path string) (bool, error) {
 	exists, err := u.bucket.Exists(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opExists, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
 		return false, op.Error(err, "checking object existence")
 	}
 
@@ -179,7 +193,7 @@ func (u *Uploader) Attributes(ctx context.Context, path string) (*uploads.Attrib
 	attrs, err := u.bucket.Attributes(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opAttributes, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
 		return nil, op.Error(err, "fetching object attributes")
 	}
 
@@ -218,7 +232,7 @@ func (u *Uploader) List(ctx context.Context, prefix string) iter.Seq2[uploads.Ob
 			}
 			if err != nil {
 				u.instruments.failed(spanCtx, opList, startTime)
-				u.circuitBreaker.Failed()
+				circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
 				yield(uploads.ObjectInfo{}, op.Error(err, "listing objects"))
 				return
 			}
@@ -250,10 +264,9 @@ func (u *Uploader) List(ctx context.Context, prefix string) iter.Seq2[uploads.Ob
 // That refusal is not held against the circuit breaker. It is a capability answer the driver
 // gives without touching storage, so counting it as a failure let a caller that asked a
 // development bucket for URLs trip the breaker and take Save and Open down with it — an outage
-// manufactured from a configuration fact. Nor is it counted as a success: the backend was not
-// reached, so the call is no evidence it is healthy, and letting it close a half-open breaker or
-// reset a run of real failures would be the breaker believing something nobody observed. Calling
-// neither leaves the breaker exactly where it was, which is the truth about what this call learned.
+// manufactured from a configuration fact. It is reported as a success, because the breaker has
+// already let the call through and has to hear an outcome for it: one that limits how many trial
+// calls a half-open circuit admits would otherwise wait on this one forever.
 func (u *Uploader) SignedURL(ctx context.Context, path string, opts *uploads.SignedURLOptions) (string, error) {
 	ctx, op := u.o11y.Begin(ctx, observability.WithValue(keys.FilenameKey, path))
 	defer op.End()
@@ -274,11 +287,12 @@ func (u *Uploader) SignedURL(ctx context.Context, path string, opts *uploads.Sig
 	signedURL, err := u.bucket.SignedURL(ctx, path, signOpts)
 	if gcerrors.Code(err) == gcerrors.Unimplemented {
 		u.instruments.unsupported(ctx, opSignedURL)
+		u.circuitBreaker.Succeeded()
 		return "", op.Error(platformerrors.Join(uploads.ErrSigningUnsupported, err), "signing object URL")
 	}
 	if err != nil {
 		u.instruments.failed(ctx, opSignedURL, startTime)
-		u.circuitBreaker.Failed()
+		circuitbreaking.Report(u.circuitBreaker, err)
 		return "", op.Error(err, "signing object URL")
 	}
 

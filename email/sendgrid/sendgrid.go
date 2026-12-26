@@ -118,7 +118,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	res, err := e.restClient.SendWithContext(ctx, req)
 	if err != nil {
 		e.errorCounter.Add(ctx, 1)
-		e.circuitBreaker.Failed()
+		circuitbreaking.Report(e.circuitBreaker, err)
 		return observability.PrepareError(err, op.Span(), "sending email")
 	}
 

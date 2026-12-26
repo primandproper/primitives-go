@@ -177,7 +177,7 @@ func messageIdentity(msg posthog.APIMessage) map[string]any {
 func (cb *breakerCallback) Failure(msg posthog.APIMessage, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("posthog event delivery failed", err)
 }
@@ -220,7 +220,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		circuitbreaking.Report(c.circuitBreaker, err)
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -255,7 +255,7 @@ func (c *EventReporter) EventOccurred(ctx context.Context, event, userID string,
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		circuitbreaking.Report(c.circuitBreaker, err)
 		return op.Error(err, "enqueueing capture event")
 	}
 
@@ -290,7 +290,7 @@ func (c *EventReporter) EventOccurredAnonymous(ctx context.Context, event, anony
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		circuitbreaking.Report(c.circuitBreaker, err)
 		return op.Error(err, "enqueueing capture event")
 	}
 

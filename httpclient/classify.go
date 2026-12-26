@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -25,8 +26,12 @@ const (
 	OutcomeFailure
 
 	// OutcomeIgnored reports that this exchange says nothing about the host
-	// either way, so the breaker records neither result. It is what a request
-	// that never reached the wire deserves.
+	// either way. It is what a request that never reached the wire deserves, and
+	// one its caller abandoned.
+	//
+	// It is never held against the host. The breaker is told of a success all the
+	// same, because it let the request through and has to hear an outcome for it;
+	// the metrics keep the two apart.
 	OutcomeIgnored
 )
 
@@ -57,8 +62,13 @@ type OutcomeClassifier func(resp *http.Response, err error) Outcome
 // about the dependency's health; counting it would let ordinary throttling trip
 // a circuit against a host that is perfectly well — and then keep it tripped,
 // since the refusals continue whether or not the host recovers.
+//
+// So is a request whose caller canceled it: a user who disconnects, or a hedged
+// request that lost its race, has said nothing about the host. A deadline is
+// not a cancellation — context.DeadlineExceeded counts as a failure, because a
+// host that did not answer in time is one worth giving up on.
 func DefaultOutcome(resp *http.Response, err error) Outcome {
-	if errors.Is(err, ratelimiting.ErrRateLimited) {
+	if errors.Is(err, ratelimiting.ErrRateLimited) || errors.Is(err, context.Canceled) {
 		return OutcomeIgnored
 	}
 

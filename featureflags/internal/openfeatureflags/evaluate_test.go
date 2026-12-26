@@ -227,3 +227,34 @@ func TestEvaluator_FailedEvaluations(T *testing.T) {
 		test.False(t, allowed)
 	})
 }
+
+func TestEvaluator_CallerCancellation(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		ctx    func(context.Context) (context.Context, context.CancelFunc)
+		name   string
+		failed int
+	}{
+		{name: "canceled", ctx: context.WithCancel},
+		{name: "timed out", failed: 1, ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, 0)
+		}},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The LaunchDarkly provider reports the context's error like this: as
+			// the message, with nothing left for errors.Is to find.
+			e, v := evaluatorFor(t, codedProvider{err: openfeature.NewGeneralResolutionError("context ended")})
+
+			ctx, cancel := tc.ctx(t.Context())
+			cancel()
+
+			_, err := e.GetStringValue(ctx, "flag", "fallback", sharedEvalCtx)
+			test.Error(t, err)
+			test.EqOp(t, tc.failed, v.failed)
+			test.EqOp(t, 1-tc.failed, v.succeeded)
+		})
+	}
+}
