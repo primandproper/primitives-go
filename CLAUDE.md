@@ -18,7 +18,7 @@ Read this before proposing a package, and before adding an import.
 
 Three consequences worth stating separately, because they are the ones that get violated:
 
-- **Nothing here owns a table.** No DDL, no migrations, no `Store` over a noun of the consumer's. `database` is the tooling stores are built *with*, which is the opposite thing. The `sqlc-gen-unison` toolchain, the `unison.yaml` files and the dialect matrix stay in platform-go with the stores; there is no `make unison` here and there should not be one.
+- **Nothing here owns a table.** No DDL, no migrations, no `Store` over a noun of the consumer's. `database` is the tooling stores are built *with*, which is the opposite thing. The `sqlc-gen-unison` toolchain, the `unison.yaml` files and the dialect matrix stay in platform-go with the stores; there is no `make unison` here and there should not be one. One exception is named: `pgvector.WithCreateSchema()` runs the DDL for a vector index's table at construction, for tests and local development. It is off by default; a deployed service puts what `pgvector.Schema` renders in its own migrations.
 - **This module never imports platform-go.** Not in a test, not behind a build tag, not "just for the sentinel". The dependency runs one way, and it is what the split bought. A primitive that finds it needs a domain package has found a seam to invert: the domain package exports the value and platform-go's `service` registers it, which is how the error mappers work.
 - **Cadence is the point.** This is the slow tier. A breaking change here bumps the major for every consumer, including one that only wanted a fix in `retry`, so a change that can be additive should be.
 

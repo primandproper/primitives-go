@@ -88,8 +88,9 @@ var placeholderToken = regexp.MustCompile(regexp.QuoteMeta(Placeholder) + `[A-Za
 // rather than "this schema names one". An index names its table too, and a
 // foreign key names another package's — so the tables cannot be read off
 // placeholderToken's matches, and the statement keyword is what separates them.
+// The name may be quoted, for a schema whose table names keep their case.
 var createTableToken = regexp.MustCompile(
-	`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?` + regexp.QuoteMeta(Placeholder) + `([A-Za-z0-9_]+)`)
+	`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["\x60]?` + regexp.QuoteMeta(Placeholder) + `([A-Za-z0-9_]+)`)
 
 // ErrPrefixTooLong indicates a prefix that renders an identifier longer than the
 // supported engines accept. It is distinct from dialect.ErrInvalidIdentifier

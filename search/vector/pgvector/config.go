@@ -12,7 +12,7 @@ import (
 // Config configures the pgvector-backed vectorsearch.Index.
 //
 // Dimension must match the embedding dimension produced by the upstream model and
-// is enforced at index creation time via vector(<Dimension>).
+// is checked against the table's vector(<Dimension>) column at construction.
 //
 // MetadataColumn is the JSONB column used to store the per-vector payload (the
 // generic T type). It defaults to DefaultMetadataColumn and must be a bare

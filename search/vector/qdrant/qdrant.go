@@ -20,6 +20,8 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+
+	"github.com/google/uuid"
 )
 
 const serviceName = "qdrant_index"
@@ -27,30 +29,44 @@ const serviceName = "qdrant_index"
 // ErrUnexpectedStatus indicates qdrant returned a non-2xx response.
 var ErrUnexpectedStatus = platformerrors.New("qdrant returned an unexpected status code")
 
-// ErrUnsupportedID indicates a point ID is neither an unsigned integer nor a UUID —
-// the only two forms qdrant accepts. The platform's identifiers.New() (an xid) is one
-// such rejected form: pgvector stores it fine, but qdrant would 4xx. We reject it up
-// front so callers get a clear error instead of a late, opaque server failure.
-var ErrUnsupportedID = platformerrors.New("qdrant point id must be an unsigned integer or a UUID")
+// idNamespace is the UUID namespace that string IDs are hashed under. It is part of
+// what is stored: changing it would orphan every point keyed by a string ID.
+const idNamespace = "6f0b8a5e-3c1d-4e57-9a42-d7b1c05e8f36"
 
-// uuidPattern matches the canonical hyphenated UUID form qdrant accepts as a string ID.
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+// originalIDKey is the payload field that holds the ID of a point whose ID had to be
+// hashed. It is reserved: metadata with a field of this name has it overwritten.
+const originalIDKey = "_primitives_original_id"
 
-// pointID validates a caller-supplied ID against the two forms qdrant accepts for a
-// point ID and returns the JSON value to send. Numeric IDs are returned as a uint64 so
-// they serialize as a JSON number — qdrant rejects a numeric string like "42" — while
-// UUIDs are returned unchanged. Anything else (e.g. an xid) is rejected up front.
-func pointID(id string) (any, error) {
+var idNamespaceUUID = uuid.MustParse(idNamespace)
+
+// uuidPattern matches a UUID spelled the way qdrant spells it in a response: hyphenated
+// and lowercase.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// hashedID returns the point ID that an ID qdrant would refuse or respell is stored under.
+func hashedID(id string) string {
+	return uuid.NewSHA1(idNamespaceUUID, []byte(id)).String()
+}
+
+// pointID returns the JSON value to send as the point ID for a caller-supplied ID, and
+// whether it is a hash of that ID rather than the ID itself. Qdrant takes only unsigned
+// integers and UUIDs. An integer is returned as a uint64 so it serializes as a JSON
+// number — qdrant rejects a numeric string like "42" — and a UUID is returned
+// unchanged. Anything else, such as the xid identifiers.New() returns, becomes a UUIDv5.
+//
+// That includes an integer or UUID in a spelling qdrant would not give back: "007" would
+// be stored as 7, sharing a point with "7", and an uppercase UUID returned in lowercase.
+func pointID(id string) (value any, hashed bool, err error) {
 	if id == "" {
-		return nil, platformerrors.ErrInvalidIDProvided
+		return nil, false, platformerrors.ErrInvalidIDProvided
 	}
-	if n, parseErr := strconv.ParseUint(id, 10, 64); parseErr == nil {
-		return n, nil
+	if n, parseErr := strconv.ParseUint(id, 10, 64); parseErr == nil && strconv.FormatUint(n, 10) == id {
+		return n, false, nil
 	}
 	if uuidPattern.MatchString(id) {
-		return id, nil
+		return id, false, nil
 	}
-	return nil, platformerrors.Wrapf(ErrUnsupportedID, "id %q", id)
+	return hashedID(id), true, nil
 }
 
 // scoreToDistance converts a qdrant similarity score into a distance consistent with
@@ -96,9 +112,10 @@ type IndexManager[T any] struct {
 
 var _ vectorsearch.Index[any] = (*IndexManager[any])(nil)
 
-// NewIndexManager builds a qdrant-backed IndexManager. The constructor performs
-// an idempotent collection-creation step (PUT /collections/{name}); existing
-// collections with the same name and shape are left untouched.
+// NewIndexManager builds a qdrant-backed IndexManager. The constructor creates the
+// collection if there is none by that name. An existing one is left untouched, and is
+// vectorsearch.ErrIndexMismatch if its vectors have another dimension or distance than
+// cfg names.
 func NewIndexManager[T any](
 	ctx context.Context,
 	cfg *Config,
@@ -186,13 +203,13 @@ func metricToDistance(m vectorsearch.DistanceMetric) (string, error) {
 	}
 }
 
-// ensureCollection creates the collection if it does not exist. PUT /collections/{name}
-// is idempotent in qdrant when the body matches the existing collection.
+// ensureCollection creates the collection if it does not exist, and checks that one
+// which does has the dimension and distance this index was configured with.
 func (i *IndexManager[T]) ensureCollection(ctx context.Context) error {
 	ctx, op := i.o11y.Begin(ctx)
 	defer op.End()
 
-	exists, err := i.collectionExists(ctx)
+	exists, err := i.checkCollection(ctx)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
 		return op.Error(err, "checking qdrant collection")
@@ -219,19 +236,52 @@ func (i *IndexManager[T]) ensureCollection(ctx context.Context) error {
 	return nil
 }
 
-func (i *IndexManager[T]) collectionExists(ctx context.Context) (bool, error) {
+// checkCollection reports whether the collection exists, and fails with
+// vectorsearch.ErrIndexMismatch if it does in another shape than this index's.
+func (i *IndexManager[T]) checkCollection(ctx context.Context) (exists bool, err error) {
 	status, body, err := i.jsonReq(ctx, http.MethodGet, i.collectionPath(""), nil)
 	if err != nil {
 		return false, err
 	}
 	switch status {
 	case http.StatusOK:
-		return true, nil
 	case http.StatusNotFound:
 		return false, nil
 	default:
 		return false, wrapStatusError(status, body)
 	}
+
+	var decoded struct {
+		Result struct {
+			Config struct {
+				Params struct {
+					// Either one vector's parameters, or a map of them by name.
+					Vectors struct {
+						Distance string `json:"distance"`
+						Size     int    `json:"size"`
+					} `json:"vectors"`
+				} `json:"params"`
+			} `json:"config"`
+		} `json:"result"`
+	}
+	if err = json.Unmarshal(body, &decoded); err != nil {
+		return false, platformerrors.Wrap(err, "decoding qdrant collection")
+	}
+
+	vectors := decoded.Result.Config.Params.Vectors
+	switch {
+	case vectors.Size == 0:
+		return false, platformerrors.Wrapf(vectorsearch.ErrIndexMismatch,
+			"collection %q has no unnamed vector, config has dimension %d", i.collection, i.dimension)
+	case vectors.Size != i.dimension:
+		return false, platformerrors.Wrapf(vectorsearch.ErrIndexMismatch,
+			"collection %q has dimension %d, config has dimension %d", i.collection, vectors.Size, i.dimension)
+	case vectors.Distance != i.distance:
+		return false, platformerrors.Wrapf(vectorsearch.ErrIndexMismatch,
+			"collection %q has distance %s, config's metric needs %s", i.collection, vectors.Distance, i.distance)
+	}
+
+	return true, nil
 }
 
 // Upsert implements vectorsearch.Index.
@@ -257,7 +307,7 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 	points := make([]point, 0, len(vectors))
 	for n := range vectors {
 		v := vectors[n]
-		pid, idErr := pointID(v.ID)
+		pid, hashed, idErr := pointID(v.ID)
 		if idErr != nil {
 			i.errCounter.Add(ctx, 1)
 			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
@@ -273,10 +323,19 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.Wrapf(vectorsearch.ErrDimensionMismatch, "got %d, want %d", len(v.Embedding), i.dimension)
 		}
+		payload := payloadFromMetadata(v.Metadata)
+		if hashed {
+			var payloadErr error
+			if payload, payloadErr = payloadWithOriginalID(v.Metadata, v.ID); payloadErr != nil {
+				i.errCounter.Add(ctx, 1)
+				i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
+				return op.Error(payloadErr, "building payload for id %q", v.ID)
+			}
+		}
 		points = append(points, point{
 			ID:      pid,
 			Vector:  v.Embedding,
-			Payload: payloadFromMetadata(v.Metadata),
+			Payload: payload,
 		})
 	}
 
@@ -314,7 +373,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 
 	points := make([]any, 0, len(ids))
 	for _, id := range ids {
-		pid, idErr := pointID(id)
+		pid, _, idErr := pointID(id)
 		if idErr != nil {
 			i.errCounter.Add(ctx, 1)
 			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
@@ -341,11 +400,9 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 	return nil
 }
 
-// Wipe implements vectorsearch.Index. Qdrant has no native "delete all points"
-// operation that doesn't require a non-empty filter, so we drop and recreate the
-// collection. This is faster than scrolling all IDs and batching deletes, and is
-// atomic from the caller's perspective since they hold the only handle to the
-// collection name.
+// Wipe implements vectorsearch.Index. It deletes every point, by a filter with no
+// conditions, and leaves the collection. Dropping and recreating it instead would lose
+// settings and payload indexes made outside this package, and fail concurrent writers.
 func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	ctx, op := i.o11y.Begin(ctx)
 	defer op.End()
@@ -356,21 +413,17 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 
 	defer op.Time(ctx, nil, i.latencyHist)()
 
-	status, respBody, err := i.jsonReq(ctx, http.MethodDelete, i.collectionPath(""), nil)
+	body := map[string]any{"filter": map[string]any{}}
+	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/delete?wait=true"), body)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(i.circuitBreaker, err, isUnsent)
-		return op.Error(err, "dropping qdrant collection")
+		return op.Error(err, "wiping qdrant collection")
 	}
-	if status/100 != 2 && status != http.StatusNotFound {
+	if status/100 != 2 {
 		i.errCounter.Add(ctx, 1)
 		i.circuitBreaker.Failed()
-		return op.Error(wrapStatusError(status, respBody), "dropping qdrant collection")
-	}
-
-	if recreateErr := i.ensureCollection(ctx); recreateErr != nil {
-		circuitbreaking.Report(i.circuitBreaker, recreateErr, isUnsent)
-		return recreateErr
+		return op.Error(wrapStatusError(status, respBody), "wiping qdrant collection")
 	}
 
 	i.wipeCounter.Add(ctx, 1)
@@ -440,7 +493,9 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 			Score   float32         `json:"score"`
 		} `json:"result"`
 	}
-	if decodeErr := json.Unmarshal(respBody, &decoded); decodeErr != nil {
+	decoder := json.NewDecoder(bytes.NewReader(respBody))
+	decoder.UseNumber() // an ID past 2^53 does not survive a float64
+	if decodeErr := decoder.Decode(&decoded); decodeErr != nil {
 		i.errCounter.Add(ctx, 1)
 		return nil, op.Error(decodeErr, "decoding qdrant response")
 	}
@@ -453,13 +508,18 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 			i.errCounter.Add(ctx, 1)
 			return nil, op.Error(idErr, "decoding qdrant point id")
 		}
-		meta, unmarshalErr := unmarshalPayload[T](r.Payload)
+		id, payload, restoreErr := restoreOriginalID(idStr, r.Payload)
+		if restoreErr != nil {
+			i.errCounter.Add(ctx, 1)
+			return nil, op.Error(restoreErr, "decoding qdrant payload")
+		}
+		meta, unmarshalErr := unmarshalPayload[T](payload)
 		if unmarshalErr != nil {
 			i.errCounter.Add(ctx, 1)
 			return nil, op.Error(unmarshalErr, "decoding qdrant payload")
 		}
 		results = append(results, vectorsearch.QueryResult[T]{
-			ID:       idStr,
+			ID:       id,
 			Metadata: meta,
 			Distance: scoreToDistance(i.distance, r.Score),
 		})
@@ -567,17 +627,71 @@ func unmarshalPayload[T any](data json.RawMessage) (*T, error) {
 	return &t, nil
 }
 
+// payloadWithOriginalID returns metadata's JSON object with id added to it, for a point
+// stored under a hash of id.
+func payloadWithOriginalID[T any](metadata *T, id string) (any, error) {
+	fields := map[string]json.RawMessage{}
+	if metadata != nil {
+		encoded, err := json.Marshal(metadata)
+		if err != nil {
+			return nil, platformerrors.Wrap(err, "encoding metadata")
+		}
+		if err = json.Unmarshal(encoded, &fields); err != nil {
+			return nil, platformerrors.Wrap(err, "metadata must encode to a JSON object")
+		}
+		if fields == nil { // metadata encoded to null
+			fields = map[string]json.RawMessage{}
+		}
+	}
+
+	encodedID, err := json.Marshal(id)
+	if err != nil {
+		return nil, platformerrors.Wrap(err, "encoding id")
+	}
+	fields[originalIDKey] = encodedID
+
+	return fields, nil
+}
+
+// restoreOriginalID returns the ID a point was upserted under and its payload without
+// the field that recorded it. A payload whose field does not hash to pointID did not get
+// it from this package, and is returned as it is.
+func restoreOriginalID(pointID string, payload json.RawMessage) (id string, rest json.RawMessage, err error) {
+	if !bytes.Contains(payload, []byte(originalIDKey)) {
+		return pointID, payload, nil
+	}
+
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(payload, &fields); err != nil {
+		return "", nil, err
+	}
+
+	original, ok := decodeString(fields[originalIDKey])
+	if !ok || hashedID(original) != pointID {
+		return pointID, payload, nil
+	}
+
+	delete(fields, originalIDKey)
+	if rest, err = json.Marshal(fields); err != nil {
+		return "", nil, err
+	}
+
+	return original, rest, nil
+}
+
+// decodeString decodes a JSON string, reporting whether raw was one.
+func decodeString(raw json.RawMessage) (s string, ok bool) {
+	err := json.Unmarshal(raw, &s)
+	return s, err == nil
+}
+
 // stringifyID converts a qdrant point ID (which is either a number or a string in
-// the JSON response) to its string form.
+// the JSON response) to its string form. A number has to arrive as a json.Number: a
+// float64 cannot hold every ID, and a rounded one names a different point.
 func stringifyID(raw any) (string, error) {
 	switch v := raw.(type) {
 	case string:
 		return v, nil
-	case float64:
-		// Qdrant point IDs are integers; format without scientific notation so a large
-		// ID like 10000000 round-trips as "10000000" rather than fmt's "%v" → "1e+07",
-		// which would target a different point on a later Delete/Upsert.
-		return strconv.FormatFloat(v, 'f', -1, 64), nil
 	case json.Number:
 		return v.String(), nil
 	default:

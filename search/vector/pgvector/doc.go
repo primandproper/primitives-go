@@ -2,6 +2,10 @@
 // running the pgvector extension. It uses an existing platform/database.Client for
 // connection management and otelsql instrumentation.
 //
+// The table is the caller's. Schema renders its DDL for a migration, and
+// NewIndexManager checks that the table exists and matches its Config rather than
+// creating it. WithCreateSchema creates it, for tests and local development.
+//
 // QueryRequest.Filter is rendered to a WHERE clause over the metadata column, with
 // every field name and value bound as an argument.
 //

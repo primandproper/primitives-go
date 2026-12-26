@@ -113,8 +113,8 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	//
 	// The rest of the search sentinels are deliberately absent, and the audit
 	// that left them out is worth stating. vectorsearch's ErrNilConfig,
-	// ErrNilDatabaseClient, ErrInvalidMetric and ErrInvalidDimension, pgvector's
-	// ErrInvalidIdentifier, qdrant's ErrUnsupportedID, and
+	// ErrNilDatabaseClient, ErrInvalidMetric, ErrInvalidDimension and
+	// ErrIndexMismatch, pgvector's ErrInvalidIdentifier and ErrSchemaMissing, and
 	// elasticsearch's ErrNotReady are all raised while wiring an index up or
 	// building a query in code, never in answer to something a client sent. They
 	// reach a client only through a service that shipped broken, and a 500 is the

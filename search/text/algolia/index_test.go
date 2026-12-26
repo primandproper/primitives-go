@@ -2,6 +2,7 @@ package algolia
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
@@ -638,5 +640,161 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		_, err := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Limit: 7})
 		must.NoError(t, err)
 		test.StrContains(t, gotBody, "hitsPerPage=7")
+	})
+}
+
+// permissiveBreaker lets every call through and counts what each one reports.
+func permissiveBreaker() *circuitbreakingmock.CircuitBreakerMock {
+	return &circuitbreakingmock.CircuitBreakerMock{
+		CannotProceedFunc: func() bool { return false },
+		SucceededFunc:     func() {},
+		FailedFunc:        func() {},
+	}
+}
+
+func TestIndexManager_Index_ObjectID(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		value any
+		name  string
+		want  string
+	}{
+		{name: "a value with no id", value: map[string]any{"name": "n"}, want: `{"name":"n","objectID":"abc"}`},
+		{name: "a value with the same id", value: example{ID: "abc", Name: "n"}, want: `{"name":"n","objectID":"abc"}`},
+		{name: "a value with another id", value: example{ID: "xyz", Name: "n"}, want: `{"id":"xyz","name":"n","objectID":"abc"}`},
+		{name: "a value with a numeric id", value: map[string]any{"id": 7}, want: `{"id":7,"objectID":"abc"}`},
+		{name: "a value with its own objectID", value: map[string]any{"objectID": "xyz"}, want: `{"objectID":"abc"}`},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var body []byte
+			im, _ := buildTestIndexManagerWithMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ = io.ReadAll(r.Body)
+				_, _ = w.Write([]byte(`{"objectID":"abc","taskID":1}`))
+			}), permissiveBreaker())
+
+			must.NoError(t, im.Index(t.Context(), "abc", tc.value))
+			test.EqJSON(t, tc.want, string(body))
+		})
+	}
+
+	T.Run("an empty id is refused", func(t *testing.T) {
+		t.Parallel()
+
+		cb := permissiveBreaker()
+		im := buildTestIndexManagerWithCircuitBreaker(t, cb)
+
+		test.ErrorIs(t, im.Index(t.Context(), "", example{ID: "abc"}), platformerrors.ErrInvalidIDProvided)
+		test.SliceLen(t, 1, cb.SucceededCalls())
+	})
+}
+
+func TestIndexManager_Search_KeepsAnIDThatIsNotTheObjectID(t *testing.T) {
+	t.Parallel()
+
+	im, _ := buildTestIndexManagerWithMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"hits":[{"objectID":"abc","id":"xyz"}],"nbHits":1,"nbPages":1}`))
+	}), permissiveBreaker())
+
+	results, err := im.Search(t.Context(), textsearch.SearchRequest{Query: "q"})
+	must.NoError(t, err)
+	must.SliceLen(t, 1, results.Hits)
+	test.EqOp(t, "xyz", results.Hits[0].ID)
+}
+
+func TestIndexManager_HonorsTheContext(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		call func(context.Context, *IndexManager[example]) error
+		name string
+	}{
+		{name: "index", call: func(ctx context.Context, im *IndexManager[example]) error { return im.Index(ctx, "abc", example{}) }},
+		{name: "search", call: func(ctx context.Context, im *IndexManager[example]) error {
+			_, err := im.Search(ctx, textsearch.SearchRequest{Query: "q"})
+			return err
+		}},
+		{name: "delete", call: func(ctx context.Context, im *IndexManager[example]) error { return im.Delete(ctx, "abc") }},
+		{name: "wipe", call: func(ctx context.Context, im *IndexManager[example]) error { return im.Wipe(ctx) }},
+	} {
+		T.Run(tc.name+" is aborted by a cancellation", func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+
+			// Cancels once the request is in flight, then waits on the request's own
+			// context, which ends early only if it came from the caller's.
+			cb := permissiveBreaker()
+			im, _ := buildTestIndexManagerWithMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				<-r.Context().Done()
+				test.ErrorIs(t, r.Context().Err(), context.Canceled)
+				_, _ = w.Write([]byte(`{}`))
+			}), cb)
+
+			test.ErrorIs(t, tc.call(ctx, im), context.Canceled)
+
+			// The caller giving up is no evidence against algolia.
+			test.SliceLen(t, 1, cb.SucceededCalls())
+			test.SliceLen(t, 0, cb.FailedCalls())
+		})
+	}
+}
+
+func TestIndexManager_Search_ResultWindow(T *testing.T) {
+	T.Parallel()
+
+	// A query matching nbHits documents, of which algolia serves three pages of one.
+	search := func(t *testing.T, nbHits, page int) (*textsearch.SearchResults[example], error) {
+		t.Helper()
+
+		cb := permissiveBreaker()
+		im, _ := buildTestIndexManagerWithMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits := `{"objectID":"a"}`
+			if page >= 3 {
+				hits = ""
+			}
+			_, _ = fmt.Fprintf(w, `{"hits":[%s],"nbHits":%d,"page":%d,"nbPages":3,"hitsPerPage":1}`, hits, nbHits, page)
+		}), cb)
+
+		cursor, err := textsearch.EncodeCursor(backendName, page)
+		must.NoError(t, err)
+
+		results, err := im.Search(t.Context(), textsearch.SearchRequest{Query: "q", Limit: 1, Cursor: cursor})
+		test.SliceLen(t, 1, cb.SucceededCalls())
+
+		return results, err
+	}
+
+	T.Run("the last page served is not the end when more matched", func(t *testing.T) {
+		t.Parallel()
+
+		results, err := search(t, 10, 2)
+		must.NoError(t, err)
+		test.SliceLen(t, 1, results.Hits)
+
+		next, err := textsearch.DecodeCursor(backendName, results.NextCursor)
+		must.NoError(t, err)
+		test.EqOp(t, 3, next)
+	})
+
+	T.Run("asking for the page after it is an error", func(t *testing.T) {
+		t.Parallel()
+
+		results, err := search(t, 10, 3)
+		test.ErrorIs(t, err, textsearch.ErrResultWindowExceeded)
+		test.Nil(t, results)
+	})
+
+	T.Run("a page past the end of everything that matched is empty", func(t *testing.T) {
+		t.Parallel()
+
+		results, err := search(t, 3, 3)
+		must.NoError(t, err)
+		test.SliceEmpty(t, results.Hits)
+		test.True(t, results.Done())
 	})
 }

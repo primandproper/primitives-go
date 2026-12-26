@@ -28,6 +28,9 @@ var (
 	ErrNilConfig = platformerrors.New("nil vector search config")
 	// ErrDimensionMismatch indicates an embedding's dimension does not match the index dimension.
 	ErrDimensionMismatch = platformerrors.New("embedding dimension does not match index dimension")
+	// ErrIndexMismatch indicates a constructor found an existing index that was built
+	// for a different dimension or distance metric than its config names.
+	ErrIndexMismatch = platformerrors.New("existing vector index does not match its config")
 	// ErrNilDatabaseClient indicates a nil database.Client was passed to a postgres-backed provider.
 	ErrNilDatabaseClient = platformerrors.New("nil vector search database client")
 	// ErrInvalidMetric indicates an unsupported DistanceMetric was specified.

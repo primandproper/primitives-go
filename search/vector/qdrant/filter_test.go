@@ -55,7 +55,7 @@ func TestIndexManager_Query_RefusesAnInvalidFilter(t *testing.T) {
 		if r.Method == http.MethodPost {
 			t.Error("a search was sent")
 		}
-		_, _ = w.Write([]byte(`{"result":true}`))
+		_, _ = w.Write([]byte(collectionBody))
 	}))
 	t.Cleanup(srv.Close)
 

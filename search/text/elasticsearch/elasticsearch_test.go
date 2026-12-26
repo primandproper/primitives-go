@@ -623,6 +623,14 @@ func Test_elasticsearchIsReadyToInit_Unit(T *testing.T) {
 func TestNewIndexManager_Unit(T *testing.T) {
 	T.Parallel()
 
+	T.Run("with nil config", func(t *testing.T) {
+		t.Parallel()
+
+		im, err := NewIndexManager[example](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
+		test.ErrorIs(t, err, ErrNilConfig)
+		test.Nil(t, im)
+	})
+
 	T.Run("succeeds with mock server", func(t *testing.T) {
 		t.Parallel()
 
