@@ -357,9 +357,15 @@ type pairSpec struct {
 	clientID string
 	familyID string
 
-	scopes    []string
-	audience  []string
-	resources []string
+	// accessScopes are what the access token carries, and what the response
+	// reports. A refresh request may narrow them.
+	accessScopes []string
+	// refreshScopes are what the refresh token carries: the whole grant, however
+	// little of it this access token was asked to hold. RFC 6749 §6 requires a
+	// rotated refresh token to keep the scope of the one it replaces.
+	refreshScopes []string
+	audience      []string
+	resources     []string
 }
 
 // mintTokenPair builds an access token and a refresh token in one family,
@@ -402,7 +408,7 @@ func (s *Server) mintTokenPair(ctx context.Context, now time.Time, spec *pairSpe
 			ClientID:  spec.clientID,
 			FamilyID:  spec.familyID,
 			Subject:   spec.subject,
-			Scopes:    spec.scopes,
+			Scopes:    spec.accessScopes,
 			Audience:  spec.audience,
 		},
 		refresh: &RefreshToken{
@@ -413,7 +419,7 @@ func (s *Server) mintTokenPair(ctx context.Context, now time.Time, spec *pairSpe
 			ClientID:       spec.clientID,
 			FamilyID:       spec.familyID,
 			Subject:        spec.subject,
-			Scopes:         spec.scopes,
+			Scopes:         spec.refreshScopes,
 			Audience:       spec.audience,
 			Resources:      spec.resources,
 		},
@@ -422,7 +428,7 @@ func (s *Server) mintTokenPair(ctx context.Context, now time.Time, spec *pairSpe
 			TokenType:    TokenTypeBearer,
 			ExpiresIn:    int64(accessExpiry.Sub(now).Seconds()),
 			RefreshToken: refreshValue,
-			Scope:        joinScopes(spec.scopes),
+			Scope:        joinScopes(spec.accessScopes),
 		},
 	}, nil
 }
