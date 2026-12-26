@@ -45,8 +45,8 @@ const (
 //
 // A client a deployment put in the store was vetted by whoever put it there. A
 // client that came through /register was vetted by nobody.
-var DefaultClientTrust ClientTrust = ClientTrustFunc(func(_ context.Context, client *Client) (bool, error) {
-	return !client.DynamicallyRegistered, nil
+var DefaultClientTrust ClientTrust = ClientTrustFunc(func(_ context.Context, _ *Subject, authorization *AuthorizationRequest) (bool, error) {
+	return !authorization.Client.DynamicallyRegistered, nil
 })
 
 // DefaultConsentRenderer is the consent page this package ships: unstyled, with
@@ -114,7 +114,9 @@ func (s *Server) authorizeResolved(
 	authorized *authorizeRequest,
 	subject Subject,
 ) {
-	trusted, err := s.clientTrust.Trusted(ctx, authorized.client.Clone())
+	asker := subject.Clone()
+
+	trusted, err := s.clientTrust.Trusted(ctx, &asker, authorized.export())
 	if err != nil {
 		s.redirectError(res, req, authorized, s.fail(ctx, op, endpointAuthorize,
 			newProtocolError(http.StatusInternalServerError, ErrorCodeServerError, "could not evaluate the client", err)))

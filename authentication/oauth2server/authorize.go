@@ -27,6 +27,17 @@ type authorizeRequest struct {
 	resources []string
 }
 
+// export copies the request into the form the seams are handed, so that nothing
+// a seam does to it reaches the request being answered.
+func (a *authorizeRequest) export() *AuthorizationRequest {
+	return &AuthorizationRequest{
+		Client:      a.client.Clone(),
+		RedirectURI: a.redirectURI,
+		Scopes:      slices.Clone(a.scopes),
+		Resources:   slices.Clone(a.resources),
+	}
+}
+
 // AuthorizeHandler serves GET and POST /authorize.
 //
 // Both methods run exactly the same validation, and that is the point of
@@ -147,12 +158,7 @@ func (s *Server) resolveSubject(ctx context.Context, req *http.Request, authoriz
 		return nil, nil
 	}
 
-	subject, err := s.resolver.ResolveSubject(ctx, req, &AuthorizationRequest{
-		Client:      authorized.client.Clone(),
-		RedirectURI: authorized.redirectURI,
-		Scopes:      slices.Clone(authorized.scopes),
-		Resources:   slices.Clone(authorized.resources),
-	})
+	subject, err := s.resolver.ResolveSubject(ctx, req, authorized.export())
 	if err != nil {
 		return nil, newProtocolError(http.StatusInternalServerError, ErrorCodeServerError,
 			"could not resolve the resource owner", err)

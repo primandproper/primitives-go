@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -325,26 +326,99 @@ func TestClientTrust(T *testing.T) {
 	T.Run("trusting a dynamic client restores the immediate redirect", func(t *testing.T) {
 		t.Parallel()
 
-		var asked atomic.Pointer[oauth2server.Client]
+		var (
+			askedFor atomic.Pointer[oauth2server.Subject]
+			asked    atomic.Pointer[oauth2server.AuthorizationRequest]
+		)
 
 		h, page := consentHarness(t, oauth2server.WithClientTrust(oauth2server.ClientTrustFunc(
-			func(_ context.Context, client *oauth2server.Client) (bool, error) {
-				asked.Store(client)
+			func(_ context.Context, subject *oauth2server.Subject, authorization *oauth2server.AuthorizationRequest) (bool, error) {
+				askedFor.Store(subject)
+				asked.Store(authorization)
 
 				return true, nil
 			})))
 		reg := h.registerConfidential()
 
 		must.NotEq(t, "", h.codeFrom(h.authorizeGet(authorizeParams(reg.ClientID), withSession)))
-		test.EqOp(t, reg.ClientID, asked.Load().ID)
 		test.Nil(t, page.view.Load())
+
+		test.Eq(t, testSubject(), *askedFor.Load())
+		test.EqOp(t, reg.ClientID, asked.Load().Client.ID)
+		test.EqOp(t, testRedirectURI, asked.Load().RedirectURI)
+		test.Eq(t, []string{"read"}, asked.Load().Scopes)
+		test.Eq(t, []string{testResource}, asked.Load().Resources)
+	})
+
+	T.Run("a remembered approval covers only the user and scopes it was given for", func(t *testing.T) {
+		t.Parallel()
+
+		const userHeader = "X-Test-User"
+
+		h, _ := consentHarness(t,
+			oauth2server.WithSubjectResolver(oauth2server.SubjectResolverFunc(
+				func(_ context.Context, req *http.Request, _ *oauth2server.AuthorizationRequest) (*oauth2server.Subject, error) {
+					return &oauth2server.Subject{ID: req.Header.Get(userHeader)}, nil
+				})),
+			oauth2server.WithClientTrust(oauth2server.ClientTrustFunc(
+				func(_ context.Context, subject *oauth2server.Subject, authorization *oauth2server.AuthorizationRequest) (bool, error) {
+					return subject.ID == "approver" && slices.Equal(authorization.Scopes, []string{"read"}), nil
+				})))
+		reg := h.registerConfidential()
+
+		as := func(user string) func(*http.Request) {
+			return func(req *http.Request) { req.Header.Set(userHeader, user) }
+		}
+
+		read := authorizeParams(reg.ClientID)
+		must.NotEq(t, "", h.codeFrom(h.authorizeGet(read, as("approver"))))
+		requireConsentPage(t, h.authorizeGet(read, as("somebody_else")), http.StatusOK)
+
+		wider := authorizeParams(reg.ClientID)
+		wider.Set("scope", "read write")
+		requireConsentPage(t, h.authorizeGet(wider, as("approver")), http.StatusOK)
+	})
+
+	T.Run("what it does to its arguments does not reach the code", func(t *testing.T) {
+		t.Parallel()
+
+		h, page := consentHarness(t, oauth2server.WithClientTrust(oauth2server.ClientTrustFunc(
+			func(_ context.Context, subject *oauth2server.Subject, authorization *oauth2server.AuthorizationRequest) (bool, error) {
+				subject.ID = "somebody_else"
+				subject.Claims["account_id"] = "acct_other"
+				authorization.Scopes[0] = "write"
+				authorization.RedirectURI = "https://attacker.example/cb"
+
+				return false, nil
+			})))
+		reg := h.registerConfidential()
+
+		requireConsentPage(t, h.authorizeGet(authorizeParams(reg.ClientID), withSession), http.StatusOK)
+
+		view := page.view.Load()
+		test.Eq(t, []string{"read"}, view.Scopes)
+
+		code := h.codeFrom(h.decide(view.Action, view.CSRFToken, url.Values{
+			oauth2server.FieldConsentToken:    {view.CSRFToken},
+			oauth2server.FieldConsentDecision: {oauth2server.ConsentApprove},
+		}))
+
+		tokens := h.redeem(reg, code)
+		must.EqOp(t, http.StatusOK, tokens.status)
+
+		access, err := h.store.GetAccessToken(t.Context(), oauth2server.Hash(tokens.AccessToken))
+		must.NoError(t, err)
+		test.Eq(t, testSubject(), access.Subject)
+		test.Eq(t, []string{"read"}, access.Scopes)
 	})
 
 	T.Run("a seeded client can be made to ask", func(t *testing.T) {
 		t.Parallel()
 
 		h, _ := consentHarness(t, oauth2server.WithClientTrust(oauth2server.ClientTrustFunc(
-			func(context.Context, *oauth2server.Client) (bool, error) { return false, nil })))
+			func(context.Context, *oauth2server.Subject, *oauth2server.AuthorizationRequest) (bool, error) {
+				return false, nil
+			})))
 
 		requireConsentPage(t, h.authorizeGet(authorizeParams(h.seedConfidential().ClientID), withSession), http.StatusOK)
 	})
@@ -353,7 +427,7 @@ func TestClientTrust(T *testing.T) {
 		t.Parallel()
 
 		h, _ := consentHarness(t, oauth2server.WithClientTrust(oauth2server.ClientTrustFunc(
-			func(context.Context, *oauth2server.Client) (bool, error) {
+			func(context.Context, *oauth2server.Subject, *oauth2server.AuthorizationRequest) (bool, error) {
 				// The error is what decides, whatever came with it.
 				return true, platformerrors.New("the approvals table is down")
 			})))

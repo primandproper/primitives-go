@@ -63,7 +63,10 @@ get a redirect and no page, and every self-registered one gets a consent page
 naming it, the host the code would go to, and the scopes and resources it asked
 for. Approving issues the code, and denying sends the client access_denied.
 WithClientTrust replaces that decision, and is where a deployment that remembers
-past approvals plugs them in. WithConsentRenderer replaces the page.
+past approvals plugs them in. It is given the user and the validated request, and
+an approval has to be matched on both: one user's approval says nothing about
+another's, nor does approving one scope approve the next. WithConsentRenderer
+replaces the page.
 
 The approval is a POST protected by a double-submitted nonce, in a cookie marked
 Secure and SameSite=Strict that lives as long as an authorization code does. A

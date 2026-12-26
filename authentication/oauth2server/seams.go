@@ -145,9 +145,9 @@ func (f SubjectAuthenticatorFunc) AuthenticateSubject(ctx context.Context, req *
 // session cookie still sends a browser to sign in again.
 //
 // A Subject with a non-empty ID issues an authorization code and redirects if
-// the client is trusted, and otherwise once the user has approved it. An empty ID is refused: a token
-// whose subject is the empty string authorizes whoever the resource server
-// decides the empty string is.
+// the client is trusted, and otherwise once the user has approved it. An empty
+// ID is refused: a token whose subject is the empty string authorizes whoever
+// the resource server decides the empty string is.
 //
 // An error ends the attempt at the client's registered redirect URI, with no
 // form rendered. That is the difference between the two seams, and it is
@@ -208,17 +208,30 @@ func (f SubjectResolverFunc) ResolveSubject(
 // registered client unconditionally lets any website that registers one collect
 // tokens for every signed-in user who follows its link.
 //
+// Remembered consent has to be looked up by everything the user agreed to: the
+// subject, the client, and the redirect URI, scopes and resources of the
+// AuthorizationRequest. Keyed on the client alone, one user's approval — which
+// may be the attacker's own — answers for every other user; without the scopes
+// and resources, approving "read" answers for "admin".
+//
+// The subject is the one the SubjectResolver returned and is never nil. Both
+// arguments are copies, so changing them changes nothing.
+//
 // An error ends the attempt at the client's redirect URI with server_error.
 type ClientTrust interface {
-	Trusted(ctx context.Context, client *Client) (bool, error)
+	Trusted(ctx context.Context, subject *Subject, authorization *AuthorizationRequest) (bool, error)
 }
 
 // ClientTrustFunc adapts a function to ClientTrust.
-type ClientTrustFunc func(ctx context.Context, client *Client) (bool, error)
+type ClientTrustFunc func(ctx context.Context, subject *Subject, authorization *AuthorizationRequest) (bool, error)
 
 // Trusted implements ClientTrust.
-func (f ClientTrustFunc) Trusted(ctx context.Context, client *Client) (bool, error) {
-	return f(ctx, client)
+func (f ClientTrustFunc) Trusted(
+	ctx context.Context,
+	subject *Subject,
+	authorization *AuthorizationRequest,
+) (bool, error) {
+	return f(ctx, subject, authorization)
 }
 
 // ConsentView is what the consent page is rendered from.
