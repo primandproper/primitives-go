@@ -247,6 +247,10 @@ that never leaves should pay for neither.
 Tracing sits below all of them, so each attempt is its own client span instead of
 one span spread over a loop.
 
+That span's url.full is the scheme, host and path only. The query is left out
+because it is where an API key, a signed URL's signature or an OAuth code
+travels, and a tracing backend is no place for one.
+
 # What retrying will and will not do
 
 Only idempotent methods are retried, and only when the body can be replayed.
