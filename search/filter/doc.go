@@ -26,9 +26,11 @@ value.
   - And, Or and Not combine filters. Not holds wherever its operand does not, and
     that includes documents that have no such field.
 
-Comparisons are exact and typed: the string "5" is not the number 5. The one
-backend that cannot promise this is Algolia, which compares strings without
-regard to case; its package documentation says what that means for a tenant ID.
+Comparisons are exact and typed: the string "5" is not the number 5. Two backends
+qualify that, and their package documentation says how. Algolia compares strings
+without regard to case, which matters for a tenant ID. Elasticsearch compares
+numbers as it indexed them, which is rounded unless the field's mapping is wide
+enough.
 
 # What is refused
 

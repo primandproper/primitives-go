@@ -121,6 +121,7 @@ func TestElasticsearch_Container(T *testing.T) {
 
 	runWithContainerBackedElasticsearch(T, func(cfg *Config) {
 		runFilterTests(T, cfg)
+		runRoundedFilterTests(T, cfg)
 
 		// --- ensureIndices ---
 

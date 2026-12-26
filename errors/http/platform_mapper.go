@@ -114,13 +114,19 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	// The rest of the search sentinels are deliberately absent, and the audit
 	// that left them out is worth stating. vectorsearch's ErrNilConfig,
 	// ErrNilDatabaseClient, ErrInvalidMetric and ErrInvalidDimension, pgvector's
-	// ErrInvalidIdentifier, both of searchfilter's, qdrant's ErrUnsupportedID, and
+	// ErrInvalidIdentifier, qdrant's ErrUnsupportedID, and
 	// elasticsearch's ErrNotReady are all raised while wiring an index up or
 	// building a query in code, never in answer to something a client sent. They
 	// reach a client only through a service that shipped broken, and a 500 is the
 	// honest answer to that. qdrant's ErrUnexpectedStatus is the one that is
 	// neither: it is the index's own dependency misbehaving, which is a 500 for
 	// the same reason every other unwrapped provider failure is one.
+	//
+	// searchfilter's ErrInvalidFilter and ErrUnsupportedFilter are absent for a
+	// different reason. They are usually a filter built wrong in code, but a value
+	// a client supplied can cause them too: one with a NUL in it, or one starting
+	// with a hyphen on Algolia. The error does not say which it was, so it stays a
+	// 500, and a service that filters on client input validates it first.
 	//
 	// That they are all provider-package sentinels is not a coincidence. This
 	// mapper imports the packages it maps, and importing a provider would put

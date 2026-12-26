@@ -32,6 +32,10 @@ func Test_renderFilter(T *testing.T) {
 		"folded":{"full_name":"folded","mapping":{"folded":{"type":"keyword","normalizer":"lowercase"}}},
 		"twice":{"full_name":"twice","mapping":{"twice":{"type":"text","fields":{"a":{"type":"keyword","ignore_above":4},"b":{"type":"keyword"}}}}},
 		"count":{"full_name":"count","mapping":{"count":{"type":"long"}}},
+		"double":{"full_name":"double","mapping":{"double":{"type":"double"}}},
+		"float":{"full_name":"float","mapping":{"float":{"type":"float"}}},
+		"half":{"full_name":"half","mapping":{"half":{"type":"half_float"}}},
+		"scaled":{"full_name":"scaled","mapping":{"scaled":{"type":"scaled_float","scaling_factor":100,"fields":{"exact":{"type":"double"}}}}},
 		"active":{"full_name":"active","mapping":{"active":{"type":"boolean"}}}
 	}}}`
 
@@ -44,6 +48,12 @@ func Test_renderFilter(T *testing.T) {
 		{name: "analyzed string", filter: searchfilter.Eq("dynamic", "a"), want: `{"terms":{"dynamic.keyword":["a"]}}`},
 		{name: "keyword", filter: searchfilter.Eq("exact", "a"), want: `{"terms":{"exact":["a"]}}`},
 		{name: "number", filter: searchfilter.In("count", 1, 2), want: `{"terms":{"count":[1,2]}}`},
+		{name: "integer only a long holds", filter: searchfilter.Eq("count", int64(1<<53+1)), want: `{"terms":{"count":[9007199254740993]}}`},
+		{name: "fraction against a double", filter: searchfilter.Eq("double", 2.10000001), want: `{"terms":{"double":[2.10000001]}}`},
+		{name: "last integer a double tells apart", filter: searchfilter.Eq("double", 1<<53-1), want: `{"terms":{"double":[9007199254740991]}}`},
+		{name: "fraction against a float", filter: searchfilter.In("float", 2.1, -0.5), want: `{"terms":{"float":[2.1,-0.5]}}`},
+		{name: "last integers a float tells apart", filter: searchfilter.In("float", 1<<24-1, 1-1<<24), want: `{"terms":{"float":[16777215,-16777215]}}`},
+		{name: "a subfield that does not round", filter: searchfilter.Eq("scaled", 2.555), want: `{"terms":{"scaled.exact":[2.555]}}`},
 		{name: "boolean", filter: searchfilter.Eq("active", true), want: `{"terms":{"active":[true]}}`},
 		{name: "unmapped", filter: searchfilter.Eq("nothing", "a"), want: `{"terms":{"nothing":["a"]}}`},
 		{name: "a subfield that holds all of the values", filter: searchfilter.In("twice", "abcde", "a"), want: `{"terms":{"twice.b":["abcde","a"]}}`},
@@ -57,6 +67,15 @@ func Test_renderFilter(T *testing.T) {
 		{name: "normalized keyword", filter: searchfilter.Eq("folded", "a")},
 		{name: "string past ignore_above", filter: searchfilter.Not(searchfilter.Eq("dynamic", "abcde"))},
 		{name: "string past ignore_above in UTF-16", filter: searchfilter.Eq("dynamic", "😀😀😀")},
+		{name: "fraction against an integer", filter: searchfilter.Eq("count", 2.5)},
+		{name: "negated fraction against an integer", filter: searchfilter.Not(searchfilter.Eq("count", 2.5))},
+		{name: "fraction among integers", filter: searchfilter.In("count", 2, 2.5)},
+		{name: "integer a double rounds others to", filter: searchfilter.Eq("double", 1<<53)},
+		{name: "integer a float rounds others to", filter: searchfilter.Eq("float", 1<<24)},
+		{name: "negative integer a float rounds others to", filter: searchfilter.Eq("float", -1<<24)},
+		{name: "fraction a float rounds", filter: searchfilter.Eq("float", 2.10000001)},
+		{name: "number past the range of a float", filter: searchfilter.Eq("float", 1e300)},
+		{name: "number against a half_float", filter: searchfilter.Eq("half", 1)},
 		{name: "string against a number", filter: searchfilter.Eq("count", "1")},
 		{name: "number against a string", filter: searchfilter.Eq("exact", 1)},
 		{name: "values of two types", filter: searchfilter.In("exact", "a", 1)},
@@ -191,6 +210,38 @@ func runFilterTests(t *testing.T, cfg *Config) {
 			})
 		}
 	})
+}
+
+// runRoundedFilterTests covers numbers that the dynamic mapping of a real
+// Elasticsearch, at cfg, rounds as it indexes them.
+func runRoundedFilterTests(t *testing.T, cfg *Config) {
+	t.Helper()
+
+	for _, tc := range []*struct {
+		name   string
+		scores []float64
+		filter float64
+	}{
+		{name: "a fraction in a field first seen whole", scores: []float64{2, 2.5}, filter: 2.5},
+		{name: "an integer past the precision of a float", scores: []float64{0.5, 1<<24 + 1}, filter: 1 << 24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			im, err := NewIndexManager[filtertest.Document](t.Context(), cfg, "rounded_"+identifiers.New(), cbnoop.NewCircuitBreaker())
+			must.NoError(t, err)
+
+			for _, score := range tc.scores {
+				id := identifiers.New()
+				must.NoError(t, im.Index(t.Context(), id, &filtertest.Document{ID: id, Body: filtertest.Query, Score: score}))
+			}
+
+			for _, filter := range []searchfilter.Filter{searchfilter.Eq("score", tc.filter), searchfilter.Not(searchfilter.Eq("score", tc.filter))} {
+				_, err = im.Search(t.Context(), textsearch.SearchRequest{Query: filtertest.Query, Filter: filter})
+				test.ErrorIs(t, err, searchfilter.ErrUnsupportedFilter)
+			}
+		})
+	}
 }
 
 // searchAll walks every page of a search, two at a time, and returns the IDs it

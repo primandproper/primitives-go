@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"unicode/utf16"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -39,10 +41,13 @@ type (
 // boolClause is the key of the query that combines others.
 const boolClause = "bool"
 
-// numericTypes are the mapping types a number is compared exactly with.
-var numericTypes = []string{
-	"long", "integer", "short", "byte", "unsigned_long", "double", "float", "half_float", "scaled_float",
-}
+const (
+	// maxFloatInteger and maxDoubleInteger are where a float and a double stop
+	// telling integers apart. Each is itself out of bounds: the type holds it, but
+	// also rounds the next integer to it.
+	maxFloatInteger  = 1 << 24
+	maxDoubleInteger = 1 << 53
+)
 
 // filteredFields returns the name of every field expr compares.
 func filteredFields(expr *searchfilter.Expression) []string {
@@ -140,8 +145,9 @@ func (m fieldMappings) render(expr *searchfilter.Expression) (map[string]any, er
 }
 
 func (m fieldMappings) renderMatch(expr *searchfilter.Expression) (map[string]any, error) {
-	// An unmapped field is one no document has, so its own name matches nothing,
-	// which is the right answer.
+	// An unmapped field is taken to be one no document has, so its own name matches
+	// nothing. That is wrong for an index whose mapping ignores unknown fields, but
+	// the two cannot be told apart here; the package documentation covers it.
 	path := expr.Field
 
 	mappings := m[expr.Field]
@@ -196,7 +202,7 @@ func (f *fieldMapping) holdsExactly(values []any) bool {
 		case bool:
 			held = f.Type == "boolean"
 		default:
-			held = slices.Contains(numericTypes, f.Type)
+			held = f.holdsNumber(v)
 		}
 
 		if !held {
@@ -205,4 +211,41 @@ func (f *fieldMapping) holdsExactly(values []any) bool {
 	}
 
 	return true
+}
+
+// holdsNumber reports whether the field can be compared with value, an int64 or a
+// float64, without rounding it. Elasticsearch rounds what it indexes to fit the
+// type and says nothing, so a value the type cannot hold matches either nothing or
+// a neighbor's documents.
+//
+// half_float and scaled_float are left out because rounding is what they are for.
+func (f *fieldMapping) holdsNumber(value any) bool {
+	switch f.Type {
+	case "long", "integer", "short", "byte", "unsigned_long":
+		// These drop the fraction of what they index. A float64 here has a fraction
+		// or is past 2^53, because searchfilter makes an int64 of any other.
+		_, isInteger := value.(int64)
+		return isInteger
+	case "double":
+		i, isInteger := value.(int64)
+		return !isInteger || (i > -maxDoubleInteger && i < maxDoubleInteger)
+	case "float":
+		switch v := value.(type) {
+		case int64:
+			return v > -maxFloatInteger && v < maxFloatInteger
+		case float64:
+			return math.Abs(v) < maxFloatInteger && isFloat32Decimal(v)
+		}
+	}
+
+	return false
+}
+
+// isFloat32Decimal reports whether v is the shortest decimal of some float32, as
+// 2.1 is and 2.10000001 is not. Being a float32 exactly would be too much to ask:
+// 2.1 is not one.
+func isFloat32Decimal(v float64) bool {
+	shortest, err := strconv.ParseFloat(strconv.FormatFloat(v, 'g', -1, 32), 64)
+
+	return err == nil && shortest == v
 }
