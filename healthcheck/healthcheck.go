@@ -218,7 +218,7 @@ func (reg *registration) call(ctx context.Context) *checkCall {
 	reg.inFlight = c
 
 	go func() {
-		c.err = panicking.Contain(func() error { return reg.checker.Check(ctx) })
+		c.err = panicking.Contain(func() error { return readable(reg.checker.Check(ctx)) })
 
 		reg.mu.Lock()
 		reg.inFlight = nil
@@ -228,6 +228,19 @@ func (reg *registration) call(ctx context.Context) *checkCall {
 	}()
 
 	return c
+}
+
+// readable returns err having read it the ways its later readers will: rendered,
+// and unwrapped. A typed-nil error is not nil and panics when read, and this makes
+// it do so inside the containment around the check rather than on the goroutine
+// that reports the result.
+func readable(err error) error {
+	if err != nil {
+		_ = err.Error()
+		_, _ = stderrors.AsType[*panicking.PanicError](err)
+	}
+
+	return err
 }
 
 // run is one pass over the checkers, shared by every caller that arrives while it

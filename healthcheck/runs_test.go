@@ -33,6 +33,18 @@ func TestNewRegistry_InvalidDurations(T *testing.T) {
 	}
 }
 
+// unrenderableError panics in Error when nil, and unwalkableError in Unwrap.
+type (
+	unrenderableError struct{ message string }
+	unwalkableError   struct{ cause error }
+)
+
+func (e *unrenderableError) Error() string { return e.message }
+
+func (*unwalkableError) Error() string { return "unwalkable" }
+
+func (e *unwalkableError) Unwrap() error { return e.cause }
+
 func TestCheckerRegistry_Panics(T *testing.T) {
 	T.Parallel()
 
@@ -71,6 +83,33 @@ func TestCheckerRegistry_Panics(T *testing.T) {
 		test.EqOp(t, StatusDown, result.Status)
 		test.EqOp(t, StatusDown, result.Components["*healthcheck.DatabaseChecker"].Status)
 	})
+
+	for name, unreadable := range map[string]error{
+		"a typed-nil error that cannot be rendered is down":  (*unrenderableError)(nil),
+		"a typed-nil error that cannot be unwrapped is down": (*unwalkableError)(nil),
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			logger := newRecordingLogger()
+
+			registry, err := NewRegistry(WithLogger(logger))
+			must.NoError(t, err)
+
+			registry.Register(&mockChecker{name: "fine"})
+			registry.Register(&mockChecker{name: "broken", checkFn: func(context.Context) error { return unreadable }})
+
+			result := registry.CheckAll(t.Context())
+			test.EqOp(t, StatusDown, result.Status)
+			test.EqOp(t, StatusUp, result.Components["fine"].Status)
+			test.EqOp(t, StatusDown, result.Components["broken"].Status)
+			test.StrContains(t, result.Components["broken"].Message, "nil pointer dereference")
+
+			failures := linesAt(logger.recorded(), logging.ErrorLevel)
+			must.SliceLen(t, 1, failures)
+			test.StrContains(t, stringValue(t, failures[0], panicStackKey), "readable")
+		})
+	}
 }
 
 // countingChecker counts its calls, each taking delay.
