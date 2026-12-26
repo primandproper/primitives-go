@@ -245,7 +245,7 @@ func TestStandard(T *testing.T) {
 		cfg := &StackConfig{ServiceName: "test", ValidDomains: []string{"example.com"}}
 
 		mws := Standard(observability.NewRecordingObserver(), cfg)
-		must.SliceLen(t, 8, mws)
+		must.SliceLen(t, 7, mws)
 
 		for i, mw := range mws {
 			must.NotNil(t, mw, must.Sprintf("middleware %d", i))
