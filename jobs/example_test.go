@@ -125,7 +125,7 @@ func ExampleNewPoolGroup() {
 }
 
 // ExampleNewScheduler runs periodic work under a lease, so that only one
-// replica executes a given job per tick.
+// replica executes a given job per interval.
 func ExampleNewScheduler() {
 	ctx := context.Background()
 
@@ -148,7 +148,6 @@ func ExampleNewScheduler() {
 	if err = scheduler.Register(jobs.Job{
 		Name:     "sweep-expired-sessions",
 		Interval: time.Hour,
-		LeaseTTL: 5 * time.Minute,
 		// Without this the first sweep is an hour away, and a service that
 		// deploys more often than that would never run it at all.
 		RunOnStart: true,
@@ -208,7 +207,6 @@ func ExampleCron() {
 	if err = scheduler.Register(jobs.Job{
 		Name:     "compact-audit-log",
 		Schedule: nightly,
-		LeaseTTL: 30 * time.Minute,
 		// Fires once at startup too, so the example has something to print
 		// without waiting until 03:00.
 		RunOnStart: true,

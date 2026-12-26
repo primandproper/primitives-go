@@ -46,10 +46,9 @@ type JobConfig struct {
 	// Timeout bounds one execution. Zero falls back to the Scheduler's
 	// DefaultTimeout.
 	Timeout config.Duration `env:"TIMEOUT" json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	// LeaseTTL is how long the run's lock is held. Zero falls back to the
-	// Scheduler's DefaultLeaseTTL. It is not renewed while the job runs, so it
-	// must comfortably exceed the job's worst-case duration — past it, a second
-	// replica may start the same job.
+	// LeaseTTL is how long a slot stays claimed after a replica takes it. Zero
+	// derives it from the length of the slot. It must be at least Interval on a
+	// job that has one. See jobs.Job.LeaseTTL.
 	LeaseTTL config.Duration `env:"LEASE_TTL" json:"leaseTTL,omitempty" yaml:"leaseTTL,omitempty"`
 	// Disabled switches the job off. A disabled job is not validated, and Job
 	// does not consult it: the caller skips a disabled job rather than
@@ -90,7 +89,7 @@ func (cfg *JobConfig) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Interval, validation.When(cfg.Schedule == "", validation.Min(time.Second))),
 		validation.Field(&cfg.Timeout, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.LeaseTTL, validation.When(cfg.LeaseTTL != 0, validation.Min(time.Second))),
+		validation.Field(&cfg.LeaseTTL, validation.When(cfg.LeaseTTL != 0, validation.Min(max(time.Second, cfg.Interval.Duration())))),
 	)
 }
 

@@ -83,7 +83,7 @@ func (c cronSchedule) relocate(loc *time.Location, pin bool) cronSchedule {
 		return c
 	}
 
-	// Only a wall-clock schedule has a zone to be in. A ConstantDelaySchedule
+	// Only a wall-clock schedule has a zone to be in. A delay
 	// from "@every 30m" is half an hour no matter where it is read, so there is
 	// nothing here for a location to change.
 	spec, ok := c.Schedule.(*cron.SpecSchedule)
@@ -97,10 +97,20 @@ func (c cronSchedule) relocate(loc *time.Location, pin bool) cronSchedule {
 	return cronSchedule{Schedule: &relocated, loc: loc, spec: c.spec, pinned: pin}
 }
 
+// epochDelay fires at every multiple of itself since the Unix epoch.
+type epochDelay time.Duration
+
+// Next implements Schedule.
+func (d epochDelay) Next(after time.Time) time.Time {
+	return slotStart(after, time.Duration(d)).Add(time.Duration(d)).In(after.Location())
+}
+
 // Cron parses a standard five-field crontab expression — minute, hour, day of
 // month, month, day of week — into a Schedule for Job.Schedule. The usual
 // descriptors (@hourly, @daily, @weekly, @monthly, @yearly, @every 30m) are
-// accepted too.
+// accepted too. "@every" counts from the Unix epoch rather than from when the
+// process started, so that replicas agree on its fire times: "@every 30m" fires
+// on the hour and the half hour, UTC.
 //
 //	jobs.Cron("*/15 * * * *")                        // every quarter hour
 //	jobs.Cron("0 3 * * *")                           // 03:00
@@ -133,7 +143,8 @@ func (c cronSchedule) relocate(loc *time.Location, pin bool) cronSchedule {
 // "it runs at 03:00" is not the whole answer. An hour that does not exist on
 // the spring-forward day does not run; an hour that happens twice on the
 // fall-back day runs twice, an hour apart — and the lease does not prevent the
-// second run, having been released an hour earlier. A job that must not miss or
+// second run, because the two are different fire times and so different slots. A
+// job that must not miss or
 // repeat wants UTC.
 //
 // # Catch-up
@@ -221,6 +232,12 @@ func parseCron(spec string) (cronSchedule, error) {
 	schedule, err := cron.ParseStandard(located)
 	if err != nil {
 		return cronSchedule{}, platformerrors.Wrapf(platformerrors.Join(ErrInvalidCronSpec, err), "parsing cron spec %q", spec)
+	}
+
+	// The parser's own delay is measured from whatever instant it is asked about,
+	// which would give every replica its own fire times.
+	if delay, isDelay := schedule.(cron.ConstantDelaySchedule); isDelay {
+		schedule = epochDelay(delay.Delay)
 	}
 
 	// Only a wall-clock schedule carries a location; "@every 30m" parses to a
