@@ -6,6 +6,10 @@
 // N times what the config says, while the Redis limiter enforces them once for
 // the fleet. MaxLimiters bounds how many per-key limiters the memory provider
 // retains and is ignored by the others, which keep no per-key state here.
+//
+// Every limiter needs a Name, whichever provider it uses. Only the Redis limiter
+// reads it, to keep its counts apart from those of other limiters on the same
+// Redis.
 package ratelimitingcfg
 
 import (
@@ -15,6 +19,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/internal/limitername"
 	"github.com/primandproper/primitives-go/v3/ratelimiting/noop"
 	redisrl "github.com/primandproper/primitives-go/v3/ratelimiting/redis"
 
@@ -42,6 +47,13 @@ var providers = []string{ProviderMemory, ProviderNoop, ProviderRedis}
 
 // Config configures rate limiting.
 type Config struct {
+	// Name identifies this limiter, and is required for every provider. It may
+	// hold no colon or whitespace. The Redis limiter writes it into its keys, so
+	// limiters sharing a Redis need different names; the others do not use it.
+	//
+	// Redis.Name takes this value when it is unset. Setting it to anything else
+	// is a validation error.
+	Name           string         `env:"NAME"             json:"name,omitempty"              yaml:"name,omitempty"`
 	Provider       string         `env:"PROVIDER"         json:"provider,omitempty"          yaml:"provider,omitempty"`
 	Redis          redisrl.Config `env:",init"            envPrefix:"REDIS_"                 json:"redis,omitzero"              yaml:"redis,omitempty"`
 	RequestsPerSec float64        `env:"REQUESTS_PER_SEC" json:"requestsPerSecond,omitempty" yaml:"requestsPerSecond,omitempty"`
@@ -62,6 +74,8 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // MaxLimiters is defaulted to ratelimiting.DefaultMaxLimiters, the package
 // that honors it, rather than to a copy of its value here. A negative
 // MaxLimiters is a setting — no bound — and is kept.
+//
+// An unset Redis.Name takes Name, so a limiter is named once.
 func (cfg Config) WithDefaults() Config {
 	if cfg.RequestsPerSec == 0 {
 		cfg.RequestsPerSec = defaultRequestsPerSec
@@ -75,6 +89,10 @@ func (cfg Config) WithDefaults() Config {
 		cfg.MaxLimiters = ratelimiting.DefaultMaxLimiters
 	}
 
+	if cfg.Redis.Name == "" {
+		cfg.Redis.Name = cfg.Name
+	}
+
 	return cfg
 }
 
@@ -86,9 +104,19 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	resolved := cfg.WithDefaults()
 
 	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Name, validation.By(limitername.Validate)),
 		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
 			if !slices.Contains(providers, cfgnorm.Provider(resolved.Provider)) {
 				return errors.Wrapf(errors.ErrUnknownProvider, "rate limiter provider %q", resolved.Provider)
+			}
+
+			return nil
+		})),
+		// A Redis block copied between limiters with its name still in it would
+		// put both on the same keys, so a second name is refused, not preferred.
+		validation.Field(&resolved.Redis, validation.By(func(any) error {
+			if resolved.Redis.Name != resolved.Name {
+				return errors.Newf("redis limiter name %q differs from the limiter name %q", resolved.Redis.Name, resolved.Name)
 			}
 
 			return nil

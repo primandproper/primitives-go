@@ -13,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/internal/limitername"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/redis/go-redis/v9"
@@ -20,6 +21,13 @@ import (
 
 // Config configures a Redis-backed rate limiter.
 type Config struct {
+	// Name identifies this limiter in Redis and is part of every key it writes.
+	// It is required, and may hold no colon or whitespace.
+	//
+	// Limiters sharing a Redis need different names unless they are replicas of
+	// one limiter. Two that share a name share their counts, and each trims them
+	// to its own window.
+	Name      string        `env:"NAME"      json:"name,omitempty"      yaml:"name,omitempty"`
 	Username  string        `env:"USERNAME"  json:"username,omitempty"  yaml:"username,omitempty"`
 	Password  config.Secret `env:"PASSWORD"  json:"password,omitzero"   yaml:"password,omitempty"`
 	Addresses []string      `env:"ADDRESSES" json:"addresses,omitempty" yaml:"addresses,omitempty"`
@@ -30,6 +38,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // ValidateWithContext validates a Config struct.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg,
+		validation.Field(&cfg.Name, validation.By(limitername.Validate)),
 		validation.Field(&cfg.Addresses, validation.Required, validation.Length(1, 0)),
 	)
 }
@@ -104,6 +113,7 @@ type RateLimiter struct {
 	allowedCounter  metrics.Int64Counter
 	rejectedCounter metrics.Int64Counter
 	errorCounter    metrics.Int64Counter
+	name            string
 	requestsPerSec  float64
 	burstSize       int
 }
@@ -150,6 +160,7 @@ func NewRedisRateLimiter(ctx context.Context, cfg Config, requestsPerSec float64
 	return &RateLimiter{
 		o11y:            observability.NewObserver(redisName, o.logger, o.tracerProvider),
 		client:          client,
+		name:            cfg.Name,
 		requestsPerSec:  requestsPerSec,
 		burstSize:       burstSize,
 		allowedCounter:  allowedCounter,
@@ -174,7 +185,7 @@ func (r *RateLimiter) Allow(ctx context.Context, key string) (bool, error) {
 	member := fmt.Sprintf("%d-%s", now, identifiers.New())
 
 	result, err := r.client.Eval(ctx, slidingWindowScript,
-		[]string{redisKey(key)},
+		[]string{r.redisKey(key)},
 		now,
 		windowMS,
 		limit,
@@ -212,7 +223,7 @@ func (r *RateLimiter) RetryAfter(ctx context.Context, key string) (time.Duration
 	limit, windowMS := r.window()
 
 	waitMS, err := r.client.Eval(ctx, retryAfterScript,
-		[]string{redisKey(key)},
+		[]string{r.redisKey(key)},
 		time.Now().UnixMilli(),
 		windowMS,
 		limit,
@@ -252,9 +263,12 @@ func (r *RateLimiter) window() (limit, windowMS int64) {
 	return limit, max(int64(math.Ceil(float64(limit)/perSec*1000)), 1)
 }
 
-// redisKey namespaces a caller's key inside Redis.
-func redisKey(key string) string {
-	return fmt.Sprintf("ratelimit:%s", key)
+// redisKey namespaces a caller's key inside Redis, under this limiter's name.
+//
+// The name holds no colon (see Config), so the first one after it always ends
+// it, and no name and key can combine to spell another limiter's key.
+func (r *RateLimiter) redisKey(key string) string {
+	return fmt.Sprintf("ratelimit:%s:%s", r.name, key)
 }
 
 // Close closes the underlying Redis client.
