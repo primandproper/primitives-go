@@ -50,6 +50,7 @@ import (
 	slogmulti "github.com/samber/slog-multi"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
+	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -67,9 +68,6 @@ type Logger struct {
 }
 
 // NewOtelSlogLogger builds an OTLP-over-gRPC Logger.
-//
-// It sets no OpenTelemetry global: the logger provider it builds is reached only
-// through the Logger returned.
 //
 // It reports nothing about its own construction. It used to announce the
 // collector endpoint through log/slog's global default — a destination, format
@@ -138,6 +136,9 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 			log.WithAttributeCountLimit(128),
 			log.WithAttributeValueLengthLimit(-1),
 		)
+
+		// Set the logger provider globally
+		global.SetLoggerProvider(loggerProvider)
 
 		logHandlers = append(logHandlers, otelslog.NewHandler(
 			serviceName,

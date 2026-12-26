@@ -225,8 +225,6 @@ func (t *pgxTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Trac
 }
 
 // TraceBatchQuery satisfies pgx.BatchTracer, recording one statement of a batch.
-//
-//nolint:gocritic // hugeParam: pgx.BatchTracer passes the data by value.
 func (t *pgxTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	span, ok := pgxSpanFromContext(ctx)
 	if !ok || !span.IsRecording() {
