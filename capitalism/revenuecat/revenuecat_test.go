@@ -203,6 +203,92 @@ func TestPaymentManager_HandleEventWebhook(T *testing.T) {
 		test.EqOp(t, capitalism.SubscriptionStatusCanceled, event.Subscription.Status)
 	})
 
+	T.Run("reaches the same state whichever order a failed renewal's events arrive in", func(t *testing.T) {
+		t.Parallel()
+
+		pm := newManager(t)
+
+		graceEnd := time.Date(2026, time.October, 17, 12, 0, 0, 0, time.UTC)
+		common := `"app_user_id":"user_123","transaction_id":"txn_2","original_transaction_id":"txn_1","product_id":"monthly","period_type":"NORMAL","purchased_at_ms":1788264000000,"expiration_at_ms":1790856000000`
+		billingIssue := delivery(fmt.Sprintf(`"type":"BILLING_ISSUE","id":"evt_issue",%s,"grace_period_expiration_at_ms":%d`, common, graceEnd.UnixMilli()))
+		cancellation := delivery(`"type":"CANCELLATION","id":"evt_cancel","cancel_reason":"BILLING_ERROR",` + common)
+
+		// apply is a consumer storing what each delivery says, as
+		// SubscriptionState.GracePeriodEnd documents: the last write wins, except
+		// that a past-due delivery naming no grace period leaves the stored one.
+		apply := func(bodies ...string) capitalism.SubscriptionState {
+			var stored capitalism.SubscriptionState
+
+			for _, body := range bodies {
+				event, err := pm.HandleEventWebhook(signedRequest(t, body))
+				must.NoError(t, err)
+				must.NotNil(t, event.Subscription)
+				test.EqOp(t, capitalism.SubscriptionStatusPastDue, event.Subscription.Status)
+
+				next := *event.Subscription
+				if next.GracePeriodEnd == nil {
+					next.GracePeriodEnd = stored.GracePeriodEnd
+				}
+
+				// The event type last seen, which is a record of the delivery rather
+				// than of the subscription's standing.
+				next.ProviderStatus = ""
+				stored = next
+			}
+
+			return stored
+		}
+
+		issueFirst := apply(billingIssue, cancellation)
+		cancellationFirst := apply(cancellation, billingIssue)
+
+		test.Eq(t, issueFirst, cancellationFirst)
+		must.NotNil(t, issueFirst.GracePeriodEnd)
+		test.True(t, graceEnd.Equal(*issueFirst.GracePeriodEnd))
+	})
+
+	T.Run("carries the end of the grace period", func(t *testing.T) {
+		t.Parallel()
+
+		pm := newManager(t)
+
+		obs := observability.NewRecordingObserver()
+		pm.o11y = obs
+
+		graceEnd := time.Date(2026, time.October, 17, 12, 0, 0, 0, time.UTC)
+
+		event, err := pm.HandleEventWebhook(signedRequest(t, delivery(fmt.Sprintf(
+			`"type":"BILLING_ISSUE","id":"evt_issue","transaction_id":"txn_1","grace_period_expiration_at_ms":%d`, graceEnd.UnixMilli(),
+		))))
+		must.NoError(t, err)
+		must.NotNil(t, event.Subscription)
+		must.NotNil(t, event.Subscription.GracePeriodEnd)
+
+		test.EqOp(t, graceEnd, *event.Subscription.GracePeriodEnd)
+
+		obs.ObservedOperationWithData(t, map[string]any{
+			"capitalism.grace_period_end": graceEnd.Format(time.RFC3339),
+		})
+	})
+
+	T.Run("leaves the grace period absent when null or missing", func(t *testing.T) {
+		t.Parallel()
+
+		pm := newManager(t)
+
+		for _, fields := range []string{
+			`"type":"BILLING_ISSUE","id":"evt_issue","grace_period_expiration_at_ms":null`,
+			`"type":"BILLING_ISSUE","id":"evt_issue"`,
+		} {
+			event, err := pm.HandleEventWebhook(signedRequest(t, delivery(fields)))
+			must.NoError(t, err, must.Sprint(fields))
+			must.NotNil(t, event.Subscription, must.Sprint(fields))
+
+			test.EqOp(t, capitalism.SubscriptionStatusPastDue, event.Subscription.Status, test.Sprint(fields))
+			test.Nil(t, event.Subscription.GracePeriodEnd, test.Sprint(fields))
+		}
+	})
+
 	T.Run("reports no subscription for an event that carries none", func(t *testing.T) {
 		t.Parallel()
 

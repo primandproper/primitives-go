@@ -34,8 +34,9 @@ var (
 	ErrRecipientOptedOut = errors.New("recipient has opted out of messages from this sender")
 
 	// ErrInvalidRecipient indicates the provider could not parse or route the
-	// destination number — it is not a valid E.164 number, or not one any carrier
-	// serves. Twilio reports it as error 21211.
+	// destination number — it is not a valid E.164 number, not one any carrier
+	// serves, or not one that can receive a text, such as a landline. Twilio
+	// reports it as error 21211 or 21614.
 	//
 	// It is bad input, and both transports map it as such: the remedy is a
 	// corrected number, and no amount of retrying the one that was sent will

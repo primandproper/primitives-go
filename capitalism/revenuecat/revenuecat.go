@@ -116,6 +116,12 @@ type (
 		// to zero here and becomes an absent CurrentPeriodEnd.
 		PurchasedAtMS  int64 `json:"purchased_at_ms"`
 		ExpirationAtMS int64 `json:"expiration_at_ms"`
+
+		// GracePeriodExpirationAtMS is when the store's grace period runs out. It
+		// is sent on BILLING_ISSUE only, and is null there when the store has no
+		// grace period to report — always, for a Stripe-billed subscription. Both
+		// absences decode to zero and become a nil GracePeriodEnd.
+		GracePeriodExpirationAtMS int64 `json:"grace_period_expiration_at_ms"`
 	}
 )
 
@@ -173,8 +179,8 @@ func operationAttrs(operation string) attribute.KeyValue {
 //
 // A delivery that reports a subscription standing comes back with its
 // Subscription populated, its status mapped through this package's table and
-// folded for a trial period or a cancellation that really did end access. A
-// delivery RevenueCat documents as carrying no standing — a test event, a
+// folded for a trial period, a cancellation that really did end access, or one
+// that reports a failed charge. A delivery RevenueCat documents as carrying no standing — a test event, a
 // transfer — comes back with a nil Subscription. An event type this package has
 // never seen comes back with capitalism.SubscriptionStatusUnknown and a log
 // line naming it, because those are three different facts and only the first is
@@ -269,6 +275,7 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 		// expiration_at_ms is when it lapses.
 		CurrentPeriodStart: epochMilliseconds(event.PurchasedAtMS),
 		CurrentPeriodEnd:   epochMilliseconds(event.ExpirationAtMS),
+		GracePeriodEnd:     epochMilliseconds(event.GracePeriodExpirationAtMS),
 	}
 
 	op.Set("revenuecat.subscription_id", out.Subscription.ID).
@@ -281,6 +288,10 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 		// The entitlement boundary, which is what a support question about an
 		// account cut off too early or too late is actually asking after.
 		op.Set("capitalism.current_period_end", out.Subscription.CurrentPeriodEnd.Format(time.RFC3339))
+	}
+
+	if out.Subscription.GracePeriodEnd != nil {
+		op.Set("capitalism.grace_period_end", out.Subscription.GracePeriodEnd.Format(time.RFC3339))
 	}
 
 	if !known {
@@ -298,11 +309,15 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 // subscriptionStatus folds what the event carries beyond its type into the
 // status the type maps to.
 //
-// The two folds are the ones RevenueCat's shape makes necessary and the event
-// type cannot express: a purchase or renewal inside a free trial is Trialing
-// rather than Active, and a cancellation for one of the reasons that really did
-// end access is Canceled rather than the still-entitled Active the type maps to.
-// Both are documented at their tables.
+// The folds are the ones RevenueCat's shape makes necessary and the event type
+// cannot express: a purchase or renewal inside a free trial is Trialing rather
+// than Active, and a cancellation for one of the reasons that really did end
+// access is Canceled rather than the still-entitled Active the type maps to.
+//
+// A cancellation for a billing error is PastDue. RevenueCat sends it together
+// with BILLING_ISSUE when a renewal fails, in no guaranteed order, so the two
+// have to land on the same status or the standing would depend on which arrived
+// last.
 func subscriptionStatus(event *webhookEvent) (capitalism.SubscriptionStatus, bool) {
 	status, known := MapSubscriptionStatus(event.Type)
 	if !known {
@@ -310,6 +325,10 @@ func subscriptionStatus(event *webhookEvent) (capitalism.SubscriptionStatus, boo
 	}
 
 	if event.Type == EventTypeCancellation {
+		if event.CancelReason == CancelReasonBillingError {
+			return capitalism.SubscriptionStatusPastDue, true
+		}
+
 		if _, ended := cancellationsThatEndAccess[event.CancelReason]; ended {
 			return capitalism.SubscriptionStatusCanceled, true
 		}
