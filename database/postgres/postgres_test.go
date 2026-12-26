@@ -25,6 +25,7 @@ type testClientConfig struct {
 	connectionString      string
 	maxPingAttempts       uint64
 	pingWaitPeriod        time.Duration
+	logQueries            bool
 }
 
 var _ database.ClientConfig = (*testClientConfig)(nil)
@@ -63,14 +64,7 @@ func (c *testClientConfig) GetConnMaxLifetime() time.Duration {
 	return 30 * time.Minute
 }
 
-// loggingClientConfig adds the optional GetLogQueries capability that
-// NewDatabaseClient discovers by interface assertion.
-type loggingClientConfig struct {
-	testClientConfig
-	logQueries bool
-}
-
-func (c *loggingClientConfig) GetLogQueries() bool {
+func (c *testClientConfig) GetLogQueries() bool {
 	return c.logQueries
 }
 
@@ -323,9 +317,7 @@ func TestNewDatabaseClient(T *testing.T) {
 	T.Run("a config that opts out of query logging suppresses db.statement", func(t *testing.T) {
 		t.Parallel()
 
-		// The flag is discovered by interface assertion, so the only way to
-		// reach the suppression branch is a config that carries the method.
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: "user=test password=test database=test host=localhost port=5432",
 			maxPingAttempts:  1,
 		}
@@ -338,7 +330,7 @@ func TestNewDatabaseClient(T *testing.T) {
 	T.Run("a config that opts into query logging keeps db.statement", func(t *testing.T) {
 		t.Parallel()
 
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: "user=test password=test database=test host=localhost port=5432",
 			maxPingAttempts:  1,
 			logQueries:       true,

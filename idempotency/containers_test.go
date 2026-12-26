@@ -50,6 +50,7 @@ func (c *testClientConfig) GetPingWaitPeriod() time.Duration  { return time.Seco
 func (c *testClientConfig) GetMaxIdleConns() int              { return 4 }
 func (c *testClientConfig) GetMaxOpenConns() int              { return 16 }
 func (c *testClientConfig) GetConnMaxLifetime() time.Duration { return time.Minute }
+func (c *testClientConfig) GetLogQueries() bool               { return false }
 
 // newRedisManager builds a manager backed entirely by one redis instance, and
 // a fresh key prefix so subtests sharing the container do not share records.

@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,5 +126,46 @@ func TestClient_WithTransaction_Container(T *testing.T) {
 
 			test.True(t, isRetryableConflict(victim))
 		})
+	})
+}
+
+func TestNewDatabaseClient_QuerySpans_Container(T *testing.T) {
+	T.Parallel()
+
+	mysqltest.Run(T, func(_ context.Context, my *mysqltest.Instance) {
+		for name, logQueries := range map[string]bool{
+			"without query text by default":               false,
+			"with query text when the config asks for it": true,
+		} {
+			T.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				provider, recorder := recordingTracerProvider(t)
+
+				client, err := NewDatabaseClient(
+					t.Context(),
+					&testClientConfig{connectionString: my.ConnectionString, logQueries: logQueries},
+					WithTracerProvider(provider),
+				)
+				must.NoError(t, err)
+				t.Cleanup(func() { _ = client.Close() })
+
+				var got int
+				must.NoError(t, client.Reader().QueryRowContext(t.Context(), "SELECT 1").Scan(&got))
+				test.EqOp(t, 1, got)
+
+				test.SliceLen(t, 1, spansNamed(recorder, "sql.conn.query"))
+
+				var carriesText bool
+
+				for _, span := range recorder.Ended() {
+					for _, attr := range span.Attributes() {
+						carriesText = carriesText || strings.Contains(attr.Value.String(), "SELECT 1")
+					}
+				}
+
+				test.EqOp(t, logQueries, carriesText)
+			})
+		}
 	})
 }

@@ -34,6 +34,7 @@ func (c stubConfig) GetMaxOpenConns() int             { return 1 }
 func (c stubConfig) GetConnMaxLifetime() time.Duration {
 	return time.Minute
 }
+func (c stubConfig) GetLogQueries() bool { return false }
 
 var _ database.ClientConfig = stubConfig{}
 

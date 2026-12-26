@@ -42,6 +42,7 @@ func (*conventionClientConfig) GetPingWaitPeriod() time.Duration   { return time
 func (*conventionClientConfig) GetMaxIdleConns() int               { return 2 }
 func (*conventionClientConfig) GetMaxOpenConns() int               { return 2 }
 func (*conventionClientConfig) GetConnMaxLifetime() time.Duration  { return time.Minute }
+func (*conventionClientConfig) GetLogQueries() bool                { return false }
 
 // conventionStore is a store with one write and one read, written in the shapes
 // CLAUDE.md prescribes and nothing else.

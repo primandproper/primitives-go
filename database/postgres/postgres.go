@@ -118,10 +118,8 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
 	// config opts out (the default), suppress db.statement so query text is not
 	// leaked into traces.
-	logQueries := true
-	if lq, ok := cfg.(interface{ GetLogQueries() bool }); ok && !lq.GetLogQueries() {
-		logQueries = false
-
+	logQueries := cfg.GetLogQueries()
+	if !logQueries {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
 	}
 
