@@ -654,6 +654,33 @@ func TestCacheTransport_Partitioning(T *testing.T) {
 		test.EqOp(t, 2, calls)
 	})
 
+	T.Run("a signer that depends on the context is kept apart by a partition", func(t *testing.T) {
+		t.Parallel()
+
+		var calls int
+
+		client := newClient(t,
+			WithTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+
+				return withHeader(response(http.StatusOK, req.Header.Get("X-Signed-By")), "Cache-Control", "max-age=60"), nil
+			})),
+			WithRequestSigning(tenantSigner{}),
+			WithHTTPCache(cacheForTest(t), WithCachePartition(tenantFrom)),
+		)
+
+		for range 2 {
+			for _, tenant := range []string{"a", "b"} {
+				resp, err := get(withTenant(t.Context(), tenant), client, cacheURL)
+				must.NoError(t, err)
+				test.EqOp(t, tenant, readBody(t, resp))
+			}
+		}
+
+		// Each tenant's second read was a hit, on its own entry.
+		test.EqOp(t, 2, calls)
+	})
+
 	T.Run("named request headers are part of the key", func(t *testing.T) {
 		t.Parallel()
 

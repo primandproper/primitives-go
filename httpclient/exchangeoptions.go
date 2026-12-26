@@ -112,10 +112,11 @@ func WithContentType(contentType encoding.ContentType) ExchangeOption {
 // repeated at every call site, where the one that gets forgotten is the one that
 // matters.
 //
-// Do not add one in a transport handed to WithTransport on a client that has
-// WithHTTPCache, unless WithCachePartition names what the credential depends on:
-// that transport runs below the cache, which would otherwise serve one tenant's
-// response to another.
+// On a client that has WithHTTPCache, only WithAuthorization is visible to the
+// cache. A transport handed to WithTransport and a signer handed to
+// WithRequestSigning both run below it, so where either picks its credential
+// from the request's context, name what it depends on with WithCachePartition.
+// Without that the cache serves one tenant's response to another.
 //
 // An empty name is ignored.
 func WithHeader(name, value string) ExchangeOption {

@@ -302,11 +302,13 @@ func WithKeyedCircuitBreaker(breakers partitioned.KeyedCircuitBreaker, opts ...B
 //	    httpclient.WithHTTPCache(store, httpclient.WithCacheTTL(5*time.Minute)),
 //	)
 //
-// The cache decides from the request as it sees it, and a credential added by an
-// inner transport — one handed to WithTransport — is invisible to it. Such a
-// client serves one tenant's response to another. Supply the credential through
-// WithAuthorization, or separate the entries with WithCachePartition or
-// WithCacheKeyHeaders.
+// The cache decides from the request as it sees it, and a credential added below
+// it is invisible: one from a transport handed to WithTransport, or the
+// signature of a WithRequestSigning signer whose key depends on the context. If
+// that credential varies by tenant, the client serves one tenant's response to
+// another. Supply it through WithAuthorization, or separate the entries with
+// WithCachePartition, which is the one that works for a signature.
+// WithCacheKeyHeaders covers an identity already in the request's headers.
 //
 // A POST, PUT, PATCH, or DELETE answered with a 2xx or 3xx drops the stored GET
 // and HEAD for its URL, and for a Location or Content-Location on the same
@@ -356,6 +358,11 @@ func WithHTTPCache(store cache.Cache[CachedResponse], opts ...CacheOption) Optio
 // Below the rate limiter too, so a request the local limiter refused is never
 // signed at all. Signing costs a key resolution and an HMAC over the whole
 // body, and spending either on a request that will not be sent is waste.
+//
+// And below the response cache, which therefore cannot see who signed. If the
+// signer's key depends on the context, as with a per-tenant KeySourceFunc, a
+// client that also has WithHTTPCache serves one tenant's response to another
+// unless WithCachePartition returns what the key is chosen by.
 //
 // # The body
 //

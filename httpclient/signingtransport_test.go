@@ -41,6 +41,20 @@ func (*failingSigner) Scheme() string { return "stub" }
 
 func (f *failingSigner) SignRequest(context.Context, *http.Request) error { return f.err }
 
+// tenantSigner signs as the tenant in the context, as a signer over a
+// per-tenant key source does.
+type tenantSigner struct{}
+
+var _ requestsigning.Signer = tenantSigner{}
+
+func (tenantSigner) Scheme() string { return "stub" }
+
+func (tenantSigner) SignRequest(ctx context.Context, req *http.Request) error {
+	req.Header.Set("X-Signed-By", tenantFrom(ctx))
+
+	return nil
+}
+
 func TestSigningTransport_RoundTrip(T *testing.T) {
 	T.Parallel()
 

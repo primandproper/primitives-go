@@ -148,9 +148,10 @@ func WithCacheAuthorized(enabled bool) CacheOption {
 // WithCachePartition mixes the value partition returns into every cache key, so
 // requests in different partitions never share an entry.
 //
-// It is for a credential the cache cannot see: one added by a transport handed
-// to WithTransport, which runs below the cache. Return whatever that credential
-// is chosen by, usually the tenant:
+// It is for a credential the cache cannot see because it is added below the
+// cache: by a transport handed to WithTransport, or by a WithRequestSigning
+// signer whose key depends on the context. Return whatever that credential is
+// chosen by, usually the tenant:
 //
 //	httpclient.WithCachePartition(func(ctx context.Context) string {
 //		return tenantFrom(ctx)
@@ -184,9 +185,10 @@ func WithCachePartition(partition func(context.Context) string) CacheOption {
 //
 // Only headers present when the request reaches the cache count: ones set on
 // the request itself, or a cookie jar's. One added by a transport handed to
-// WithTransport is invisible here, and needs WithCachePartition. Naming
-// Authorization does not make authorized requests cacheable; that is
-// WithCacheAuthorized's decision, and it already extends the key.
+// WithTransport, or by WithRequestSigning, is invisible here and needs
+// WithCachePartition. Naming Authorization does not make authorized requests
+// cacheable; that is WithCacheAuthorized's decision, and it already extends the
+// key.
 //
 // Names are case-insensitive, and repeated uses accumulate. Partitioning
 // changes what a write costs. See WithHTTPCache.

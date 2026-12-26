@@ -166,13 +166,13 @@ cheaper half of this.
 # Credentials and the cache
 
 The cache decides from the request as it reaches the cache. A credential added
-by an inner transport, meaning one handed to WithTransport, is added below that
-point and is invisible: two tenants' requests look identical, and with a shared
-store the second is served the first's response. There are three ways to say
-otherwise, in order of preference:
+below that point is invisible, whether by a transport handed to WithTransport or
+by a WithRequestSigning signer whose key depends on the context: two tenants'
+requests look identical, and with a shared store the second is served the
+first's response. There are three ways to say otherwise, in order of preference:
 
 	WithAuthorization(fn)          // sets Authorization above the cache, which applies its rules for one
-	WithCachePartition(fn)         // mixes a value into every key, for a credential that cannot move
+	WithCachePartition(fn)         // mixes a value into every key, for a credential that cannot move, a signature included
 	WithCacheKeyHeaders("Cookie")  // keys on headers already on the request
 
 A client with one identity and a store of its own needs none of them.
@@ -207,6 +207,10 @@ middleware, over the same scheme — one configuration governs both directions.
 
 Every signed request's body is buffered whole, because a MAC over it cannot be
 computed any other way. A client that streams large uploads should not sign them.
+
+Signing happens below the response cache. A signer whose key depends on the
+context, a per-tenant one for instance, needs WithCachePartition when the client
+also has WithHTTPCache.
 
 # Redirects
 
