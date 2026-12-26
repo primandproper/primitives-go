@@ -16,7 +16,9 @@
 // Its lock handles are real enough to pass around: Key and TTL echo back what
 // Acquire was given, and Refresh updates the TTL it will echo. Nothing is
 // stored anywhere and no expiry is ever enforced, so a handle that outlives its
-// TTL is still held.
+// TTL is still held. Token is always zero, below every token a real provider
+// issues: nothing here orders one holder after another, so there is nothing to
+// fence with.
 //
 // distributedlock/config builds either type for the "noop" provider name.
 package noop
@@ -74,6 +76,11 @@ func (l *lock) TTL() time.Duration {
 	return l.ttl
 }
 
+// Token always returns zero.
+func (*lock) Token() uint64 {
+	return 0
+}
+
 // Release is a no-op.
 func (*lock) Release(_ context.Context) error {
 	return nil
@@ -97,12 +104,12 @@ func NewScopedLocker() *ScopedLocker {
 	return &ScopedLocker{}
 }
 
-// WithLock runs fn immediately.
+// WithLock runs fn immediately, with a fencing token of zero in its context.
 func (*ScopedLocker) WithLock(ctx context.Context, _ string, fn func(ctx context.Context) error) error {
-	return fn(ctx)
+	return fn(distributedlock.ContextWithToken(ctx, 0))
 }
 
 // TryWithLock runs fn immediately, always reporting the lock as acquired.
 func (*ScopedLocker) TryWithLock(ctx context.Context, _ string, fn func(ctx context.Context) error) (bool, error) {
-	return true, fn(ctx)
+	return true, fn(distributedlock.ContextWithToken(ctx, 0))
 }

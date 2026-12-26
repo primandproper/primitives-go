@@ -27,6 +27,10 @@ Acquire. Release and Refresh check the ownership token as well as the expiry, so
 a caller cannot release a key whose lock has already lapsed and been taken by
 someone else — that reports distributedlock.ErrLockNotHeld.
 
+Fencing tokens come from a counter inside the *Locker, so they start again at 1
+with every process. Do not compare them against tokens kept in a store that
+outlives it.
+
 Nothing here fails from unavailability: Ping always succeeds, there is no circuit
 breaker, and no network call can time out mid-hold. Close drops every held lock
 at once, after which outstanding handles report ErrLockNotHeld.

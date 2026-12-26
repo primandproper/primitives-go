@@ -18,6 +18,10 @@ var (
 	// another caller after expiration, double-release, or — for the postgres
 	// provider — the underlying connection having been closed out from under us.
 	ErrLockNotHeld = platformerrors.New("lock not held")
+	// ErrLockLost is the cancellation cause of the context a WithAutoRefresh
+	// scoped fn runs under once its lock can no longer be assumed held. Read it
+	// with context.Cause; ctx.Err still reports context.Canceled.
+	ErrLockLost = platformerrors.New("lock lost while held")
 	// ErrNilConfig indicates a nil provider config was passed to a constructor.
 	ErrNilConfig = platformerrors.New("nil distributedlock config")
 	// ErrInvalidTTL indicates a non-positive TTL was supplied to Acquire or Refresh.
@@ -55,6 +59,12 @@ type (
 		// TTL returns the configured expiration for this lock at the time it was
 		// last acquired or refreshed. It is not adjusted as time passes.
 		TTL() time.Duration
+		// Token returns this acquisition's fencing token: a number greater than
+		// that of every earlier successful acquisition of the same key. A
+		// datastore that records the highest token it has accepted can refuse a
+		// write from a holder that has been superseded. It is fixed at Acquire;
+		// Refresh does not change it. Gaps between tokens are normal.
+		Token() uint64
 		// Release releases the lock. Returns ErrLockNotHeld if the caller no longer
 		// owns the lock (expiration, theft after expiration, double-release).
 		Release(ctx context.Context) error

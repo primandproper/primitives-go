@@ -41,14 +41,14 @@ func TestLocker_ReportsOneOutcomePerCall(T *testing.T) {
 		}{
 			{name: "canceled by the caller", err: context.Canceled, wantErr: context.Canceled},
 			{name: "timed out", err: context.DeadlineExceeded, wantErr: context.DeadlineExceeded, failures: 5},
-			// The fake answers 0 and false: somebody else's token is on the key.
+			// The fake answers 0 to every script: somebody else's token is on the key.
 			{name: "token mismatch", wantErr: notHeld},
 		} {
 			T.Run(name+" "+tc.name, func(t *testing.T) {
 				t.Parallel()
 
 				cb, _ := newTrippableBreaker()
-				l := newUnitLocker(t, &fakeRedisClient{setNXErr: tc.err, evalErr: tc.err}, cb)
+				l := newUnitLocker(t, &fakeRedisClient{acquireErr: tc.err, evalErr: tc.err}, cb)
 
 				for range 5 {
 					must.ErrorIs(t, call(t.Context(), l), tc.wantErr)

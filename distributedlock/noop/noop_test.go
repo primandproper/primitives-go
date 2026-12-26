@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -88,6 +90,29 @@ func TestLock_ReleaseAndRefresh(T *testing.T) {
 		must.NoError(t, err)
 		must.NoError(t, l.Refresh(t.Context(), 5*time.Second))
 		test.EqOp(t, 5*time.Second, l.TTL())
+	})
+}
+
+func TestNoopToken(T *testing.T) {
+	T.Parallel()
+
+	T.Run("is always zero, and present in fn's context", func(t *testing.T) {
+		t.Parallel()
+
+		held, err := NewLocker().Acquire(t.Context(), "k", time.Second)
+		must.NoError(t, err)
+		test.EqOp(t, uint64(0), held.Token())
+
+		fn := func(ctx context.Context) error {
+			token, ok := distributedlock.TokenFromContext(ctx)
+			test.True(t, ok)
+			test.EqOp(t, uint64(0), token)
+
+			return nil
+		}
+		must.NoError(t, NewScopedLocker().WithLock(t.Context(), "k", fn))
+		_, err = NewScopedLocker().TryWithLock(t.Context(), "k", fn)
+		must.NoError(t, err)
 	})
 }
 

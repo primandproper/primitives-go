@@ -3,10 +3,13 @@ package redis
 import (
 	"context"
 	"errors"
+	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/cache/redis/slots"
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
@@ -23,6 +26,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -61,37 +65,33 @@ func directRedisClient(t *testing.T, cfg *Config) *redis.Client {
 // the Locker logic can be exercised without a real Redis. Each command kind has
 // a configurable result + error, and call counts are recorded for assertions.
 type fakeRedisClient struct {
-	setNXErr    error
+	acquireErr  error
 	evalErr     error
 	pingErr     error
 	closeErr    error
-	lastSetVal  any
-	lastSetKey  string
 	lastEvalKey string
 	lastEvalArg []any
-	setNXCalls  int
+	acquireKeys []string
+	acquireArgs []any
 	closeCalls  int
 	pingCalls   int
 	evalCalls   int
-	lastSetTTL  time.Duration
 	evalResult  int64
-	setNXResult bool
+	fence       int64
 }
 
-func (f *fakeRedisClient) SetNX(ctx context.Context, key string, value any, expiration time.Duration) *redis.BoolCmd {
-	f.setNXCalls++
-	f.lastSetKey = key
-	f.lastSetVal = value
-	f.lastSetTTL = expiration
-	cmd := redis.NewBoolCmd(ctx)
-	cmd.SetVal(f.setNXResult)
-	if f.setNXErr != nil {
-		cmd.SetErr(f.setNXErr)
+func (f *fakeRedisClient) Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd {
+	if script == acquireScript {
+		f.acquireKeys = keys
+		f.acquireArgs = args
+		cmd := redis.NewCmd(ctx)
+		cmd.SetVal(f.fence)
+		if f.acquireErr != nil {
+			cmd.SetErr(f.acquireErr)
+		}
+		return cmd
 	}
-	return cmd
-}
 
-func (f *fakeRedisClient) Eval(ctx context.Context, _ string, keys []string, args ...any) *redis.Cmd {
 	f.evalCalls++
 	if len(keys) > 0 {
 		f.lastEvalKey = keys[0]
@@ -272,7 +272,7 @@ func TestLocker_Acquire(T *testing.T) {
 
 	T.Run("happy path", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
+		fc := &fakeRedisClient{fence: 7}
 		l, obs := newRecordingLocker(t, fc, nil)
 
 		got, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -280,8 +280,10 @@ func TestLocker_Acquire(T *testing.T) {
 		must.NotNil(t, got)
 		test.EqOp(t, "k", got.Key())
 		test.EqOp(t, time.Minute, got.TTL())
-		test.EqOp(t, "lock:k", fc.lastSetKey)
-		test.EqOp(t, time.Minute, fc.lastSetTTL)
+		test.EqOp(t, uint64(7), got.Token())
+		test.Eq(t, []string{"lock:k", "lock:k:fence"}, fc.acquireKeys)
+		must.SliceLen(t, 2, fc.acquireArgs)
+		test.Eq(t, any(time.Minute.Milliseconds()), fc.acquireArgs[1])
 
 		op := obs.ObservedOperationWithData(t, map[string]any{})
 		must.SliceEmpty(t, op.Errors)
@@ -320,9 +322,9 @@ func TestLocker_Acquire(T *testing.T) {
 		must.SliceNotEmpty(t, cb.CannotProceedCalls())
 	})
 
-	T.Run("SetNX backend error trips breaker", func(t *testing.T) {
+	T.Run("acquire backend error trips breaker", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXErr: errors.New("redis down")}
+		fc := &fakeRedisClient{acquireErr: errors.New("redis down")}
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
 			FailedFunc:        func() {},
@@ -341,7 +343,7 @@ func TestLocker_Acquire(T *testing.T) {
 
 	T.Run("contention does not fail breaker", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: false}
+		fc := &fakeRedisClient{fence: 0}
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
 			SucceededFunc:     func() {},
@@ -355,12 +357,36 @@ func TestLocker_Acquire(T *testing.T) {
 	})
 }
 
+func TestFenceKey(T *testing.T) {
+	T.Parallel()
+
+	for name, tc := range map[string]struct{ key, single, cluster string }{
+		"plain":           {key: "lock:k", single: "lock:k:fence", cluster: "{lock:k}:fence"},
+		"already tagged":  {key: "{lock}:k", single: "{lock}:k:fence", cluster: "{lock}:k:fence"},
+		"stray brace":     {key: "lock:a}b", single: "lock:a}b:fence"},
+		"empty hash tag":  {key: "lock:{}k", single: "lock:{}k:fence"},
+		"unclosed braces": {key: "lock:{k", single: "lock:{k:fence", cluster: "{lock:{k}:fence"},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, tc.single, fenceKey(tc.key, false))
+
+			clustered := fenceKey(tc.key, true)
+			test.EqOp(t, slots.SlotForKey(tc.key), slots.SlotForKey(clustered))
+			if tc.cluster != "" {
+				test.EqOp(t, tc.cluster, clustered)
+			}
+		})
+	}
+}
+
 func TestLocker_Release(T *testing.T) {
 	T.Parallel()
 
 	T.Run("happy path", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true, evalResult: 1}
+		fc := &fakeRedisClient{fence: 7, evalResult: 1}
 		l := newUnitLocker(t, fc, nil)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -371,7 +397,7 @@ func TestLocker_Release(T *testing.T) {
 
 	T.Run("eval reports caller no longer holds lock", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true, evalResult: 0}
+		fc := &fakeRedisClient{fence: 7, evalResult: 0}
 		l := newUnitLocker(t, fc, nil)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -381,7 +407,7 @@ func TestLocker_Release(T *testing.T) {
 
 	T.Run("eval backend error trips breaker", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
+		fc := &fakeRedisClient{fence: 7}
 		// Acquire path: proceed + succeeded. Release path: failed, without asking.
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
@@ -402,7 +428,7 @@ func TestLocker_Release(T *testing.T) {
 
 	T.Run("an open circuit breaker does not block release", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true, evalResult: 1}
+		fc := &fakeRedisClient{fence: 7, evalResult: 1}
 		cb, trip := newTrippableBreaker()
 		l := newUnitLocker(t, fc, cb)
 
@@ -424,7 +450,7 @@ func TestLocker_Refresh(T *testing.T) {
 
 	T.Run("happy path updates TTL", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true, evalResult: 1}
+		fc := &fakeRedisClient{fence: 7, evalResult: 1}
 		l := newUnitLocker(t, fc, nil)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -436,7 +462,7 @@ func TestLocker_Refresh(T *testing.T) {
 
 	T.Run("rejects zero TTL", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
+		fc := &fakeRedisClient{fence: 7}
 		l := newUnitLocker(t, fc, nil)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -448,7 +474,7 @@ func TestLocker_Refresh(T *testing.T) {
 
 	T.Run("eval reports caller no longer holds lock", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true, evalResult: 0}
+		fc := &fakeRedisClient{fence: 7, evalResult: 0}
 		l := newUnitLocker(t, fc, nil)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
@@ -460,7 +486,7 @@ func TestLocker_Refresh(T *testing.T) {
 
 	T.Run("eval backend error trips breaker", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
+		fc := &fakeRedisClient{fence: 7}
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
 			SucceededFunc:     func() {},
@@ -480,7 +506,7 @@ func TestLocker_Refresh(T *testing.T) {
 
 	T.Run("blocked by circuit breaker", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
+		fc := &fakeRedisClient{fence: 7}
 		var cannotProceedCalls int
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool {
@@ -613,6 +639,80 @@ func TestRedisLocker_Container(T *testing.T) {
 		must.ErrorIs(t, lock.Release(ctx), distributedlock.ErrLockNotHeld)
 	})
 
+	T.Run("the token counter never expires", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		l := newTestLocker(t, cfg)
+		key := "fence_ttl_" + identifiers.New()
+
+		h, err := l.Acquire(ctx, key, time.Minute)
+		must.NoError(t, err)
+		must.NoError(t, h.Release(ctx))
+
+		direct := directRedisClient(t, cfg)
+		t.Cleanup(func() { _ = direct.Close() })
+
+		count, err := direct.Get(ctx, "lock:"+key+":fence").Uint64()
+		must.NoError(t, err)
+		test.EqOp(t, h.Token(), count)
+
+		// -1 is redis saying the key exists and has no expiry.
+		ttl, err := direct.TTL(ctx, "lock:"+key+":fence").Result()
+		must.NoError(t, err)
+		test.EqOp(t, time.Duration(-1), ttl)
+	})
+
+	T.Run("a counter that cannot be incremented does not strand the lock", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		l := newTestLocker(t, cfg)
+		key := "fence_corrupt_" + identifiers.New()
+
+		direct := directRedisClient(t, cfg)
+		t.Cleanup(func() { _ = direct.Close() })
+		must.NoError(t, direct.Set(ctx, "lock:"+key+":fence", "not a number", time.Minute).Err())
+
+		_, err := l.Acquire(ctx, key, time.Minute)
+		must.Error(t, err)
+		test.False(t, errors.Is(err, distributedlock.ErrLockNotAcquired))
+
+		exists, err := direct.Exists(ctx, "lock:"+key).Result()
+		must.NoError(t, err)
+		test.EqOp(t, int64(0), exists)
+	})
+
+	T.Run("a deleted key cancels an auto-refreshed fn within one interval", func(t *testing.T) {
+		t.Parallel()
+		key := "auto_refresh_deleted_" + identifiers.New()
+
+		direct := directRedisClient(t, cfg)
+		t.Cleanup(func() { _ = direct.Close() })
+
+		const ttl = 3 * time.Second
+		scoped, err := distributedlock.NewScopedLocker(newTestLocker(t, cfg),
+			distributedlock.WithScopedLockTTL(ttl), distributedlock.WithAutoRefresh())
+		must.NoError(t, err)
+
+		err = scoped.WithLock(t.Context(), key, func(ctx context.Context) error {
+			must.NoError(t, direct.Del(ctx, "lock:"+key).Err())
+			deletedAt := time.Now()
+
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * ttl):
+				t.Error("fn was not told that its lock was lost")
+			}
+
+			// One interval is a third of the TTL; the rest is slack for a slow
+			// host, still short of the TTL lapsing on its own.
+			test.Less(t, ttl*2/3, time.Since(deletedAt))
+			test.ErrorIs(t, context.Cause(ctx), distributedlock.ErrLockLost)
+
+			return ctx.Err()
+		})
+		must.ErrorIs(t, err, distributedlock.ErrLockLost)
+	})
+
 	T.Run("Release behind an open circuit breaker deletes the key", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -635,4 +735,59 @@ func TestRedisLocker_Container(T *testing.T) {
 		must.NoError(t, err)
 		test.EqOp(t, int64(0), exists)
 	})
+}
+
+// TestRedisLocker_Cluster_Container acquires through a cluster client, where a
+// script whose keys do not share a slot is refused with CROSSSLOT.
+func TestRedisLocker_Cluster_Container(T *testing.T) {
+	T.Parallel()
+
+	container := redistest.Start(T, redistest.WithClusterEnabled())
+	address := redistest.Address(T, container)
+	ctx := T.Context()
+
+	host, port, err := net.SplitHostPort(address)
+	must.NoError(T, err)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	must.NoError(T, err)
+
+	direct := redis.NewClient(&redis.Options{Addr: address})
+	T.Cleanup(func() { _ = direct.Close() })
+
+	// One node owning every slot, announcing the address it is reachable at from
+	// out here rather than its own inside the container.
+	must.NoError(T, direct.ConfigSet(ctx, "cluster-announce-ip", ips[0].String()).Err())
+	must.NoError(T, direct.ConfigSet(ctx, "cluster-announce-port", port).Err())
+	must.NoError(T, direct.ClusterAddSlotsRange(ctx, 0, slots.SlotCount-1).Err())
+
+	// Two addresses are what select the cluster client.
+	l, err := NewRedisLocker(&Config{Addresses: []string{address, address}}, cbnoop.NewCircuitBreaker())
+	must.NoError(T, err)
+	T.Cleanup(func() { _ = l.Close() })
+	must.True(T, l.isCluster)
+
+	must.Wait(T, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			info, infoErr := direct.ClusterInfo(ctx).Result()
+
+			return infoErr == nil && strings.Contains(info, "cluster_state:ok")
+		}),
+		wait.Timeout(30*time.Second),
+		wait.Gap(100*time.Millisecond),
+	))
+
+	for _, key := range []string{"plain", "{tagged}:key", "stray}brace", "empty{}tag"} {
+		T.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			var last uint64
+			for range 3 {
+				h, acquireErr := l.Acquire(t.Context(), key, time.Minute)
+				must.NoError(t, acquireErr)
+				must.Greater(t, last, h.Token())
+				last = h.Token()
+				must.NoError(t, h.Release(t.Context()))
+			}
+		})
+	}
 }

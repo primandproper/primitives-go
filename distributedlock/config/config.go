@@ -64,8 +64,9 @@ type Config struct {
 	Provider       string                    `env:"PROVIDER" json:"provider,omitempty"     yaml:"provider,omitempty"`
 	CircuitBreaker circuitbreakingcfg.Config `env:",init"    envPrefix:"CIRCUIT_BREAKING_" json:"circuitBreakerConfig,omitzero" yaml:"circuitBreakerConfig,omitempty"`
 	// ScopedTTL is the TTL NewScopedLocker's redis and memory lockers acquire
-	// with. The lock is not refreshed while fn runs, so it must comfortably
-	// exceed fn's worst-case duration. Zero uses
+	// with. The lock is not refreshed while fn runs unless
+	// distributedlock.WithAutoRefresh is passed through WithScopedOptions, so
+	// without that it must comfortably exceed fn's worst-case duration. Zero uses
 	// distributedlock.DefaultScopedLockTTL. The postgres scoped locker has no
 	// TTL and ignores it, as does NewLocker, whose callers pass one to Acquire.
 	ScopedTTL config.Duration `env:"SCOPED_TTL" json:"scopedTTL,omitempty" yaml:"scopedTTL,omitempty"`

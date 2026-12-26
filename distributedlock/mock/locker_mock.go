@@ -192,6 +192,9 @@ var _ distributedlock.Lock = &LockMock{}
 //			TTLFunc: func() time.Duration {
 //				panic("mock out the TTL method")
 //			},
+//			TokenFunc: func() uint64 {
+//				panic("mock out the Token method")
+//			},
 //		}
 //
 //		// use mockedLock in code that requires distributedlock.Lock
@@ -210,6 +213,9 @@ type LockMock struct {
 
 	// TTLFunc mocks the TTL method.
 	TTLFunc func() time.Duration
+
+	// TokenFunc mocks the Token method.
+	TokenFunc func() uint64
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -231,11 +237,15 @@ type LockMock struct {
 		// TTL holds details about calls to the TTL method.
 		TTL []struct {
 		}
+		// Token holds details about calls to the Token method.
+		Token []struct {
+		}
 	}
 	lockKey     sync.RWMutex
 	lockRefresh sync.RWMutex
 	lockRelease sync.RWMutex
 	lockTTL     sync.RWMutex
+	lockToken   sync.RWMutex
 }
 
 // Key calls KeyFunc.
@@ -357,6 +367,33 @@ func (mock *LockMock) TTLCalls() []struct {
 	mock.lockTTL.RLock()
 	calls = mock.calls.TTL
 	mock.lockTTL.RUnlock()
+	return calls
+}
+
+// Token calls TokenFunc.
+func (mock *LockMock) Token() uint64 {
+	if mock.TokenFunc == nil {
+		panic("LockMock.TokenFunc: method is nil but Lock.Token was just called")
+	}
+	callInfo := struct {
+	}{}
+	mock.lockToken.Lock()
+	mock.calls.Token = append(mock.calls.Token, callInfo)
+	mock.lockToken.Unlock()
+	return mock.TokenFunc()
+}
+
+// TokenCalls gets all the calls that were made to Token.
+// Check the length with:
+//
+//	len(mockedLock.TokenCalls())
+func (mock *LockMock) TokenCalls() []struct {
+} {
+	var calls []struct {
+	}
+	mock.lockToken.RLock()
+	calls = mock.calls.Token
+	mock.lockToken.RUnlock()
 	return calls
 }
 

@@ -15,6 +15,20 @@
 // will not acquire the lock merely because the first one's TTL lapsed — for a
 // hard, server-side bound, use a lease table rather than advisory locks.
 //
+// Fencing tokens are transaction IDs: pg_current_xact_id(), read on the
+// connection that takes the lock once it is granted. The server hands those out
+// in increasing order, so this needs no table or sequence of its own. It does
+// need PostgreSQL 13 and a primary, since a standby cannot assign one. Tokens
+// are shared by the whole cluster and jump by however many transactions ran in
+// between. They do not survive a move to another cluster: after a dump and
+// restore, logical replication, or a failover that lost recent commits, new
+// tokens can be lower than ones already recorded.
+//
+// Each successful acquisition consumes one transaction ID. For ScopedLocker it
+// belongs to the transaction that stays open while fn runs, so vacuum cannot
+// clean up rows that die after it until fn returns. Keep scoped holds short on a
+// busy database, or take a long one through Locker, which holds no transaction.
+//
 // Each Acquire reserves a dedicated *sql.Conn from the database client's pool so
 // that the matching pg_advisory_unlock targets the same session. The Locker tracks
 // outstanding connections internally and releases all of them on Close.
