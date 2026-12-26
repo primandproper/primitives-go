@@ -13,9 +13,7 @@ drift.
 		return err
 	}
 
-	interceptor, err := idempotencygrpc.NewUnaryServerInterceptor(manager,
-		idempotencygrpc.WithPrincipalExtractor(principalFromContext),
-	)
+	interceptor, err := idempotencygrpc.NewUnaryServerInterceptor(manager, principalFromContext)
 	if err != nil {
 		return err
 	}
@@ -23,6 +21,12 @@ drift.
 	srv, err := grpcserver.NewGRPCServer(ctx, cfg,
 		[]grpc.UnaryServerInterceptor{interceptor}, nil, nil,
 		grpcserver.WithLogger(logger), grpcserver.WithTracerProvider(tracerProvider))
+
+principalFromContext is a func(context.Context) (string, error) naming the
+caller. It is required, because every principal has its own key space: two
+tenants sending the same key get two records, and neither can be replayed the
+other's reply. A service with one global key space passes idempotency.NoPrincipal
+instead.
 
 Calls without the key pass through untouched, so only clients that opted in are
 affected.
@@ -66,8 +70,8 @@ than by every request.
 # The fingerprint
 
 Full method, principal, and the deterministically marshaled request. The method
-is in it so one key cannot answer two different RPCs, and the principal so two
-tenants sending the same key do not share a record.
+is in it so one key cannot answer two different RPCs. What keeps two tenants
+apart is the record's key, which the principal is part of.
 
 Deterministic marshaling is required rather than merely tidy: proto map fields
 serialize in a random order otherwise, so an ordinary retry of a message with a

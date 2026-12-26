@@ -38,7 +38,10 @@ func newInterceptor() (grpc.UnaryServerInterceptor, error) {
 		return nil, err
 	}
 
-	return idempotencygrpc.NewUnaryServerInterceptor(manager)
+	// This service has a single caller. One with users passes a function
+	// returning the authenticated user's ID instead, so that each has their own
+	// keys.
+	return idempotencygrpc.NewUnaryServerInterceptor(manager, idempotency.NoPrincipal)
 }
 
 // ExampleNewUnaryServerInterceptor shows a retried call reaching the handler

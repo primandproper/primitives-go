@@ -95,14 +95,42 @@ func okHandler() *countingHandler {
 	})
 }
 
-// wrap installs the middleware around handler.
+// wrap installs the middleware around handler, with one global key space.
 func wrap(tb testing.TB, handler http.Handler, manager *idempotency.Manager[Response], opts ...Option) http.Handler {
+	tb.Helper()
+
+	return wrapFor(tb, handler, manager, idempotency.NoPrincipal, opts...)
+}
+
+// userHeader carries the principal userPrincipal reads.
+const userHeader = "X-User"
+
+func userPrincipal(req *http.Request) (string, error) {
+	return req.Header.Get(userHeader), nil
+}
+
+// postAs is post, sent by user.
+func postAs(ctx context.Context, user, key, path, body string) *http.Request {
+	req := post(ctx, key, path, body)
+	req.Header.Set(userHeader, user)
+
+	return req
+}
+
+// wrapFor installs the middleware around handler, scoped by principal.
+func wrapFor(
+	tb testing.TB,
+	handler http.Handler,
+	manager *idempotency.Manager[Response],
+	principal func(*http.Request) (string, error),
+	opts ...Option,
+) http.Handler {
 	tb.Helper()
 
 	// NewMiddleware is declared as returning routing.Middleware, so the
 	// compiler already proves the signature a Router accepts. No assertion
 	// here would add anything.
-	mw, err := NewMiddleware(manager, opts...)
+	mw, err := NewMiddleware(manager, principal, opts...)
 	must.NoError(tb, err)
 
 	return mw(handler)

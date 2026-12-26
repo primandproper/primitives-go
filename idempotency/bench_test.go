@@ -46,7 +46,7 @@ func BenchmarkManager_Do(b *testing.B) {
 		m := newBenchManager(b)
 		ctx := b.Context()
 
-		must.NoError(b, m.store.Set(ctx, m.storeKey("bench"), inFlight(testFingerprint)))
+		must.NoError(b, m.store.Set(ctx, m.storeKey(scopeKey("", "bench")), inFlight(testFingerprint)))
 
 		for b.Loop() {
 			_, _ = m.Do(ctx, "bench", testFingerprint, work)

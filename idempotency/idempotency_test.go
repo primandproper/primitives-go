@@ -12,6 +12,7 @@ import (
 	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
 	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
+	distributedlockmock "github.com/primandproper/primitives-go/v3/distributedlock/mock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -190,7 +191,7 @@ func TestManager_Do(T *testing.T) {
 		test.EqOp(t, "first", res.Value.Name)
 		test.EqOp(t, int64(1), fn.Calls())
 
-		record, err := m.store.Get(ctx, m.storeKey(testKey))
+		record, err := m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		must.NoError(t, err)
 		test.EqOp(t, StateCompleted, record.State)
 		test.EqOp(t, testFingerprint, record.Fingerprint)
@@ -268,7 +269,7 @@ func TestManager_Do(T *testing.T) {
 		_, err := m.Do(ctx, testKey, testFingerprint, fn.run)
 		test.ErrorIs(t, err, boom)
 
-		_, err = m.store.Get(ctx, m.storeKey(testKey))
+		_, err = m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 
 		// The claim is gone, so the next attempt genuinely re-executes.
@@ -295,7 +296,7 @@ func TestManager_Do(T *testing.T) {
 			})
 		}()
 
-		_, err := m.store.Get(ctx, m.storeKey(testKey))
+		_, err := m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
 
@@ -312,7 +313,7 @@ func TestManager_Do(T *testing.T) {
 		test.EqOp(t, "transient", res.Value.Name)
 
 		// The caller still gets the value; it just is not pinned for the TTL.
-		_, err = m.store.Get(ctx, m.storeKey(testKey))
+		_, err = m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
 
@@ -460,7 +461,7 @@ func TestManager_Do_DoubleCheck(T *testing.T) {
 
 		var m *Manager[payload]
 		locker := grantingLocker(func(ctx context.Context) {
-			must.NoError(t, store.Set(ctx, m.storeKey(testKey), completed(testFingerprint, "winner"), cache.WithExpiry(time.Hour)))
+			must.NoError(t, store.Set(ctx, m.storeKey(scopeKey("", testKey)), completed(testFingerprint, "winner"), cache.WithExpiry(time.Hour)))
 		})
 
 		var err error
@@ -483,7 +484,7 @@ func TestManager_Do_DoubleCheck(T *testing.T) {
 
 		var m *Manager[payload]
 		locker := grantingLocker(func(ctx context.Context) {
-			must.NoError(t, store.Set(ctx, m.storeKey(testKey), inFlight(testFingerprint), cache.WithExpiry(time.Hour)))
+			must.NoError(t, store.Set(ctx, m.storeKey(scopeKey("", testKey)), inFlight(testFingerprint), cache.WithExpiry(time.Hour)))
 		})
 
 		var err error
@@ -536,7 +537,7 @@ func TestManager_Do_ClaimOwnership(T *testing.T) {
 		test.EqOp(t, int64(1), lost.Total())
 
 		// The other owner's claim survives untouched.
-		record, err := m.store.Get(ctx, m.storeKey(testKey))
+		record, err := m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		must.NoError(t, err)
 		test.EqOp(t, StateInFlight, record.State)
 		test.EqOp(t, "seeded", record.ClaimID)
@@ -559,7 +560,7 @@ func TestManager_Do_ClaimOwnership(T *testing.T) {
 		test.ErrorIs(t, err, boom)
 		test.EqOp(t, int64(1), lost.Total())
 
-		record, err := m.store.Get(ctx, m.storeKey(testKey))
+		record, err := m.store.Get(ctx, m.storeKey(scopeKey("", testKey)))
 		must.NoError(t, err)
 		test.EqOp(t, "seeded", record.ClaimID)
 	})
@@ -752,7 +753,7 @@ func TestManager_Do_RecordVersion(T *testing.T) {
 		test.EqOp(t, "v2", res.Value.Name)
 		test.EqOp(t, int64(2), fn.Calls())
 
-		record, err := store.Get(ctx, v2.storeKey(testKey))
+		record, err := store.Get(ctx, v2.storeKey(scopeKey("", testKey)))
 		must.NoError(t, err)
 		test.EqOp(t, 2, record.Version)
 
@@ -1273,7 +1274,7 @@ func TestManager_Do_Disconnect(T *testing.T) {
 		must.NoError(t, err)
 		test.EqOp(t, "charged", res.Value.Name)
 
-		record, err := m.store.Get(t.Context(), m.storeKey(testKey))
+		record, err := m.store.Get(t.Context(), m.storeKey(scopeKey("", testKey)))
 		must.NoError(t, err)
 		test.EqOp(t, StateCompleted, record.State)
 
@@ -1331,7 +1332,7 @@ func TestManager_Do_Disconnect(T *testing.T) {
 			})
 		}()
 
-		_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+		_, err = m.store.Get(t.Context(), m.storeKey(scopeKey("", testKey)))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
 
@@ -1407,7 +1408,7 @@ func TestManager_Do_Disconnect(T *testing.T) {
 		test.ErrorIs(t, err, context.Canceled)
 		test.EqOp(t, int64(0), fn.Calls())
 
-		_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+		_, err = m.store.Get(t.Context(), m.storeKey(scopeKey("", testKey)))
 		test.ErrorIs(t, err, cache.ErrNotFound)
 	})
 }
@@ -1443,7 +1444,7 @@ func TestManager_Do_LockReleaseFailure(T *testing.T) {
 				test.EqOp(t, int64(1), fn.Calls())
 
 				// Committed under the claim, not run unguarded beside it.
-				record, err := m.store.Get(t.Context(), m.storeKey(testKey))
+				record, err := m.store.Get(t.Context(), m.storeKey(scopeKey("", testKey)))
 				must.NoError(t, err)
 				test.EqOp(t, StateCompleted, record.State)
 
@@ -1550,7 +1551,7 @@ func TestManager_Do_LockReleaseFailure(T *testing.T) {
 				_, err = m.Do(t.Context(), testKey, testFingerprint, fn.run)
 				test.ErrorIs(t, err, workErr)
 
-				_, err = m.store.Get(t.Context(), m.storeKey(testKey))
+				_, err = m.store.Get(t.Context(), m.storeKey(scopeKey("", testKey)))
 				test.ErrorIs(t, err, cache.ErrNotFound)
 			})
 
@@ -1612,5 +1613,57 @@ func TestManager_Close(T *testing.T) {
 
 		test.NoError(t, m.Close())
 		test.SliceEmpty(t, store.CloseCalls())
+	})
+}
+
+func TestManager_Do_principals(T *testing.T) {
+	T.Parallel()
+
+	T.Run("each principal has its own record for a key", func(t *testing.T) {
+		t.Parallel()
+
+		m := newTestManager(t)
+
+		for _, replayed := range []bool{false, true} {
+			for _, principal := range []string{"", "alice", "bob"} {
+				res, err := m.Do(t.Context(), testKey, testFingerprint,
+					newCountingFn("for "+principal).run, WithPrincipal(principal))
+
+				must.NoError(t, err)
+				test.EqOp(t, replayed, res.Replayed)
+				test.EqOp(t, "for "+principal, res.Value.Name)
+			}
+		}
+	})
+
+	// The layout is persisted, so changing it orphans every live record. The
+	// digest is spelled out so that this fails if it moves.
+	T.Run("addresses the store and the locker by principal and key", func(t *testing.T) {
+		t.Parallel()
+
+		const aliceDigest = "2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90"
+
+		var locked []string
+
+		store := newStore(t)
+		locker := &distributedlockmock.ScopedLockerMock{
+			WithLockFunc: func(ctx context.Context, key string, fn func(ctx context.Context) error) error {
+				locked = append(locked, key)
+
+				return fn(ctx)
+			},
+		}
+
+		m, err := NewManager(store, locker, WithKeyPrefix("p:"))
+		must.NoError(t, err)
+
+		_, err = m.Do(t.Context(), testKey, testFingerprint, newCountingFn("x").run, WithPrincipal("alice"))
+		must.NoError(t, err)
+
+		_, err = store.Get(t.Context(), "p:"+aliceDigest+":"+testKey)
+		test.NoError(t, err)
+
+		lockKey := "p:lock:" + aliceDigest + ":" + testKey
+		test.Eq(t, []string{lockKey, lockKey}, locked)
 	})
 }
