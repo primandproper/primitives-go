@@ -105,6 +105,12 @@ func NewMailgunEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 	return e, nil
 }
 
+// isInvalidMessage accepts, for circuitbreaking.Report, the SDK's refusal to send
+// an incomplete message. Mailgun was never asked.
+func isInvalidMessage(err error) bool {
+	return platformerrors.Is(err, mailgun.ErrInvalidMessage)
+}
+
 // SendEmail sends an email.
 func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
 	ctx, op := e.o11y.Begin(ctx)
@@ -132,7 +138,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 
 	_, messageID, err := e.client.Send(ctx, msg)
 	if err != nil {
-		circuitbreaking.Report(e.circuitBreaker, err)
+		circuitbreaking.Report(e.circuitBreaker, err, isInvalidMessage)
 		e.errorCounter.Add(ctx, 1)
 		return op.Error(err, "sending email")
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
+	"github.com/algolia/algoliasearch-client-go/v3/algolia/errs"
 	algoliasearch "github.com/algolia/algoliasearch-client-go/v3/algolia/search"
 	algoliatransport "github.com/algolia/algoliasearch-client-go/v3/algolia/transport"
 	"github.com/shoenig/test"
@@ -440,6 +441,25 @@ func TestIndexManager_Delete(T *testing.T) {
 		test.NoError(t, err)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
 		test.SliceLen(t, 1, cb.SucceededCalls())
+	})
+}
+
+func TestIndexManager_Delete_WithoutAnID(T *testing.T) {
+	T.Parallel()
+
+	T.Run("is not held against algolia, which is never asked", func(t *testing.T) {
+		t.Parallel()
+
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
+			FailedFunc:        func() {},
+		}
+		im := buildTestIndexManagerWithCircuitBreaker(t, cb)
+
+		test.ErrorIs(t, im.Delete(t.Context(), ""), errs.ErrMissingObjectID)
+		test.SliceLen(t, 1, cb.SucceededCalls())
+		test.SliceLen(t, 0, cb.FailedCalls())
 	})
 }
 

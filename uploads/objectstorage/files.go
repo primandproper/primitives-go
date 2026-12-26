@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"mime"
+	"net/http"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
@@ -44,6 +46,43 @@ func isNotFound(err error) bool {
 	return gcerrors.Code(err) == gcerrors.NotFound
 }
 
+// isInvalidArgument accepts, for circuitbreaking.Report, a refusal of what the
+// caller asked for: a key that is not UTF-8, a negative offset or expiry. gocloud
+// makes most of these itself, and one the storage backend makes is an answer.
+func isInvalidArgument(err error) bool {
+	return gcerrors.Code(err) == gcerrors.InvalidArgument
+}
+
+// isContentTypeRefused returns a predicate for circuitbreaking.Report that
+// accepts any error from opening a writer with a malformed content type. gocloud
+// parses it before asking the backend, and returns mime's bare error.
+func isContentTypeRefused(contentType string) func(error) bool {
+	return func(error) bool {
+		if contentType == "" {
+			return false
+		}
+		_, _, err := mime.ParseMediaType(contentType)
+
+		return err != nil
+	}
+}
+
+// isSigningRefused returns a predicate for circuitbreaking.Report that accepts
+// any error from signing with options gocloud turns down before asking the
+// driver. Unlike a bad key or expiry, these carry no gcerrors code.
+func isSigningRefused(opts *blob.SignedURLOptions) func(error) bool {
+	return func(error) bool {
+		switch opts.Method {
+		case http.MethodPut:
+			return false
+		case "", http.MethodGet, http.MethodDelete:
+			return opts.ContentType != ""
+		default:
+			return true
+		}
+	}
+}
+
 // Save writes the contents of r to the object at path.
 func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...uploads.SaveOption) error {
 	ctx, op := u.o11y.Begin(ctx, observability.WithValue(keys.FilenameKey, path))
@@ -69,7 +108,7 @@ func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...u
 	})
 	if err != nil {
 		u.instruments.failed(ctx, opSave, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err)
+		circuitbreaking.Report(u.circuitBreaker, err, isInvalidArgument, isContentTypeRefused(so.ContentType))
 		return op.Error(err, "creating object writer")
 	}
 
@@ -87,7 +126,7 @@ func (u *Uploader) Save(ctx context.Context, path string, r io.Reader, opts ...u
 		if copyErr != nil && ctx.Err() == nil {
 			outcome = copyErr
 		}
-		circuitbreaking.Report(u.circuitBreaker, outcome)
+		circuitbreaking.Report(u.circuitBreaker, outcome, isInvalidArgument)
 		return op.Error(err, "writing object content")
 	}
 
@@ -122,7 +161,7 @@ func (u *Uploader) openRange(ctx context.Context, path string, offset, length in
 	reader, err := u.bucket.NewRangeReader(ctx, path, offset, length, nil)
 	if err != nil {
 		u.instruments.failed(ctx, operation, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound, isInvalidArgument)
 		return nil, op.Error(err, "%s", failureDesc)
 	}
 
@@ -147,7 +186,7 @@ func (u *Uploader) Delete(ctx context.Context, path string) error {
 	err := u.bucket.Delete(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opDelete, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound, isInvalidArgument)
 		return op.Error(err, "deleting object")
 	}
 
@@ -170,7 +209,7 @@ func (u *Uploader) Exists(ctx context.Context, path string) (bool, error) {
 	exists, err := u.bucket.Exists(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opExists, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound, isInvalidArgument)
 		return false, op.Error(err, "checking object existence")
 	}
 
@@ -193,7 +232,7 @@ func (u *Uploader) Attributes(ctx context.Context, path string) (*uploads.Attrib
 	attrs, err := u.bucket.Attributes(ctx, path)
 	if err != nil {
 		u.instruments.failed(ctx, opAttributes, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
+		circuitbreaking.Report(u.circuitBreaker, err, isNotFound, isInvalidArgument)
 		return nil, op.Error(err, "fetching object attributes")
 	}
 
@@ -232,7 +271,7 @@ func (u *Uploader) List(ctx context.Context, prefix string) iter.Seq2[uploads.Ob
 			}
 			if err != nil {
 				u.instruments.failed(spanCtx, opList, startTime)
-				circuitbreaking.Report(u.circuitBreaker, err, isNotFound)
+				circuitbreaking.Report(u.circuitBreaker, err, isNotFound, isInvalidArgument)
 				yield(uploads.ObjectInfo{}, op.Error(err, "listing objects"))
 				return
 			}
@@ -292,7 +331,7 @@ func (u *Uploader) SignedURL(ctx context.Context, path string, opts *uploads.Sig
 	}
 	if err != nil {
 		u.instruments.failed(ctx, opSignedURL, startTime)
-		circuitbreaking.Report(u.circuitBreaker, err)
+		circuitbreaking.Report(u.circuitBreaker, err, isInvalidArgument, isSigningRefused(signOpts))
 		return "", op.Error(err, "signing object URL")
 	}
 

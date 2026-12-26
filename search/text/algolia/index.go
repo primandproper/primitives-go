@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
+	"github.com/algolia/algoliasearch-client-go/v3/algolia/errs"
 	"github.com/algolia/algoliasearch-client-go/v3/algolia/opt"
 )
 
@@ -153,6 +155,12 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	return out, nil
 }
 
+// isMissingObjectID accepts, for circuitbreaking.Report, the SDK's refusal to
+// send a request that names no object. Algolia was never asked.
+func isMissingObjectID(err error) bool {
+	return platformerrors.Is(err, errs.ErrMissingObjectID)
+}
+
 // Delete implements textsearch.Index.
 func (m *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 	ctx, op := m.o11y.Begin(ctx)
@@ -168,7 +176,7 @@ func (m *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 	op.Set(idKey, id)
 
 	if _, err = m.client.DeleteObject(id); err != nil {
-		circuitbreaking.Report(m.circuitBreaker, err)
+		circuitbreaking.Report(m.circuitBreaker, err, isMissingObjectID)
 
 		return op.Error(err, "removing from index")
 	}
