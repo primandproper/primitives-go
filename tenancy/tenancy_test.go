@@ -84,6 +84,14 @@ func TestScope_Validate(t *testing.T) {
 	})
 }
 
+func TestScope_IsZero(t *testing.T) {
+	t.Parallel()
+
+	test.True(t, Scope{}.IsZero())
+	test.False(t, Global().IsZero())
+	test.False(t, Of("acct_1").IsZero())
+}
+
 func TestScope_Equality(t *testing.T) {
 	t.Parallel()
 
@@ -296,8 +304,9 @@ func TestScope_JSON(t *testing.T) {
 
 // codecHolder carries a Scope both ways a consumer's struct does.
 type codecHolder struct {
-	Pointer *Scope `json:"pointer" yaml:"pointer"`
-	Field   Scope  `json:"field"   yaml:"field"`
+	Pointer  *Scope `json:"pointer"           yaml:"pointer"`
+	Field    Scope  `json:"field"             yaml:"field"`
+	Optional Scope  `json:"optional,omitzero" yaml:"optional,omitempty"`
 }
 
 // testCodec encodes and decodes both a bare Scope and one inside a struct.
@@ -389,13 +398,14 @@ func TestScope_Codecs(T *testing.T) {
 					must.NotNil(t, decoded)
 					test.EqOp(t, scope, *decoded)
 
-					encoded, err = codec.encodeHolder(&codecHolder{Field: scope, Pointer: &scope})
+					encoded, err = codec.encodeHolder(&codecHolder{Field: scope, Optional: scope, Pointer: &scope})
 					must.NoError(t, err)
 
 					held, err := codec.decodeHolder(encoded)
 					must.NoError(t, err)
 					must.NotNil(t, held)
 					test.EqOp(t, scope, held.Field)
+					test.EqOp(t, scope, held.Optional)
 
 					if codec.nullIsNil && scope == (Scope{}) {
 						// null is a nil pointer to the decoder, which never asks Scope.
@@ -490,6 +500,28 @@ func TestScope_YAML(t *testing.T) {
 			encoded, err := yaml.Marshal(scope)
 			must.NoError(t, err)
 			test.EqOp(t, expected, string(encoded))
+		}
+	})
+
+	t.Run("omitempty leaves out only the unset scope", func(t *testing.T) {
+		t.Parallel()
+
+		type optional struct {
+			Scope Scope `yaml:"scope,omitempty"`
+		}
+
+		for expected, scope := range map[string]Scope{
+			"{}\n":            {},
+			"scope: \"\"\n":   Global(),
+			"scope: acct_1\n": Of("acct_1"),
+		} {
+			encoded, err := yaml.Marshal(optional{Scope: scope})
+			must.NoError(t, err)
+			test.EqOp(t, expected, string(encoded))
+
+			var decoded optional
+			must.NoError(t, yaml.Unmarshal(encoded, &decoded))
+			test.EqOp(t, scope, decoded.Scope)
 		}
 	})
 

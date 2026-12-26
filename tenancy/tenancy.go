@@ -111,6 +111,15 @@ func (s Scope) IsGlobal() bool {
 	return s.known && s.owner == ""
 }
 
+// IsZero reports whether the scope is unset. Global is not zero.
+//
+// Encoders call it to decide what to leave out: yaml.v3 for omitempty,
+// encoding/json for omitzero. Without it yaml.v3 looks only at exported fields,
+// of which Scope has none, and omits every scope with no error.
+func (s Scope) IsZero() bool {
+	return !s.known
+}
+
 // Owner returns the identifier this scope names, which is what goes in a scope
 // column: the owner's ID, or the empty string for Global.
 //
