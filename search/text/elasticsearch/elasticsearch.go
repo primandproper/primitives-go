@@ -12,6 +12,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -216,13 +217,13 @@ func (sm *IndexManager[T]) ensureIndices(ctx context.Context) error {
 		}()
 		if createRes.IsError() {
 			sm.circuitBreaker.Failed()
-			return observability.PrepareError(errors.New(createRes.String()), op.Span(), "creating index")
+			return observability.PrepareError(errors.New(backenderr.Text(createRes.String())), op.Span(), "creating index")
 		}
 	case res.IsError():
 		// IndicesExists returns 200 (exists) or 404 (missing); anything else (401,
 		// 500, ...) is a real error that must not be mistaken for "index exists".
 		sm.circuitBreaker.Failed()
-		return observability.PrepareError(errors.New(res.String()), op.Span(), "checking index existence")
+		return observability.PrepareError(errors.New(backenderr.Text(res.String())), op.Span(), "checking index existence")
 	}
 
 	sm.circuitBreaker.Succeeded()

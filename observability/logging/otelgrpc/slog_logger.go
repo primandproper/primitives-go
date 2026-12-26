@@ -3,7 +3,7 @@
 //
 // It is the backend for a deployment that wants its logs correlated with its
 // traces in one system rather than scraped from container output. Both
-// destinations always receive the record — stdout is not a fallback for a
+// destinations receive every record at or above the configured level — stdout is not a fallback for a
 // collector that is down — so a collector outage costs the correlated copy and
 // nothing else.
 //
@@ -36,6 +36,7 @@ package otelgrpc
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -84,25 +85,6 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 		return nil, errors.ErrNilInputParameter
 	}
 
-	var level slog.Leveler
-	switch lvl {
-	case logging.DebugLevel:
-		level = slog.LevelDebug
-	case logging.InfoLevel:
-		level = slog.LevelInfo
-	case logging.WarnLevel:
-		level = slog.LevelWarn
-	case logging.ErrorLevel:
-		level = slog.LevelError
-	}
-
-	logHandlers := []slog.Handler{
-		slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-			AddSource: lvl == logging.DebugLevel,
-			Level:     level,
-		}),
-	}
-
 	var loggerProvider *log.LoggerProvider
 
 	if cfg.CollectorEndpoint != "" {
@@ -138,21 +120,40 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 			log.WithAttributeCountLimit(128),
 			log.WithAttributeValueLengthLimit(-1),
 		)
-
-		logHandlers = append(logHandlers, otelslog.NewHandler(
-			serviceName,
-			otelslog.WithLoggerProvider(loggerProvider),
-			otelslog.WithVersion(version.Get().Version),
-			otelslog.WithSource(true),
-		))
 	}
 
-	logger := &Logger{
+	return newLogger(os.Stdout, lvl, serviceName, loggerProvider), nil
+}
+
+// newLogger builds the Logger that writes to out and, if loggerProvider is not nil,
+// exports through it. Both get the records at or above lvl.
+func newLogger(out io.Writer, lvl logging.Level, serviceName string, loggerProvider *log.LoggerProvider) *Logger {
+	level := slogLevel(lvl)
+
+	logHandlers := []slog.Handler{
+		slog.NewJSONHandler(out, &slog.HandlerOptions{
+			AddSource: lvl == logging.DebugLevel,
+			Level:     level,
+		}),
+	}
+
+	if loggerProvider != nil {
+		logHandlers = append(logHandlers, &levelHandler{
+			level: level,
+			// The bridge has no level of its own: it exports whatever it is handed.
+			next: otelslog.NewHandler(
+				serviceName,
+				otelslog.WithLoggerProvider(loggerProvider),
+				otelslog.WithVersion(version.Get().Version),
+				otelslog.WithSource(true),
+			),
+		})
+	}
+
+	return &Logger{
 		logger:         slog.New(slogmulti.Fanout(logHandlers...)),
 		loggerProvider: loggerProvider,
 	}
-
-	return logger, nil
 }
 
 // Shutdown flushes buffered log records and stops the batch processor's exporter

@@ -39,7 +39,9 @@ func Test_renderFilter(T *testing.T) {
 		T.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rendered, err := renderFilter(tc.filter)
+			expr, err := tc.filter.Expression()
+			must.NoError(t, err)
+			rendered, err := renderFilter(expr)
 			must.NoError(t, err)
 			got, err := json.Marshal(rendered)
 			must.NoError(t, err)

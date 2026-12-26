@@ -8,6 +8,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/algolia/algoliasearch-client-go/v3/algolia/errs"
@@ -92,7 +93,7 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 		return nil, op.Error(circuitbreaking.ErrCircuitBroken, "searching index")
 	}
 
-	op.Set(keys.SearchQueryKey, req.Query)
+	op.Set(keys.SearchQueryLengthKey, len(req.Query))
 
 	if req.Query == "" {
 		m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
@@ -127,7 +128,7 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	op.Set("search.page", page).Set("search.hitsPerPage", hitsPerPage)
 
 	res, err := m.client.Search(req.Query, searchOpts...)
-	if err = withContextError(ctx, err); err != nil {
+	if err = withContextError(ctx, err, append(backenderr.FilterStrings(req.Filter), req.Query)...); err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err)
 
 		return nil, op.Error(err, "searching index")
@@ -195,8 +196,39 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 // withContextError adds ctx's error, if it has one, to what the SDK returned. The SDK
 // flattens a cancellation to text, and returns no error at all when the context ends
 // just as a response arrives, even though it has not read that response.
-func withContextError(ctx context.Context, err error) error {
-	return platformerrors.Join(err, ctx.Err())
+//
+// The SDK's own text is bounded and rid of searched on the way.
+func withContextError(ctx context.Context, err error, searched ...string) error {
+	return platformerrors.Join(quoteSDKError(err, searched...), ctx.Err())
+}
+
+// sdkError is an error from the SDK with its text replaced. It answers errors.Is and
+// errors.As for the original but does not unwrap to it, because a logger that prints
+// the whole chain would print the original text.
+type sdkError struct {
+	err  error
+	text string
+}
+
+func (e *sdkError) Error() string { return e.text }
+
+func (e *sdkError) Is(target error) bool { return platformerrors.Is(e.err, target) }
+
+func (e *sdkError) As(target any) bool { return platformerrors.As(e.err, target) }
+
+// quoteSDKError passes err's text through backenderr.Text. The SDK quotes a body it
+// could not decode in full, and a search response repeats the query.
+func quoteSDKError(err error, searched ...string) error {
+	if err == nil {
+		return nil
+	}
+
+	text := backenderr.Text(err.Error(), searched...)
+	if text == err.Error() {
+		return err
+	}
+
+	return &sdkError{err: err, text: text}
 }
 
 // isMissingObjectID accepts, for circuitbreaking.Report, the SDK's refusal to

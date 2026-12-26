@@ -1017,8 +1017,8 @@ func TestQuery(T *testing.T) {
 		test.Eq(t, any(filter), gotBody["filter"])
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey:   im.collection,
-			keys.SearchQueryKey: filter,
+			keys.IndexNameKey:         im.collection,
+			keys.SearchFilterShapeKey: "kind[1]",
 		})
 	})
 

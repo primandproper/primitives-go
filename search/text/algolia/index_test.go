@@ -284,7 +284,7 @@ func TestIndexManager_Search(T *testing.T) {
 		test.SliceLen(t, 1, cb.SucceededCalls())
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.SearchQueryKey: "test query",
+			keys.SearchQueryLengthKey: len("test query"),
 		})
 	})
 
@@ -362,7 +362,7 @@ func TestIndexManager_Search(T *testing.T) {
 
 		// Even though the search failed, the query must still have been observed.
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.SearchQueryKey: "test query",
+			keys.SearchQueryLengthKey: len("test query"),
 		})
 	})
 

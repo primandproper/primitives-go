@@ -19,6 +19,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 
 	"github.com/google/uuid"
@@ -447,10 +448,14 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	}
 	var filter map[string]any
 	if !req.Filter.IsZero() {
-		var filterErr error
-		if filter, filterErr = renderFilter(req.Filter); filterErr != nil {
+		expr, filterErr := req.Filter.Expression()
+		if filterErr != nil {
 			return nil, filterErr
 		}
+		if filter, filterErr = renderFilter(expr); filterErr != nil {
+			return nil, filterErr
+		}
+		op.Set(keys.SearchFilterShapeKey, filterShape(expr))
 	}
 	op.Set(keys.FilterLimitKey, req.TopK)
 	if i.circuitBreaker.CannotProceed() {
@@ -467,7 +472,6 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	}
 	if filter != nil {
 		body["filter"] = filter
-		op.Set(keys.SearchQueryKey, filter)
 	}
 
 	status, respBody, err := i.jsonReq(ctx, http.MethodPost, i.collectionPath("/points/search"), body)
@@ -479,7 +483,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	if status/100 != 2 {
 		i.errCounter.Add(ctx, 1)
 		i.circuitBreaker.Failed()
-		return nil, op.Error(wrapStatusError(status, respBody), "qdrant search request")
+		return nil, op.Error(wrapStatusError(status, respBody, backenderr.FilterStrings(req.Filter)...), "qdrant search request")
 	}
 
 	// Qdrant answered. Failing to decode what it answered with is not evidence
@@ -594,9 +598,10 @@ func (i *IndexManager[T]) jsonReq(ctx context.Context, method, fullURL string, i
 	return resp.StatusCode, body, nil
 }
 
-// wrapStatusError formats a qdrant non-2xx status into a wrapped sentinel error.
-func wrapStatusError(status int, body []byte) error {
-	return platformerrors.Wrapf(ErrUnexpectedStatus, "status=%d body=%s", status, strings.TrimSpace(string(body)))
+// wrapStatusError formats a qdrant non-2xx status into a wrapped sentinel error. What it
+// quotes of the body is bounded, and rid of searched.
+func wrapStatusError(status int, body []byte, searched ...string) error {
+	return platformerrors.Wrapf(ErrUnexpectedStatus, "status=%d body=%s", status, backenderr.Text(string(body), searched...))
 }
 
 func (i *IndexManager[T]) collectionPath(suffix string) string {
