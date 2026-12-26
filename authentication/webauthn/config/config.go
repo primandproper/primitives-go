@@ -71,7 +71,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // NewSessionStore builds the cache-backed ceremony store, and refuses any other
 // provider.
 //
-// A deployment holding ceremony state in SQL calls webauthndbcfg.NewSessionStore
+// A deployment holding ceremony state in SQL calls webauthnsessionscfg.NewSessionStore
 // instead, which selects between that table and this store.
 //
 // The refusal lives here and deliberately not in ValidateWithContext. The
@@ -144,7 +144,7 @@ func newSessionStore(
 // The store is a parameter rather than something this function builds, and that
 // is the seam the tier split runs along — see the package documentation. A
 // caller that wants the store selected for it, from a provider string, calls
-// webauthndbcfg.NewRelyingParty.
+// webauthnsessionscfg.NewRelyingParty.
 //
 // Only the relying party's own configuration is validated, not the Config's
 // Cache block, because the store has already been built by whoever is handing

@@ -2,10 +2,13 @@ package webauthn
 
 import (
 	"context"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-webauthn/webauthn/protocol"
@@ -36,6 +39,10 @@ const (
 	// deployment where the passkey is one factor among others.
 	UserVerificationDiscouraged = string(protocol.VerificationDiscouraged)
 )
+
+// androidOriginPrefix begins the origin an Android app reports. The library
+// matches the whole string byte for byte, so it is accepted as it is.
+const androidOriginPrefix = "android:apk-key-hash:"
 
 // userVerifications are the values UserVerification accepts. The empty string
 // is one of them and means the default.
@@ -84,6 +91,11 @@ type Config struct {
 	// non-default one. At least one is required, and an origin that is missing
 	// here is a login that fails verification rather than one that is merely
 	// unstyled.
+	//
+	// Each is a scheme and a host and nothing else, and the scheme is https
+	// unless the host is localhost or a loopback address. The one other form is
+	// an Android app's origin, "android:apk-key-hash:...", which is matched byte
+	// for byte.
 	RPOrigins []string `env:"ORIGINS" json:"rpOrigins,omitempty" yaml:"rpOrigins,omitempty"`
 
 	// CeremonyTimeout bounds how long a ceremony may take. Zero means
@@ -115,7 +127,9 @@ func (cfg Config) WithDefaults() Config {
 // The three required fields are required by the protocol rather than by taste:
 // go-webauthn refuses to begin a ceremony without an RPID, a display name, or
 // an origin. Checking them here turns "the first passkey registration of the
-// day failed" into a service that did not start.
+// day failed" into a service that did not start. The library checks an origin
+// only for presence, so the shape of each one is checked here, by this package's
+// own rules.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	resolved := cfg.WithDefaults()
 
@@ -126,10 +140,69 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 			return protocol.ValidateRPID(resolved.RPID)
 		})),
 		validation.Field(&resolved.RPDisplayName, validation.Required),
-		validation.Field(&resolved.RPOrigins, validation.Required, validation.Length(1, 0)),
+		validation.Field(&resolved.RPOrigins, validation.Required, validation.Length(1, 0),
+			validation.Each(validation.By(validateOrigin))),
 		validation.Field(&resolved.UserVerification, validation.In(userVerifications...)),
 		validation.Field(&resolved.CeremonyTimeout, validation.Min(time.Duration(0))),
 	)
+}
+
+// validateOrigin reports why an origin could never match one a client sends. The
+// error names the origin as well as the rule, quoted, because stray whitespace is
+// one of the things that breaks one.
+func validateOrigin(value any) error {
+	origin, ok := value.(string)
+	if !ok {
+		return errors.Newf("origin must be a string, got %T", value)
+	}
+
+	if strings.HasPrefix(origin, androidOriginPrefix) {
+		return nil
+	}
+
+	if strings.TrimSpace(origin) != origin {
+		return errors.Newf("origin %q must not have leading or trailing whitespace", origin)
+	}
+
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return errors.Wrapf(err, "origin %q must be a URL", origin)
+	}
+
+	switch {
+	case parsed.Scheme != "https" && parsed.Scheme != "http":
+		return errors.Newf("origin %q must begin with https://, or http:// for a loopback host", origin)
+	case parsed.Hostname() == "":
+		return errors.Newf("origin %q must have a host", origin)
+	case parsed.User != nil:
+		return errors.Newf("origin %q must not have userinfo", origin)
+	case strings.HasSuffix(parsed.Host, ":"):
+		return errors.Newf("origin %q must not have an empty port", origin)
+	case parsed.Path != "" && parsed.Path != "/":
+		return errors.Newf("origin %q must not have a path", origin)
+	case parsed.RawQuery != "" || parsed.ForceQuery:
+		return errors.Newf("origin %q must not have a query", origin)
+	// Looked for in the text, because url.Parse drops an empty fragment.
+	case strings.Contains(origin, "#"):
+		return errors.Newf("origin %q must not have a fragment", origin)
+	case parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()):
+		return errors.Newf("origin %q must use https: browsers offer WebAuthn over http only to localhost "+
+			"and loopback addresses", origin)
+	}
+
+	return nil
+}
+
+// isLoopbackHost reports whether host, without its port, is localhost or a
+// loopback address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	addr, err := netip.ParseAddr(host)
+
+	return err == nil && addr.IsLoopback()
 }
 
 // userVerification normalizes the configured requirement, so that trailing

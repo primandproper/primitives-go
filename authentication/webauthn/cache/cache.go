@@ -25,7 +25,7 @@ finish.
 Consume is a read followed by a delete, not one operation, because the
 cache.Cache seam has nothing that fetches and removes atomically. Two requests
 answering the same challenge in the same instant can therefore both be handed
-the ceremony, where authentication/webauthn/database hands it to exactly one.
+the ceremony, where platform-go's authentication/webauthnsessions hands it to exactly one.
 The window is the microseconds between the two round trips, and what fits in it
 is a replay of an assertion the legitimate user just made — so the practical
 cost is that one authentication may be counted twice, not that a stale

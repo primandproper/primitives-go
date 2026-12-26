@@ -9,29 +9,32 @@
 // by one replica cannot be answered on another, and a fleet running it fails a
 // fraction of registrations and logins while looking configured. A deployment
 // that would rather hold ceremony state in SQL — which is what most should do —
-// calls webauthndbcfg instead; that package selects between this store and the
-// table, and delegates here for the half it does not own.
+// calls platform-go's webauthnsessionscfg instead; that package selects between
+// this store and the table, and delegates here for the half it does not own.
 //
-// # Why there is no Provider field
+// # Why Provider has one value
 //
-// There was one, selecting between a SQL table and a cache, defaulting to the
-// table. It has moved to webauthndbcfg, along with the Database block it gated
-// and the SweepInterval only the table reads.
+// Config.Provider names the ceremony store, and ProviderCache is the only value
+// this package builds. Unset takes it, and NewSessionStore refuses anything
+// else with errors.ErrUnknownProvider.
 //
-// The rule behind the move is the one authorizationcfg and oauth2servercfg
-// record too: the provider string exists because a second implementation exists,
-// so it belongs with the implementation that created the choice. Take the table
-// away and there is one store left to build, which is nothing to select between.
+// The choice between a cache and a SQL table is made in platform-go, by
+// authentication/webauthnsessions/config (webauthnsessionscfg), which owns the
+// Database block and the SweepInterval only the table reads. A provider string
+// that selects between two stores belongs with the implementation that created
+// the choice, and the table is that implementation: nothing in this module owns
+// one, and this module never imports platform-go.
 //
-// The move was forced rather than chosen. authentication/webauthn is a protocol
-// engine and leaves for primitives-go; authentication/webauthn/database owns the
-// ceremony table and stays. A config that dispatched on a provider string named
-// both, so it could travel with neither.
+// The field is declared here all the same, so that the PROVIDER variable is read
+// by somebody. Without it, a deployment that set PROVIDER=database and wired
+// this package would get a cache and no word about it. The refusal is in
+// NewSessionStore rather than in ValidateWithContext because webauthnsessionscfg
+// embeds this Config and validates it first, so a validation rule here would
+// fail every SQL deployment.
 //
-// Note what did not move: the default. That the table is the default, and why —
-// between a loud failure and a quiet one, the loud one — is a property of the
-// choice, so it lives with the choice, in webauthndbcfg. A deployment reaching
-// this package directly has said it wants the cache.
+// The defaults differ, deliberately. webauthnsessionscfg defaults to the table,
+// because between a loud failure and a quiet one it prefers the loud one. A
+// deployment reaching this package directly has said it wants the cache.
 //
 // # Why NewRelyingParty takes a store
 //
@@ -41,7 +44,7 @@
 // store crosses nothing, and a constructor that builds one by dispatching on a
 // provider string names every package it might build from.
 //
-// Both shapes are still available. webauthndbcfg.NewRelyingParty takes the
+// Both shapes are still available. webauthnsessionscfg.NewRelyingParty takes the
 // client and does the selecting, so a caller wiring the common case writes what
 // it wrote before.
 //
