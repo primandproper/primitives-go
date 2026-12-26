@@ -441,14 +441,15 @@ func (s *Server) refreshRotationError(
 }
 
 // revokeFamily revokes a token family and records why, reporting how many
-// records went with it.
+// records went with it and whether the store could be written.
 //
-// Best-effort by design: the caller is refusing the request either way, and a
-// store that cannot write leaves a family live that should not be — which is
-// worth a recorded error and not worth turning a 400 into a 500 the client
-// would retry. The count is zero both for a family that was already gone and
-// for a store that could not be written, which is what /revoke's observer has
-// to tell a real revocation from a no-op.
+// Best-effort for the token endpoint, which ignores both results: it is
+// refusing the request either way, and a store that cannot write leaves a
+// family live that should not be — which is worth a recorded error and not
+// worth turning a 400 into a 500 the client would retry. /revoke reads both.
+// The count is zero for a family that was already gone and for a failed write
+// alike, which is what its observer needs to tell a real revocation from a
+// no-op; ok is false only for the failed write, which it answers with a 503.
 //
 // familyStarted is when the family was first issued, or the zero time when the
 // caller does not know; it decides how long the store remembers the
@@ -459,23 +460,24 @@ func (s *Server) revokeFamily(
 	familyID string,
 	familyStarted time.Time,
 	reason string,
-) int64 {
+) (count int64, ok bool) {
 	if familyID == "" {
-		return 0
+		return 0, true
 	}
 
 	revoked, err := s.store.RevokeFamily(ctx, familyID, s.revocationDeadline(familyStarted))
 	if err != nil {
 		op.Acknowledge(err, "revoking token family after %s", reason)
 
-		return 0
+		// A family the store does not have holds nothing left to revoke.
+		return 0, stderrors.Is(err, ErrNotFound)
 	}
 
 	s.revocations.Add(ctx, revoked)
 	op.Set(familyIDKey, familyID).Set(revokedKey, revoked)
 	op.Logger().WithValue(familyIDKey, familyID).WithValue(revokedKey, revoked).Info(reason)
 
-	return revoked
+	return revoked, true
 }
 
 // handleCodeReplay revokes what a twice-presented authorization code issued,

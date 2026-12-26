@@ -426,12 +426,17 @@ func readBody(t *testing.T, res *http.Response) string {
 func (h *harness) revoke(clientID, secret, token, hint string) int {
 	h.t.Helper()
 
+	return h.revokeResponse(clientID, secret, token, hint).StatusCode
+}
+
+// revokeResponse is revoke for a test that reads more than the status.
+func (h *harness) revokeResponse(clientID, secret, token, hint string) *http.Response {
+	h.t.Helper()
+
 	form := url.Values{"token": {token}, "client_id": {clientID}, "client_secret": {secret}}
 	if hint != "" {
 		form.Set("token_type_hint", hint)
 	}
 
-	res := h.do(http.MethodPost, oauth2server.PathRevoke, formContentType, strings.NewReader(form.Encode()))
-
-	return res.StatusCode
+	return h.do(http.MethodPost, oauth2server.PathRevoke, formContentType, strings.NewReader(form.Encode()))
 }
