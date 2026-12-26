@@ -1,21 +1,19 @@
-// Package tokenscfg selects and builds a tokens.Issuer from configuration:
-// either the JWT signer or the PASETO one.
+// Package tokenscfg selects and builds a tokens.IssuerVerifier from
+// configuration: either the JWT issuer or the PASETO one.
 //
-// The signing key is supplied base64-encoded and checked by its decoded length
-// rather than merely for being present, because 32 bytes is what both signers
-// need. A key that satisfied a Required rule here and was then refused by the
-// signer is the failure that buys.
+// CurrentKeyID names the key new tokens are minted under. The keys themselves are
+// not configuration: they are passed to NewTokenIssuer as a tokens.Keyset, so
+// they come from a secret store rather than a config file. Rotating a key means
+// adding one to the keyset and then changing CurrentKeyID; see the tokens package.
 package tokenscfg
 
 import (
 	"context"
-	"encoding/base64"
 	"slices"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
 	"github.com/primandproper/primitives-go/v3/authentication/tokens/jwt"
 	"github.com/primandproper/primitives-go/v3/authentication/tokens/paseto"
-	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
 
@@ -32,10 +30,14 @@ const (
 type (
 	// Config is the configuration structure.
 	Config struct {
-		Provider                string        `env:"PROVIDER"    json:"provider,omitempty"               yaml:"provider,omitempty"`
-		Issuer                  string        `env:"ISSUER"      json:"issuer,omitempty"                 yaml:"issuer,omitempty"`
-		Audience                string        `env:"AUDIENCE"    json:"audience,omitempty"               yaml:"audience,omitempty"`
-		Base64EncodedSigningKey config.Secret `env:"SIGNING_KEY" json:"base64EncodedSigningKey,omitzero" yaml:"base64EncodedSigningKey,omitempty"`
+		Provider string `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
+		Issuer   string `env:"ISSUER"   json:"issuer,omitempty"   yaml:"issuer,omitempty"`
+		Audience string `env:"AUDIENCE" json:"audience,omitempty" yaml:"audience,omitempty"`
+		// CurrentKeyID names the key new tokens are minted under. It has to be
+		// one of the keys supplied to NewTokenIssuer, and it is required:
+		// rotation works by changing this value, so there is no sensible default
+		// and inferring one would make the choice invisible.
+		CurrentKeyID string `env:"CURRENT_KEY_ID" json:"currentKeyID,omitempty" yaml:"currentKeyID,omitempty"`
 	}
 )
 
@@ -43,8 +45,10 @@ type (
 // NewTokenIssuer both read it.
 var providers = []string{ProviderJWT, ProviderPASETO}
 
-// signingKeyLength is how many bytes both signers need, and is fixed by the
-// algorithms rather than chosen here.
+// signingKeyLength is how many bytes every key must be, whichever provider is
+// configured. PASETO takes nothing else. JWT would accept a longer key, and
+// holding it to the same length is what lets a deployment change provider without
+// changing keys.
 const signingKeyLength = 32
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -65,45 +69,29 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		})),
 		validation.Field(&cfg.Issuer, validation.Required),
 		validation.Field(&cfg.Audience, validation.Required),
-		// Checked as a decoded length rather than as a non-empty string,
-		// because that is what both signers need and what NewTokenIssuer
-		// refuses without. A key that was Required here and the wrong size
-		// there passed config validation and failed to build.
-		validation.Field(&cfg.Base64EncodedSigningKey, validation.Required, validation.By(func(any) error {
-			key, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey.Reveal())
-			if err != nil {
-				return errors.Wrap(err, "decoding the signing key")
-			}
-
-			if len(key) != signingKeyLength {
-				return errors.Newf("signing key must decode to %d bytes, got %d", signingKeyLength, len(key))
-			}
-
-			return nil
-		})),
+		validation.Field(&cfg.CurrentKeyID, validation.Required),
 	)
 }
 
-// NewTokenIssuer provides a token issuer.
+// NewTokenIssuer builds the configured issuer over keys, minting under
+// cfg.CurrentKeyID and verifying under any of them. Every key in keys must be 32
+// bytes, not only the current one.
 //
 // It takes a context so that the config it is handed goes through the same
-// ValidateWithContext a composition root would run — the issuer, audience and
-// signing key are what every token carries, and none of those rules were
-// reachable from here before.
+// ValidateWithContext a composition root would run.
 //
 // Each provider is built into a variable and returned only once its error is
 // known to be nil. The provider constructors return their own concrete types,
-// so returning one straight through would convert a nil *jwt.Signer into a
-// non-nil tokens.Issuer on the error path, and a caller testing the result against
-// nil would find an issuer that panics on first use.
+// so returning one straight through would convert a nil *jwt.Issuer into a
+// non-nil tokens.IssuerVerifier on the error path, and a caller testing the
+// result against nil would find an issuer that panics on first use.
 //
 // It is a free function and not also a method on Config, and it lives here
 // beside the config rather than in do.go: a DI file registers what a package
 // builds, it does not hold the building. Two exported names for one behavior
 // is two places for a caller to read a different contract.
-func NewTokenIssuer(ctx context.Context, cfg *Config, opts ...Option) (tokens.Issuer, error) {
+func NewTokenIssuer(ctx context.Context, cfg *Config, keys tokens.Keyset, opts ...Option) (tokens.IssuerVerifier, error) {
 	o := newOptions(opts)
-	logger, tracerProvider := o.logger, o.tracerProvider
 
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter
@@ -118,27 +106,46 @@ func NewTokenIssuer(ctx context.Context, cfg *Config, opts ...Option) (tokens.Is
 		return nil, errors.Wrap(err, "validating token issuer config")
 	}
 
-	// Cannot fail: validation decoded the same string and checked its length.
-	decryptedSigningKey, err := base64.URLEncoding.DecodeString(cfg.Base64EncodedSigningKey.Reveal())
-	if err != nil {
-		return nil, errors.Wrap(err, "decoding the token signing key")
+	for id, material := range keys {
+		if len(material) != signingKeyLength {
+			return nil, errors.Wrapf(errors.ErrUnrecognizedInputValue,
+				"token signing key %q is %d bytes, must be %d", id, len(material), signingKeyLength)
+		}
 	}
+
+	current := tokens.KeyID(cfg.CurrentKeyID)
 
 	switch provider {
 	case ProviderJWT:
-		signer, signerErr := jwt.NewSigner(cfg.Issuer, cfg.Audience, decryptedSigningKey, jwt.WithLogger(logger), jwt.WithTracerProvider(tracerProvider))
-		if signerErr != nil {
-			return nil, signerErr
+		issuer, issuerErr := jwt.NewIssuer(
+			cfg.Issuer,
+			cfg.Audience,
+			current,
+			keys,
+			jwt.WithLogger(o.logger),
+			jwt.WithTracerProvider(o.tracerProvider),
+			jwt.WithMetricsProvider(o.metricsProvider),
+		)
+		if issuerErr != nil {
+			return nil, issuerErr
 		}
 
-		return signer, nil
+		return issuer, nil
 	case ProviderPASETO:
-		signer, signerErr := paseto.NewSigner(cfg.Issuer, cfg.Audience, decryptedSigningKey, paseto.WithLogger(logger), paseto.WithTracerProvider(tracerProvider))
-		if signerErr != nil {
-			return nil, signerErr
+		issuer, issuerErr := paseto.NewIssuer(
+			cfg.Issuer,
+			cfg.Audience,
+			current,
+			keys,
+			paseto.WithLogger(o.logger),
+			paseto.WithTracerProvider(o.tracerProvider),
+			paseto.WithMetricsProvider(o.metricsProvider),
+		)
+		if issuerErr != nil {
+			return nil, issuerErr
 		}
 
-		return signer, nil
+		return issuer, nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "token issuer provider %q", cfg.Provider)
 	}

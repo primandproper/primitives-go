@@ -1,12 +1,14 @@
 package jwt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens/internal/keyring"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -16,51 +18,73 @@ import (
 )
 
 const (
-	name = "jwt_signer"
+	name = "jwt_issuer"
+
+	// keyIDHeader is the RFC 7515 header parameter naming the signing key.
+	keyIDHeader = "kid"
+
+	// minSigningKeyLength is the shortest key RFC 7518 section 3.2 allows for
+	// HS256: as long as the hash it is used with.
+	minSigningKeyLength = 32
 )
 
-var _ tokens.Issuer = (*Signer)(nil)
+var _ tokens.IssuerVerifier = (*Issuer)(nil)
 
 type (
-	// Signer is the JWT tokens.Issuer implementation. It is exported, and returned
-	// by NewSigner, so a caller who has chosen JWT can depend on that choice rather
-	// than on the interface every token format shares.
-	Signer struct {
-		o11y       observability.Observer
-		issuer     string
-		audience   string
-		signingKey []byte
+	// Issuer is the JWT tokens.IssuerVerifier implementation. It is exported, and
+	// returned by NewIssuer, so a caller who has chosen JWT can depend on that
+	// choice rather than on the interface every token format shares.
+	Issuer struct {
+		o11y     observability.Observer
+		ring     *keyring.Ring[[]byte]
+		issuer   string
+		audience string
 	}
 )
 
-// NewSigner builds a JWT-backed tokens.Issuer.
+// NewIssuer builds a JWT-backed tokens.IssuerVerifier that mints under current
+// and verifies under any key in keyset.
 //
-// An empty signingKey is rejected rather than accepted: HS256 will happily mint
-// and verify tokens under a zero-length HMAC key, so anyone who knows the
-// algorithm can forge one.
-func NewSigner(issuer, audience string, signingKey []byte, opts ...Option) (*Signer, error) {
-	if len(signingKey) == 0 {
+// current has to name one of them. Every key must be at least 32 bytes, not only
+// the current one: HS256 will happily mint and verify tokens under a short or
+// zero-length HMAC key, and anyone who guesses it can forge one.
+func NewIssuer(issuer, audience string, current tokens.KeyID, keyset tokens.Keyset, opts ...Option) (*Issuer, error) {
+	o := newOptions(opts)
+
+	ring, err := keyring.New(name, current, keyset, newKey, o.metricsProvider)
+	if err != nil {
+		return nil, platformerrors.Wrap(err, "building JWT keyring")
+	}
+
+	return &Issuer{
+		issuer:   issuer,
+		audience: audience,
+		ring:     ring,
+		o11y:     observability.NewObserver(name, o.logger, o.tracerProvider),
+	}, nil
+}
+
+// newKey checks one key's length and copies it, so that a caller who clears or
+// reuses the slice afterwards does not change what tokens are signed with.
+func newKey(material tokens.SigningKey) ([]byte, error) {
+	if len(material) == 0 {
 		return nil, platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "JWT signing key")
 	}
 
-	o := newOptions(opts)
-
-	s := &Signer{
-		issuer:     issuer,
-		audience:   audience,
-		signingKey: signingKey,
-		o11y:       observability.NewObserver(name, o.logger, o.tracerProvider),
+	if len(material) < minSigningKeyLength {
+		return nil, platformerrors.Wrapf(platformerrors.ErrUnrecognizedInputValue,
+			"JWT signing key is %d bytes, must be at least %d", len(material), minSigningKeyLength)
 	}
 
-	return s, nil
+	return bytes.Clone(material), nil
 }
 
 // IssueToken issues a new JSON web token. The issuer owns the standard claims
 // (exp, nbf, iat, aud, iss, sub, jti); callers supply any application-specific
 // claims via extraClaims. Passing a reserved-claim key in extraClaims returns
 // ErrReservedClaim.
-func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (tokenStr, jti string, err error) {
-	_, op := s.o11y.Begin(ctx)
+func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (tokenStr, jti string, err error) {
+	_, op := i.o11y.Begin(ctx)
 	defer op.End()
 
 	if expiry <= 0 {
@@ -70,8 +94,8 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	jti = identifiers.New()
 
 	op.Set(keys.UserIDKey, subject).
-		Set("token.issuer", s.issuer).
-		Set("token.audience", s.audience).
+		Set("token.issuer", i.issuer).
+		Set("token.audience", i.audience).
 		Set("token.jti", jti).
 		Set("token.ttl", expiry.String())
 
@@ -79,8 +103,8 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		"exp": jwt.NewNumericDate(time.Now().Add(expiry).UTC()),           /* expiration time */
 		"nbf": jwt.NewNumericDate(time.Now().Add(-1 * time.Minute).UTC()), /* not before */
 		"iat": jwt.NewNumericDate(time.Now().UTC()),                       /* issued at */
-		"aud": s.audience,                                                 /* audience, i.e. server address */
-		"iss": s.issuer,                                                   /* issuer */
+		"aud": i.audience,                                                 /* audience, i.e. server address */
+		"iss": i.issuer,                                                   /* issuer */
 		"sub": subject,                                                    /* subject */
 		"jti": jti,                                                        /* JWT ID */
 	}
@@ -91,9 +115,13 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		claims[k] = v
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	key := i.ring.Current()
+	op.Set(keyring.IDAttribute, string(key.ID))
 
-	tokenStr, err = token.SignedString(s.signingKey)
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	token.Header[keyIDHeader] = string(key.ID)
+
+	tokenStr, err = token.SignedString(key.Material)
 	if err != nil {
 		return "", "", err
 	}
@@ -102,47 +130,70 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 }
 
 // ParseToken parses and verifies a JWT and returns its claims.
-func (s *Signer) ParseToken(ctx context.Context, tokenString string) (tokens.Claims, error) {
-	_, op := s.o11y.Begin(ctx)
+//
+// The key is the one the token's kid header names. A token with no kid, or one
+// naming a key that is not held, returns tokens.ErrUnknownKeyID.
+func (i *Issuer) ParseToken(ctx context.Context, tokenString string) (tokens.Claims, error) {
+	ctx, op := i.o11y.Begin(ctx)
 	defer op.End()
+	defer op.Time(ctx, nil, i.ring.Latency())()
 
-	parsedToken, err := s.parseToken(tokenString)
+	claims, key, err := i.parseToken(tokenString)
+	i.ring.CountParse(ctx, key, err)
+
+	if key != nil {
+		op.Set(keyring.IDAttribute, string(key.ID))
+	}
+
 	if err != nil {
 		return nil, op.Error(err, "parsing JWT")
 	}
 
-	mapClaims, ok := parsedToken.Claims.(jwt.MapClaims)
-	if !ok {
-		return nil, op.Error(fmt.Errorf("unexpected JWT claims type %T", parsedToken.Claims), "asserting JWT claims type")
-	}
-
-	return jwtClaims{inner: mapClaims}, nil
+	return jwtClaims{inner: claims}, nil
 }
 
-func (s *Signer) parseToken(tokenString string) (*jwt.Token, error) {
-	parsedToken, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
+// parseToken returns the key the token named alongside the outcome. The key is
+// nil when none was selected, and is returned on failure too.
+func (i *Issuer) parseToken(tokenString string) (jwt.MapClaims, *keyring.Key[[]byte], error) {
+	var (
+		claims = jwt.MapClaims{}
+		key    *keyring.Key[[]byte]
+	)
+
+	_, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		return s.signingKey, nil
+
+		keyID, ok := token.Header[keyIDHeader].(string)
+		if !ok {
+			return nil, tokens.ErrUnknownKeyID
+		}
+
+		var err error
+		if key, err = i.ring.Select(tokens.KeyID(keyID)); err != nil {
+			return nil, err
+		}
+
+		return key.Material, nil
 	},
-		jwt.WithAudience(s.audience),
-		jwt.WithIssuer(s.issuer),
+		jwt.WithAudience(i.audience),
+		jwt.WithIssuer(i.issuer),
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
-		return nil, mapParseError(err)
+		return nil, key, mapParseError(err)
 	}
 
-	return parsedToken, nil
+	return claims, key, nil
 }
 
 // mapParseError translates golang-jwt's sentinels to the tokens package's.
 //
-// The Issuer interface promises provider-independent errors: a refresh flow
+// The Verifier interface promises provider-independent errors: a refresh flow
 // that branches on tokens.ErrTokenExpired must keep working when a deployment
 // switches from JWT to PASETO, which the design calls a safe change. Without
-// this the JWT signer returned jwt.ErrTokenExpired and the PASETO signer
+// this the JWT issuer returned jwt.ErrTokenExpired and the PASETO issuer
 // returned tokens.ErrTokenExpired, so that branch silently stopped matching.
 //
 // The original error is wrapped, not discarded, so the provider's own detail is

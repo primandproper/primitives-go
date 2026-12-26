@@ -2,17 +2,19 @@ package paseto
 
 import (
 	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
-// Option configures the signer this package constructs. The zero
-// configuration works: an absent logger logs nowhere and an absent tracer
-// provider traces nowhere.
+// Option configures the issuer this package constructs. The zero
+// configuration works: an absent logger logs nowhere, an absent tracer provider
+// traces nowhere, and an absent metrics provider records nothing.
 type Option func(*options)
 
 type options struct {
-	logger         logging.Logger
-	tracerProvider tracing.Provider
+	logger          logging.Logger
+	tracerProvider  tracing.Provider
+	metricsProvider metrics.Provider
 }
 
 func newOptions(opts []Option) *options {
@@ -35,4 +37,11 @@ func WithLogger(logger logging.Logger) Option {
 // operation.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
+}
+
+// WithMetricsProvider attaches a metrics provider, enabling the per-key parse
+// counters. Without one there is no way to see whether tokens minted under an old
+// key are still arriving.
+func WithMetricsProvider(metricsProvider metrics.Provider) Option {
+	return func(o *options) { o.metricsProvider = metricsProvider }
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens/internal/keyring"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -17,67 +18,73 @@ import (
 )
 
 const (
-	name = "paseto_signer"
+	name = "paseto_issuer"
 
 	// signingKeyLength is what v4.local takes, and is fixed by the protocol
 	// rather than chosen here.
 	signingKeyLength = 32
 )
 
-var _ tokens.Issuer = (*Signer)(nil)
+var _ tokens.IssuerVerifier = (*Issuer)(nil)
 
 type (
-	// Signer is the PASETO tokens.Issuer implementation. It is exported, and
-	// returned by NewSigner, so a caller who has chosen PASETO can depend on that
-	// choice rather than on the interface every token format shares.
-	Signer struct {
+	// Issuer is the PASETO tokens.IssuerVerifier implementation. It is exported,
+	// and returned by NewIssuer, so a caller who has chosen PASETO can depend on
+	// that choice rather than on the interface every token format shares.
+	Issuer struct {
 		o11y     observability.Observer
+		ring     *keyring.Ring[paseto.V4SymmetricKey]
 		issuer   string
 		audience string
 
 		// implicit is the implicit assertion every token is minted and parsed
 		// under; see implicitAssertion.
-		implicit   []byte
-		signingKey paseto.V4SymmetricKey
+		implicit []byte
 	}
 )
 
-// NewSigner builds a PASETO-backed tokens.Issuer.
+// NewIssuer builds a PASETO-backed tokens.IssuerVerifier that mints under current
+// and parses under any key in keyset.
 //
-// An empty signingKey is rejected: a zero-length key is not a secret, and the
-// tokens minted under one are forgeable by anyone who notices.
-//
-// Any other length is rejected too, because a v4.local key is exactly 32 bytes,
-// and a startup mistake belongs at startup rather than in the first request that
-// needed a token.
-func NewSigner(issuer, audience string, signingKey []byte, opts ...Option) (*Signer, error) {
-	if len(signingKey) == 0 {
-		return nil, platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "PASETO signing key")
+// current has to name one of them. Every key must be exactly 32 bytes, not only
+// the current one, because that is what a v4.local key is, and a startup mistake
+// belongs at startup rather than in the first request that needed the key.
+func NewIssuer(issuer, audience string, current tokens.KeyID, keyset tokens.Keyset, opts ...Option) (*Issuer, error) {
+	o := newOptions(opts)
+
+	ring, err := keyring.New(name, current, keyset, newKey, o.metricsProvider)
+	if err != nil {
+		return nil, platformerrors.Wrap(err, "building PASETO keyring")
 	}
 
-	if len(signingKey) != signingKeyLength {
-		return nil, platformerrors.Wrapf(platformerrors.ErrUnrecognizedInputValue,
-			"PASETO signing key is %d bytes, must be %d", len(signingKey), signingKeyLength)
+	return &Issuer{
+		issuer:   issuer,
+		audience: audience,
+		implicit: implicitAssertion(issuer, audience),
+		ring:     ring,
+		o11y:     observability.NewObserver(name, o.logger, o.tracerProvider),
+	}, nil
+}
+
+// newKey checks one key's length and converts it to the library's type.
+func newKey(material tokens.SigningKey) (paseto.V4SymmetricKey, error) {
+	if len(material) == 0 {
+		return paseto.V4SymmetricKey{}, platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "PASETO signing key")
+	}
+
+	if len(material) != signingKeyLength {
+		return paseto.V4SymmetricKey{}, platformerrors.Wrapf(platformerrors.ErrUnrecognizedInputValue,
+			"PASETO signing key is %d bytes, must be %d", len(material), signingKeyLength)
 	}
 
 	// On error the library returns a random key beside it, which would mint
 	// tokens nothing else can read. Never use the key without checking.
-	key, err := paseto.V4SymmetricKeyFromBytes(signingKey)
+	key, err := paseto.V4SymmetricKeyFromBytes(material)
 	if err != nil {
-		return nil, platformerrors.Wrap(err, "building PASETO signing key")
+		return paseto.V4SymmetricKey{}, platformerrors.Wrap(err, "building PASETO signing key")
 	}
 
-	o := newOptions(opts)
-
-	s := &Signer{
-		issuer:     issuer,
-		audience:   audience,
-		implicit:   implicitAssertion(issuer, audience),
-		signingKey: key,
-		o11y:       observability.NewObserver(name, o.logger, o.tracerProvider),
-	}
-
-	return s, nil
+	return key, nil
 }
 
 // implicitAssertion encodes the issuer and audience as the data v4.local
@@ -103,8 +110,8 @@ func implicitAssertion(issuer, audience string) []byte {
 // (exp, nbf, iat, aud, iss, sub, jti); callers supply any application-specific
 // claims via extraClaims. Passing a reserved-claim key in extraClaims returns
 // ErrReservedClaim.
-func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (tokenStr, jti string, err error) {
-	_, op := s.o11y.Begin(ctx)
+func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (tokenStr, jti string, err error) {
+	_, op := i.o11y.Begin(ctx)
 	defer op.End()
 
 	if expiry <= 0 {
@@ -114,14 +121,14 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	jti = identifiers.New()
 
 	op.Set(keys.UserIDKey, subject).
-		Set("token.issuer", s.issuer).
-		Set("token.audience", s.audience).
+		Set("token.issuer", i.issuer).
+		Set("token.audience", i.audience).
 		Set("token.jti", jti).
 		Set("token.ttl", expiry.String())
 
 	payload := map[string]any{
-		"aud": s.audience,
-		"iss": s.issuer,
+		"aud": i.audience,
+		"iss": i.issuer,
 		"jti": jti,
 		"sub": subject,
 		"iat": time.Now().UTC(),
@@ -142,15 +149,33 @@ func (s *Signer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 		}
 	}
 
-	return token.V4Encrypt(s.signingKey, s.implicit), jti, nil
+	key := i.ring.Current()
+	op.Set(keyring.IDAttribute, string(key.ID))
+
+	token.SetFooter([]byte(key.ID))
+
+	return token.V4Encrypt(key.Material, i.implicit), jti, nil
 }
 
 // ParseToken parses and decrypts a PASETO token and returns its claims.
-func (s *Signer) ParseToken(ctx context.Context, providedToken string) (tokens.Claims, error) {
-	_, op := s.o11y.Begin(ctx)
+//
+// The key is the one the token's footer names. A token with no footer, or one
+// naming a key that is not held, returns tokens.ErrUnknownKeyID.
+func (i *Issuer) ParseToken(ctx context.Context, providedToken string) (tokens.Claims, error) {
+	ctx, op := i.o11y.Begin(ctx)
 	defer op.End()
+	defer op.Time(ctx, nil, i.ring.Latency())()
 
-	parsed, err := s.decryptToken(op, providedToken)
+	var parsed map[string]any
+
+	key, err := i.selectKey(op, providedToken)
+	if err == nil {
+		op.Set(keyring.IDAttribute, string(key.ID))
+		parsed, err = i.decryptToken(op, key.Material, providedToken)
+	}
+
+	i.ring.CountParse(ctx, key, err)
+
 	if err != nil {
 		return nil, err
 	}
@@ -158,10 +183,28 @@ func (s *Signer) ParseToken(ctx context.Context, providedToken string) (tokens.C
 	return pasetoClaims(parsed), nil
 }
 
-func (s *Signer) decryptToken(op observability.Operation, providedToken string) (map[string]any, error) {
+// selectKey finds the key a token's footer names.
+//
+// The footer is not authenticated yet, so it is used to choose a key and for
+// nothing else. decryptToken authenticates it along with the rest of the token.
+func (i *Issuer) selectKey(op observability.Operation, providedToken string) (*keyring.Key[paseto.V4SymmetricKey], error) {
+	footer, err := paseto.NewParserWithoutExpiryCheck().UnsafeParseFooter(paseto.V4Local, providedToken)
+	if err != nil {
+		return nil, op.Error(err, "parsing PASETO token")
+	}
+
+	key, err := i.ring.Select(tokens.KeyID(footer))
+	if err != nil {
+		return nil, op.Error(err, "selecting PASETO token key")
+	}
+
+	return key, nil
+}
+
+func (i *Issuer) decryptToken(op observability.Operation, key paseto.V4SymmetricKey, providedToken string) (map[string]any, error) {
 	// No parser rules: the library's own check only exp by default and report
 	// its errors rather than the tokens sentinels.
-	token, err := paseto.NewParserWithoutExpiryCheck().ParseV4Local(s.signingKey, providedToken, s.implicit)
+	token, err := paseto.NewParserWithoutExpiryCheck().ParseV4Local(key, providedToken, i.implicit)
 	if err != nil {
 		return nil, op.Error(err, "parsing PASETO token")
 	}
@@ -191,11 +234,11 @@ func (s *Signer) decryptToken(op observability.Operation, providedToken string) 
 		return nil, op.Error(tokens.ErrTokenNotYetValid, "validating PASETO token")
 	}
 
-	if aud, ok := parsedToken["aud"].(string); !ok || aud != s.audience {
+	if aud, ok := parsedToken["aud"].(string); !ok || aud != i.audience {
 		return nil, op.Error(tokens.ErrInvalidAudience, "validating PASETO token")
 	}
 
-	if iss, ok := parsedToken["iss"].(string); !ok || iss != s.issuer {
+	if iss, ok := parsedToken["iss"].(string); !ok || iss != i.issuer {
 		return nil, op.Error(tokens.ErrInvalidIssuer, "validating PASETO token")
 	}
 

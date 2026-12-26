@@ -4,11 +4,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+
 	"github.com/shoenig/test/must"
 )
 
-func BenchmarkJWTSigner(b *testing.B) {
-	s, err := NewSigner("platform-bench", "bench", []byte("HEREISA32CHARSECRETWHICHISMADEUP"))
+func BenchmarkJWTIssuer(b *testing.B) {
+	s, err := NewIssuer("platform-bench", "bench", exampleKeyID, tokens.Keyset{exampleKeyID: []byte("HEREISA32CHARSECRETWHICHISMADEUP")})
 	must.NoError(b, err)
 
 	ctx := b.Context()

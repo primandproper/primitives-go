@@ -32,7 +32,7 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 
 		RegisterTokenIssuer(i)
 
-		_, err := do.Invoke[tokens.Issuer](i)
+		_, err := do.Invoke[tokens.IssuerVerifier](i)
 		must.Error(t, err)
 		test.ErrorIs(t, err, errBuild)
 	})

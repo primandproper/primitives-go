@@ -114,7 +114,7 @@ var configTypes = []conformanceCase{
 	{zero: analyticsposthogpkg.Config{}, operatorRequired: "the API key is a credential"},
 	{zero: analyticssegmentpkg.Config{}, operatorRequired: "the API token is a credential"},
 	{zero: authenticationoauth2serverconfigpkg.Config{}},
-	{zero: authenticationtokensconfigpkg.Config{}, operatorRequired: "the signing key, issuer and audience are the deployment's own"},
+	{zero: authenticationtokensconfigpkg.Config{}, operatorRequired: "the current key ID, issuer and audience are the deployment's own"},
 	{zero: authenticationwebauthnpkg.Config{}, operatorRequired: "the relying party is the deployment's own domain"},
 	{zero: authenticationwebauthnconfigpkg.Config{}, operatorRequired: "the relying party and the session cache provider are the deployment's own"},
 	{zero: authorizationconfigpkg.Config{}},
