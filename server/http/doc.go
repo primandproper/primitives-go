@@ -16,9 +16,10 @@ it serves.
 
 	return server.Serve(ctx)
 
-Serve blocks until Shutdown is called or ctx is done, and reports a bind failure
-as an error rather than panicking through a hard-wired panicker: a library
-cannot decide that a port already in use should take the host process down.
+Serve blocks until Shutdown is called or ctx is done, draining in-flight requests
+before it returns in the second case. It reports a bind failure as an error
+rather than panicking through a hard-wired panicker: a library cannot decide that
+a port already in use should take the host process down.
 [github.com/primandproper/primitives-go/v3/server/grpc] is the sibling, and the
 options the two share are spelled the same way in both.
 
@@ -72,6 +73,12 @@ version. A server behind a TLS-terminating proxy is not the one doing the key
 exchange, and none of this reaches it. server/grpc serves on the same policy.
 
 # Shutdown
+
+There are two ways to stop the server. Cancelling Serve's context drains
+in-flight requests for up to Config.ShutdownTimeout, and Serve returns when the
+drain is over. Calling Shutdown drains them until the context it is given is
+done. Either way, a drain that runs out of time closes the connections still open
+and reports the context's error.
 
 Shutdown drains in-flight requests and flushes their spans. It does not shut the
 tracer provider down — the provider was handed to this server, not built by it,

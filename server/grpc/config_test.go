@@ -2,6 +2,9 @@ package grpc
 
 import (
 	"testing"
+	"time"
+
+	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -90,5 +93,31 @@ func TestConfig_ValidateWithContext_messageSizes(T *testing.T) {
 
 		must.Error(t, err)
 		test.StrContains(t, err.Error(), "maxSendMessageSize")
+	})
+}
+
+func TestConfig_ShutdownTimeout(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults when unset", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, DefaultShutdownTimeout, Config{}.WithDefaults().ShutdownTimeout.Duration())
+	})
+
+	T.Run("keeps a configured value", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{ShutdownTimeout: config.Duration(time.Second)}
+
+		test.EqOp(t, time.Second, cfg.WithDefaults().ShutdownTimeout.Duration())
+	})
+
+	T.Run("rejects a negative value", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{ShutdownTimeout: config.Duration(-time.Second)}
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 }

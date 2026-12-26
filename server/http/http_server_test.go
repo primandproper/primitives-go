@@ -19,6 +19,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/encoding"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 	"github.com/primandproper/primitives-go/v3/routing"
@@ -119,7 +120,7 @@ func TestNewHTTPServer(T *testing.T) {
 				StartupDeadline:       0,
 				Port:                  0,
 			},
-			nil,
+			testRouter(t),
 		)
 
 		test.NotNil(t, x)
@@ -129,10 +130,30 @@ func TestNewHTTPServer(T *testing.T) {
 	T.Run("with nil settings", func(t *testing.T) {
 		t.Parallel()
 
-		x, err := NewHTTPServer(t.Context(), nil, nil)
+		x, err := NewHTTPServer(t.Context(), nil, testRouter(t))
 
 		test.NotNil(t, x)
 		test.NoError(t, err)
+	})
+
+	T.Run("refuses a nil router", func(t *testing.T) {
+		t.Parallel()
+
+		x, err := NewHTTPServer(t.Context(), &Config{}, nil)
+
+		test.Nil(t, x)
+		test.ErrorIs(t, err, perrors.ErrNilInputParameter)
+	})
+
+	T.Run("does not write its defaults to the caller's config", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{}
+		x, err := NewHTTPServer(t.Context(), cfg, testRouter(t))
+		must.NoError(t, err)
+
+		test.EqOp(t, 0, cfg.ShutdownTimeout)
+		test.EqOp(t, DefaultShutdownTimeout, x.config.ShutdownTimeout.Duration())
 	})
 
 	T.Run("with custom service name", func(t *testing.T) {
@@ -141,7 +162,7 @@ func TestNewHTTPServer(T *testing.T) {
 		x, err := NewHTTPServer(
 			t.Context(),
 			&Config{Port: 8080},
-			nil,
+			testRouter(t),
 			WithServiceName("custom_service"),
 		)
 
@@ -155,7 +176,7 @@ func TestNewHTTPServer(T *testing.T) {
 		x, err := NewHTTPServer(
 			t.Context(),
 			&Config{Port: 8080},
-			nil,
+			testRouter(t),
 		)
 
 		test.NotNil(t, x)
@@ -172,7 +193,7 @@ func TestNewHTTPServer(T *testing.T) {
 				SSLCertificateKeyFile: "/some/key.pem",
 				Port:                  8443,
 			},
-			nil,
+			testRouter(t),
 		)
 
 		test.NotNil(t, x)
@@ -186,11 +207,12 @@ func TestServer_Router(T *testing.T) {
 	T.Run("returns the router", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, nil)
+		router := testRouter(t)
+
+		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, router)
 		must.NoError(t, err)
 
-		// Router returns nil when nil was passed in
-		test.Nil(t, s.Router())
+		test.True(t, router == s.Router())
 	})
 }
 
@@ -200,7 +222,7 @@ func TestServer_Shutdown(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, nil)
+		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, testRouter(t))
 		must.NoError(t, err)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -216,7 +238,7 @@ func TestServer_Shutdown(T *testing.T) {
 			forceFlushFunc: func(_ context.Context) error { return errors.New("flush failed") },
 		}
 
-		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, nil, WithTracerProvider(mtp))
+		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, testRouter(t), WithTracerProvider(mtp))
 		must.NoError(t, err)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -236,7 +258,7 @@ func TestServer_Shutdown(T *testing.T) {
 		// which is precisely the part of a process's life worth tracing.
 		mtp := &mockTracerProvider{}
 
-		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, nil, WithTracerProvider(mtp))
+		s, err := NewHTTPServer(t.Context(), &Config{Port: 0}, testRouter(t), WithTracerProvider(mtp))
 		must.NoError(t, err)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

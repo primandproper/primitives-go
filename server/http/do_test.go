@@ -13,7 +13,6 @@ import (
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -30,7 +29,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
-		do.ProvideValue(i, (*routing.Router)(nil))
+		do.ProvideValue(i, testRouter(t))
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterHTTPServer(i, "test_service")
@@ -47,7 +46,7 @@ func TestRegisterHTTPServer(T *testing.T) {
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
-		do.ProvideValue(i, (*routing.Router)(nil))
+		do.ProvideValue(i, testRouter(t))
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterHTTPServer(i, "test_service")

@@ -200,15 +200,6 @@ func TestNewHTTPServer_operationalEndpoints(T *testing.T) {
 		res := serve(t, router.Handler(), ReadinessPath)
 		test.EqOp(t, http.StatusServiceUnavailable, res.Code)
 	})
-
-	T.Run("a nil router is left alone", func(t *testing.T) {
-		t.Parallel()
-
-		// Mounting is the only thing NewHTTPServer does to the router it is
-		// handed, so a caller that has none must not be the one crash it causes.
-		_, err := NewHTTPServer(t.Context(), &Config{}, nil, WithHealthRegistry(newHealthRegistry(t)), WithVersionEndpoint())
-		must.NoError(t, err)
-	})
 }
 
 func Test_isProbePath(T *testing.T) {
