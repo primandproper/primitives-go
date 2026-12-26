@@ -39,10 +39,11 @@ const originalIDKey = "_primitives_original_id"
 
 var idNamespaceUUID = uuid.MustParse(idNamespace)
 
-// uuidPattern matches the canonical hyphenated UUID form qdrant accepts as a string ID.
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+// uuidPattern matches a UUID spelled the way qdrant spells it in a response: hyphenated
+// and lowercase.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// hashedID returns the point ID a string qdrant would not take as one is stored under.
+// hashedID returns the point ID that an ID qdrant would refuse or respell is stored under.
 func hashedID(id string) string {
 	return uuid.NewSHA1(idNamespaceUUID, []byte(id)).String()
 }
@@ -52,11 +53,14 @@ func hashedID(id string) string {
 // integers and UUIDs. An integer is returned as a uint64 so it serializes as a JSON
 // number — qdrant rejects a numeric string like "42" — and a UUID is returned
 // unchanged. Anything else, such as the xid identifiers.New() returns, becomes a UUIDv5.
+//
+// That includes an integer or UUID in a spelling qdrant would not give back: "007" would
+// be stored as 7, sharing a point with "7", and an uppercase UUID returned in lowercase.
 func pointID(id string) (value any, hashed bool, err error) {
 	if id == "" {
 		return nil, false, platformerrors.ErrInvalidIDProvided
 	}
-	if n, parseErr := strconv.ParseUint(id, 10, 64); parseErr == nil {
+	if n, parseErr := strconv.ParseUint(id, 10, 64); parseErr == nil && strconv.FormatUint(n, 10) == id {
 		return n, false, nil
 	}
 	if uuidPattern.MatchString(id) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -248,6 +249,30 @@ func TestPointID(T *testing.T) {
 		must.NoError(t, err)
 		test.True(t, hashed)
 		test.EqOp(t, "0c88b541-310b-594d-b129-c8a7718e9c9e", got.(string))
+	})
+
+	T.Run("the largest unsigned integer is passed through", func(t *testing.T) {
+		t.Parallel()
+		got, hashed, err := pointID("18446744073709551615")
+		must.NoError(t, err)
+		test.False(t, hashed)
+		test.EqOp(t, uint64(math.MaxUint64), got.(uint64))
+	})
+
+	T.Run("a spelling qdrant would not give back is hashed", func(t *testing.T) {
+		t.Parallel()
+		for _, id := range []string{
+			"007",
+			"00",
+			"6F0B8A5E-3C1D-4E57-9A42-D7B1C05E8F36",
+			"6f0b8a5e-3c1d-4e57-9a42-d7b1c05e8F36",
+			"6f0b8a5e3c1d4e579a42d7b1c05e8f36",
+		} {
+			got, hashed, err := pointID(id)
+			must.NoError(t, err)
+			test.True(t, hashed, test.Sprint(id))
+			test.EqOp(t, hashedID(id), got.(string))
+		}
 	})
 }
 
@@ -1286,6 +1311,39 @@ func TestQdrantIndex_Container(T *testing.T) {
 			must.NoError(t, err)
 			must.SliceLen(t, 1, after)
 			test.EqOp(t, bare, after[0].ID)
+		})
+
+		T.Run("two spellings of one integer or UUID are two points", func(t *testing.T) {
+			t.Parallel()
+
+			for name, ids := range map[string][2]string{
+				"integer": {"7", "007"},
+				"uuid":    {"6f0b8a5e-3c1d-4e57-9a42-d7b1c05e8f36", "6F0B8A5E-3C1D-4E57-9A42-D7B1C05E8F36"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					ctx := t.Context()
+					idx := provide(t, "spelling_"+identifiers.New())
+					canonical, other := ids[0], ids[1]
+
+					must.NoError(t, idx.Upsert(ctx,
+						vectorsearch.Vector[doc]{ID: canonical, Embedding: []float32{1, 0, 0}},
+						vectorsearch.Vector[doc]{ID: other, Embedding: []float32{0, 1, 0}},
+					))
+
+					results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+					must.NoError(t, err)
+					must.SliceLen(t, 2, results)
+					test.EqOp(t, canonical, results[0].ID)
+					test.EqOp(t, other, results[1].ID)
+
+					must.NoError(t, idx.Delete(ctx, other))
+					after, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+					must.NoError(t, err)
+					must.SliceLen(t, 1, after)
+					test.EqOp(t, canonical, after[0].ID)
+				})
+			}
 		})
 
 		T.Run("an existing collection of another shape is refused", func(t *testing.T) {
