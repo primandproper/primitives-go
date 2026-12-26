@@ -45,8 +45,11 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		// configured a provider of its own would have its client spans quietly
 		// go somewhere else. EnsureTracerProvider makes the absent case a noop
 		// provider rather than that global.
+		//
+		// spanURLTransport goes directly inside it, to take the query back out
+		// of the URL otelhttp records on the span.
 		transport = otelhttp.NewTransport(
-			transport,
+			&spanURLTransport{base: transport},
 			otelhttp.WithSpanNameFormatter(tracing.FormatSpan),
 			otelhttp.WithTracerProvider(tracing.EnsureTracerProvider(c.tracerProvider)),
 		)
