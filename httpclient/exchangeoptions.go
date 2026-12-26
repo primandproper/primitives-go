@@ -43,6 +43,10 @@ type exchangeConfig struct {
 	header         http.Header
 	contentType    encoding.ContentType
 	errorBodyLimit int
+
+	// maxResponseBody is zero until WithMaxResponseBody names it, which leaves
+	// it to the client.
+	maxResponseBody int64
 }
 
 // newExchangeConfig resolves the options for one exchange, defaults first, and
@@ -138,6 +142,26 @@ func WithErrorBodyLimit(bytes int) ExchangeOption {
 	return func(c *exchangeConfig) {
 		if bytes >= 0 {
 			c.errorBodyLimit = bytes
+		}
+	}
+}
+
+// WithMaxResponseBody sets the longest successful response body, in bytes, that
+// the exchange will read. A longer one is a *ResponseTooLargeError, and no more
+// than one byte past the limit is read to find that out.
+//
+// Unnamed, the limit is the client's WithDefaultMaxResponseBody, or else
+// DefaultMaxResponseBody. A non-positive limit is ignored; there is no way to
+// ask for no limit, and an exchange that expects a very large body names one
+// that fits it.
+//
+// The bytes counted are the ones decoded, so a response the transport
+// decompressed is measured decompressed. A refused response's body is bounded by
+// WithErrorBodyLimit instead.
+func WithMaxResponseBody(limit int64) ExchangeOption {
+	return func(c *exchangeConfig) {
+		if limit > 0 {
+			c.maxResponseBody = limit
 		}
 	}
 }

@@ -3,9 +3,15 @@ package httpclient
 import (
 	"net/http"
 	"net/url"
+	"path"
+	"strings"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
+
+// ErrPathOutsideBaseURL is returned for a request whose path climbs out of the
+// base URL's own with "..".
+var ErrPathOutsideBaseURL = platformerrors.New("request path resolves outside the base URL")
 
 // BaseURLClient binds a Doer to one service's root, so a call site names a path
 // and not a URL:
@@ -22,6 +28,10 @@ import (
 // and the missing slash come from, and both produce a request that reaches a
 // real server and gets a 404 — the failure mode that looks like the service is
 // broken rather than like the URL is.
+//
+// A relative path cannot leave the base: one whose ".." segments climb above it is
+// refused with ErrPathOutsideBaseURL and not sent, so a base that names a tenant
+// keeps a path built from somebody's input inside that tenant.
 //
 // A request whose URL is already absolute passes through untouched, so a caller
 // with one endpoint elsewhere does not need a second client.
@@ -89,6 +99,15 @@ func (c *BaseURLClient) Do(req *http.Request) (*http.Response, error) {
 
 	resolved := req.Clone(req.Context())
 	resolved.URL = c.base.JoinPath(req.URL.EscapedPath())
+
+	if !withinBase(c.base, resolved.URL) {
+		// http.Client closes the body of every request it is given, and this one
+		// will not reach it.
+		closeRequestBody(req)
+
+		return nil, platformerrors.Wrapf(ErrPathOutsideBaseURL, "resolving %q against %q", req.URL.Path, c.base.String())
+	}
+
 	resolved.URL.RawQuery = req.URL.RawQuery
 	resolved.URL.Fragment = req.URL.Fragment
 
@@ -98,4 +117,26 @@ func (c *BaseURLClient) Do(req *http.Request) (*http.Response, error) {
 // BaseURL reports the root this client resolves against.
 func (c *BaseURLClient) BaseURL() string {
 	return c.base.String()
+}
+
+// encodedDots decodes the one escape that can spell a dot segment.
+var encodedDots = strings.NewReplacer("%2e", ".", "%2E", ".")
+
+// withinBase reports whether resolved's path is base's or below it.
+//
+// JoinPath has already applied the dot segments spelled literally, but it leaves
+// an escaped one, "%2e%2e", for the server to apply. Whether the server also
+// treats "%2F" as a separator is not knowable here, and it changes how far up a
+// ".." climbs, so the path has to stay inside the base under both readings.
+func withinBase(base, resolved *url.URL) bool {
+	return hasPathPrefix(resolved.Path, base.Path) &&
+		hasPathPrefix(encodedDots.Replace(resolved.EscapedPath()), encodedDots.Replace(base.EscapedPath()))
+}
+
+// hasPathPrefix reports whether target is prefix or below it, once the dot
+// segments in both are applied.
+func hasPathPrefix(target, prefix string) bool {
+	target, prefix = path.Clean("/"+target), path.Clean("/"+prefix)
+
+	return target == prefix || strings.HasPrefix(target, strings.TrimSuffix(prefix, "/")+"/")
 }

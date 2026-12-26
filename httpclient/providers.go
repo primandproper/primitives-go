@@ -8,8 +8,9 @@ import (
 // the package defaults; pass Config.Options to drive it from an environment-loaded
 // Config.
 //
-// The error reports that the client could not be instrumented — the metrics
-// provider refused an instrument the resilience layers record to. It is
+// The error reports either ErrDialGuardWithTransport or that the client could not
+// be instrumented — the metrics provider refused an instrument the resilience
+// layers record to. The latter is
 // returned rather than swallowed because a client that silently records nowhere
 // is indistinguishable from one that is simply idle, and the difference only
 // becomes interesting during the incident where the dashboard is empty.

@@ -25,10 +25,7 @@ func (t *authorizationTransport) RoundTrip(req *http.Request) (*http.Response, e
 
 	credential, err := t.credential(req.Context())
 	if err != nil {
-		// A RoundTripper owns the body it was given, on the error path too.
-		if req.Body != nil {
-			_ = req.Body.Close() //nolint:errcheck // the request is already failing for a better reason
-		}
+		closeRequestBody(req)
 
 		t.obs.o11y.Logger().WithRequest(req).Error("resolving the outbound request's credential", err)
 
@@ -49,6 +46,15 @@ func (t *authorizationTransport) RoundTrip(req *http.Request) (*http.Response, e
 	authorized.Header.Set("Authorization", credential)
 
 	return t.base.RoundTrip(authorized)
+}
+
+// closeRequestBody closes the body of a request a transport is refusing to send.
+// A RoundTripper owns the body it was given, on the error path too, and
+// http.Client leaves closing it to the transport.
+func closeRequestBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close() //nolint:errcheck // the request is already failing for a better reason
+	}
 }
 
 // redirectedAcrossOrigins reports whether req is http.Client following a

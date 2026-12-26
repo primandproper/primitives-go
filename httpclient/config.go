@@ -17,9 +17,10 @@ const (
 
 // Config configures an HTTP client.
 //
-// DisableRedirects is stated in the negative so that the zero Config follows
-// redirects, as a client built from no Config at all does; WithFollowRedirects
-// says why a client would want them off.
+// DisableRedirects is stated in the negative so that the zero Config says nothing
+// about redirects and leaves the client its default, which is to follow them
+// unless it signs or authorizes its requests. Having a client that does either
+// follow them takes WithFollowRedirects(true) in code; false here is not that.
 type Config struct {
 	Timeout             config.Duration `env:"TIMEOUT"                 json:"timeout,omitempty"             yaml:"timeout,omitempty"`
 	MaxIdleConns        int             `env:"MAX_IDLE_CONNS"          json:"maxIdleConns,omitempty"        yaml:"maxIdleConns,omitempty"`
@@ -55,9 +56,9 @@ func (cfg Config) WithDefaults() Config {
 //	client, err := httpclient.NewHTTPClient(cfg.Options()...)
 //
 // Callers can append further Options to override individual settings. The
-// Options carry cfg with its defaults applied (see WithDefaults);
-// EnableTracing and DisableRedirects are applied as given. A nil Config yields
-// no Options.
+// Options carry cfg with its defaults applied (see WithDefaults); EnableTracing is
+// applied as given, and DisableRedirects only when it is true. A nil Config
+// yields no Options.
 func (cfg *Config) Options() []Option {
 	if cfg == nil {
 		return nil
@@ -65,13 +66,20 @@ func (cfg *Config) Options() []Option {
 
 	resolved := cfg.WithDefaults()
 
-	return []Option{
+	opts := []Option{
 		WithTimeout(resolved.Timeout.Duration()),
 		WithMaxIdleConns(resolved.MaxIdleConns),
 		WithMaxIdleConnsPerHost(resolved.MaxIdleConnsPerHost),
 		WithTracing(resolved.EnableTracing),
-		WithFollowRedirects(!resolved.DisableRedirects),
 	}
+
+	// Not WithFollowRedirects(!DisableRedirects): a config that left the field
+	// alone would then have asked a signing client to follow.
+	if resolved.DisableRedirects {
+		opts = append(opts, WithFollowRedirects(false))
+	}
+
+	return opts
 }
 
 // ValidateWithContext validates cfg with its defaults applied, so the zero

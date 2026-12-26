@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"maps"
@@ -111,6 +112,11 @@ type NoContent struct{}
 // decodes nothing, so there is no half-populated value to mistake for an
 // answer.
 //
+// A 2xx body is read whole before it is decoded, up to a limit: past
+// DefaultMaxResponseBody, or whatever WithMaxResponseBody or the client's
+// WithDefaultMaxResponseBody says instead, the exchange is a
+// *ResponseTooLargeError.
+//
 // # It adds no resilience of its own
 //
 // Retrying, circuit breaking, rate limiting, and caching belong to the
@@ -136,7 +142,9 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 		return out, err
 	}
 
-	req, err := buildRequest(ctx, cfg, method, url, in)
+	reqCtx, clientLimit := withClientLimit(ctx)
+
+	req, err := buildRequest(reqCtx, cfg, method, url, in)
 	if err != nil {
 		return out, err
 	}
@@ -162,7 +170,7 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 		return out, nil
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readResponseBody(req, resp, cmp.Or(cfg.maxResponseBody, clientLimit.Load(), DefaultMaxResponseBody))
 	if err != nil {
 		return out, platformerrors.Wrapf(err, "reading the %s %s response", req.Method, req.URL.Path)
 	}
