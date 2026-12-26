@@ -107,9 +107,15 @@ func WithContentType(contentType encoding.ContentType) ExchangeOption {
 // It is the seam for the per-request headers an API asks for and a transport
 // cannot know about: an Idempotency-Key, a tenant, a request identifier, a
 // vendor media type in place of the Accept and Content-Type this package fills
-// in. Credentials that hold for every call belong further down — in a transport
-// wrapped by WithTransport, or in WithRequestSigning — rather than repeated at
-// every call site, where the one that gets forgotten is the one that matters.
+// in. A credential that holds for every call belongs on the client, in
+// WithAuthorization, or in WithRequestSigning for a signature, rather than
+// repeated at every call site, where the one that gets forgotten is the one that
+// matters.
+//
+// Do not add one in a transport handed to WithTransport on a client that has
+// WithHTTPCache, unless WithCachePartition names what the credential depends on:
+// that transport runs below the cache, which would otherwise serve one tenant's
+// response to another.
 //
 // An empty name is ignored.
 func WithHeader(name, value string) ExchangeOption {
