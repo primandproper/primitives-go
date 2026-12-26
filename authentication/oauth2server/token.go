@@ -193,7 +193,8 @@ func (s *Server) grantAuthorizationCode(
 				subject:       code.Subject,
 				clientID:      client.ID,
 				familyID:      family,
-				scopes:        code.Scopes,
+				accessScopes:  code.Scopes,
+				refreshScopes: code.Scopes,
 				audience:      audienceFor(code.Resources),
 				resources:     code.Resources,
 			})
@@ -351,7 +352,10 @@ func (s *Server) grantRefreshToken(
 			// widen it. Refused without spending the token — asking for too
 			// much is a mistake the client can correct, and a spent token would
 			// make its corrected retry a replay that ends the session.
-			scopes := previous.Scopes
+			//
+			// Narrowing applies to this access token alone. The new refresh
+			// token keeps the whole grant, so a later refresh can ask for it.
+			accessScopes := previous.Scopes
 			if len(requested) > 0 {
 				if !subsetOf(requested, previous.Scopes) {
 					refusal = newProtocolError(http.StatusBadRequest, ErrorCodeInvalidScope,
@@ -360,7 +364,7 @@ func (s *Server) grantRefreshToken(
 					return nil, nil, refusal
 				}
 
-				scopes = requested
+				accessScopes = requested
 			}
 
 			minted, mintErr := s.mintTokenPair(ctx, now, &pairSpec{
@@ -368,7 +372,8 @@ func (s *Server) grantRefreshToken(
 				subject:       previous.Subject,
 				clientID:      client.ID,
 				familyID:      previous.FamilyID,
-				scopes:        scopes,
+				accessScopes:  accessScopes,
+				refreshScopes: previous.Scopes,
 				audience:      previous.Audience,
 				resources:     previous.Resources,
 			})

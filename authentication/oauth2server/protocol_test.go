@@ -496,14 +496,15 @@ func TestToken_RefreshReuse(T *testing.T) {
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 	})
 
-	T.Run("a refresh may narrow the granted scope but never widen it", func(t *testing.T) {
+	T.Run("a refresh may narrow the access token but never widen the grant", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, oauth2server.WithScopes("read", "write"))
+		h := newHarness(t, oauth2server.WithScopes("read", "write", "admin"))
 
+		// The client may ask for admin; this grant does not include it.
 		reg := h.register(map[string]any{
 			"redirect_uris": []string{testRedirectURI},
-			"scope":         "read write",
+			"scope":         "read write admin",
 		})
 		must.EqOp(t, http.StatusCreated, reg.status)
 
@@ -528,10 +529,14 @@ func TestToken_RefreshReuse(T *testing.T) {
 		must.EqOp(t, http.StatusOK, narrowed.status)
 		test.EqOp(t, "read", narrowed.Scope)
 
+		access, err := h.server.Authenticate(t.Context(), narrowed.AccessToken)
+		must.NoError(t, err)
+		test.Eq(t, []string{"read"}, access.Scopes)
+
 		widened := h.token(reg.ClientID, reg.ClientSecret, url.Values{
 			"grant_type":    {oauth2server.GrantTypeRefreshToken},
 			"refresh_token": {narrowed.RefreshToken},
-			"scope":         {"read write"},
+			"scope":         {"read admin"},
 		})
 		test.EqOp(t, http.StatusBadRequest, widened.status)
 		test.EqOp(t, oauth2server.ErrorCodeInvalidScope, widened.Error)
@@ -544,7 +549,38 @@ func TestToken_RefreshReuse(T *testing.T) {
 			"refresh_token": {narrowed.RefreshToken},
 			"scope":         {"read"},
 		})
-		test.EqOp(t, http.StatusOK, corrected.status)
+		must.EqOp(t, http.StatusOK, corrected.status)
+
+		// RFC 6749 §6: the rotated refresh token keeps the scope of the one it
+		// replaced, so narrowing one access token does not narrow the grant.
+		// Naming no scope gets all of it back.
+		unscoped := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {corrected.RefreshToken},
+		})
+		must.EqOp(t, http.StatusOK, unscoped.status)
+		test.EqOp(t, "read write", unscoped.Scope)
+
+		access, err = h.server.Authenticate(t.Context(), unscoped.AccessToken)
+		must.NoError(t, err)
+		test.Eq(t, []string{"read", "write"}, access.Scopes)
+
+		// And so does asking for it by name, straight after another narrowing.
+		renarrowed := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {unscoped.RefreshToken},
+			"scope":         {"write"},
+		})
+		must.EqOp(t, http.StatusOK, renarrowed.status)
+		test.EqOp(t, "write", renarrowed.Scope)
+
+		explicit := h.token(reg.ClientID, reg.ClientSecret, url.Values{
+			"grant_type":    {oauth2server.GrantTypeRefreshToken},
+			"refresh_token": {renarrowed.RefreshToken},
+			"scope":         {"read write"},
+		})
+		must.EqOp(t, http.StatusOK, explicit.status)
+		test.EqOp(t, "read write", explicit.Scope)
 	})
 }
 
