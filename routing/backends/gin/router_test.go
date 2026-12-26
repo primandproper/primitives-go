@@ -112,3 +112,39 @@ func TestBackend_Recovery(T *testing.T) {
 		test.EqOp(t, http.StatusInternalServerError, rec.Code)
 	})
 }
+
+// gin's own catch-all is not part of routing.Backend's pattern syntax, but it is
+// passed through, and is preferred to other routes as gin's tree would have it.
+func TestBackend_CatchAll(T *testing.T) {
+	T.Parallel()
+
+	b := newTestBackend(T, &Config{ServiceName: T.Name()})
+	for _, pattern := range []string{"/static/*rest", "/{a}/{b}", "/{a}/{b}/", "/x/{b}/*rest", "/{a}/y/z"} {
+		b.Handle(http.MethodGet, pattern, http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			res.Header().Set("X-Route", pattern)
+			res.Header().Set("X-Rest", b.PathValue(req, "rest"))
+		}))
+	}
+
+	for target, expected := range map[string][2]string{
+		"/static/":      {"/static/*rest", "/"},
+		"/static/a":     {"/static/*rest", "/a"},
+		"/static/a/b/":  {"/static/*rest", "/a/b/"},
+		"/other/a":      {"/{a}/{b}", ""},
+		"/other/a/":     {"/{a}/{b}/", ""},
+		"/x/y/z":        {"/x/{b}/*rest", "/z"},
+		"/x/a%2Fb/c%2F": {"/x/{b}/*rest", "/c/"},
+		"/other/y/z":    {"/{a}/y/z", ""},
+	} {
+		T.Run(target, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+
+			test.EqOp(t, http.StatusOK, rec.Code)
+			test.EqOp(t, expected[0], rec.Header().Get("X-Route"))
+			test.EqOp(t, expected[1], rec.Header().Get("X-Rest"))
+		})
+	}
+}

@@ -236,6 +236,97 @@ func TestBackend_EmptyRewrittenPath(T *testing.T) {
 	}
 }
 
+// TestBackend_TrailingSlashDoesNotHideAParameter covers a fixed route that
+// differs from the request only by a trailing slash, beside a parameter that
+// matches it. httprouter refuses such pairs, so it is left out. gin's tree stops
+// at the fixed route.
+func TestBackend_TrailingSlashDoesNotHideAParameter(T *testing.T) {
+	T.Parallel()
+
+	for _, impl := range implementations {
+		if impl.name == "httprouter" {
+			continue
+		}
+
+		T.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := impl.newBackend(t.Name())
+			for _, pattern := range []string{
+				"/users/{id}", "/users/me/",
+				"/pairs/{a}/{b}", "/pairs/{a}/new/",
+				"/slashed/{id}/", "/slashed/me/x/", "/slashed/men/",
+			} {
+				b.Handle(http.MethodGet, pattern, http.HandlerFunc(func(res http.ResponseWriter, _ *http.Request) {
+					res.Header().Set("X-Route", pattern)
+				}))
+			}
+
+			for target, route := range map[string]string{
+				"/users/me":     "/users/{id}",
+				"/users/me/":    "/users/me/",
+				"/pairs/x/new":  "/pairs/{a}/{b}",
+				"/pairs/x/new/": "/pairs/{a}/new/",
+				"/slashed/me/":  "/slashed/{id}/",
+				"/slashed/men/": "/slashed/men/",
+				"/slashed/me":   "",
+				"/users/you/":   "",
+			} {
+				for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+					status := http.StatusOK
+
+					switch {
+					case route == "":
+						status = http.StatusNotFound
+					case method == http.MethodPost:
+						status = http.StatusMethodNotAllowed
+					}
+
+					rec := httptest.NewRecorder()
+					b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, target, http.NoBody))
+
+					test.EqOp(t, status, rec.Code, test.Sprintf("%s %s", method, target))
+
+					if status == http.StatusOK {
+						test.EqOp(t, route, rec.Header().Get("X-Route"), test.Sprintf("%s %s", method, target))
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestBackend_ShorterRouteDoesNotHideALongerOne covers a route that fits the
+// start of the request but ends too soon, beside a longer one that starts with a
+// parameter. httprouter refuses the pair.
+func TestBackend_ShorterRouteDoesNotHideALongerOne(T *testing.T) {
+	T.Parallel()
+
+	for _, impl := range implementations {
+		if impl.name == "httprouter" {
+			continue
+		}
+
+		T.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got string
+
+			b := impl.newBackend(t.Name())
+			b.Handle(http.MethodGet, "/a/{second}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			b.Handle(http.MethodGet, "/{first}/b/c", http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				got = b.PathValue(req, "first")
+			}))
+
+			rec := httptest.NewRecorder()
+			b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/a/b/c", http.NoBody))
+
+			test.EqOp(t, http.StatusOK, rec.Code)
+			test.EqOp(t, "a", got)
+		})
+	}
+}
+
 // TestBackend_AllowIsNotCarriedOver covers a static route beside a parameter,
 // which only some of the libraries accept, so httprouter is left out. gin's own
 // Allow header lists POST here, for a path that has no POST route.

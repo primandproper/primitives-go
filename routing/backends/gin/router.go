@@ -7,7 +7,7 @@
 // value survives the round trip; PathValue decodes it. The shared observability, recovery, CORS, and
 // OpenTelemetry middleware stack is applied around the engine, matching the chi
 // backend's behavior; gin's own logger and recovery middleware are intentionally
-// not installed. The engine only matches routes: see dispatch.
+// not installed. gin only matches routes: see match and dispatch.
 package gin
 
 import (
@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -39,22 +40,23 @@ type paramsCtxKey struct{}
 // *routeMatch to fill in.
 type matchCtxKey struct{}
 
-// routeMatch is the route the engine found for a request.
+// routeMatch is the route an engine found for a request. order is its precedence.
 type routeMatch struct {
 	handler http.Handler
+	order   string
 	params  gin.Params
 }
 
 // Backend is a gin-gonic/gin implementation of routing.Backend. Global
-// middleware is composed around the engine lazily in Handler; because the engine
-// is wrapped by reference, routes registered after the first Handler call are
+// middleware is composed around the engines lazily in Handler; because they are
+// looked up for each request, routes registered after the first Handler call are
 // still served.
 //
 // It is exported, and returned by NewBackend, so a caller who has chosen gin can
 // depend on that choice rather than on the seam every router backend shares.
 type Backend struct {
 	built    http.Handler
-	engine   *gin.Engine
+	engines  map[pathShape]*gin.Engine // see match.
 	standard []func(http.Handler) http.Handler
 	user     []func(http.Handler) http.Handler
 	methods  httpmw.Methods
@@ -83,17 +85,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	tracerProvider := tracing.EnsureTracerProvider(o.tracerProvider)
 	o11y := observability.NewObserver("router", logging.EnsureLogger(o.logger), tracerProvider)
 
-	// gin.New, not gin.Default: recovery and logging come from the shared stack.
-	engine := gin.New()
-
-	// The engine matches on URL.Path, its default, and match puts the path to look
-	// up there. UseEscapedPath would escape it again.
-
-	// A path with a slash added or missing is a different path.
-	engine.RedirectTrailingSlash = false
-
 	return &Backend{
-		engine: engine,
+		engines: map[pathShape]*gin.Engine{},
 		standard: httpmw.Standard(o11y, &httpmw.StackConfig{
 			TracerProvider:         tracerProvider,
 			MeterProvider:          metrics.EnsureMetricsProvider(o.metricsProvider).MeterProvider(),
@@ -106,6 +99,19 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 			SilenceRouteLogging:    cfg.SilenceRouteLogging,
 		}),
 	}
+}
+
+// newEngine returns a gin engine that only matches routes.
+func newEngine() *gin.Engine {
+	// gin.New, not gin.Default: recovery and logging come from the shared stack.
+	engine := gin.New()
+
+	// The engine matches on URL.Path, its default, and lookup puts the path there. UseEscapedPath would escape it again.
+
+	// A path with a slash added or missing is a different path.
+	engine.RedirectTrailingSlash = false
+
+	return engine
 }
 
 // Use installs global middleware, applied to every route. It may be called at
@@ -129,27 +135,110 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 // placeholders to gin's ":name" form. What the engine is given only reports that
 // it matched; dispatch runs the handler.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
-	b.engine.Handle(method, httpmw.ColonParams(pattern), func(c *gin.Context) {
-		if found, ok := c.Request.Context().Value(matchCtxKey{}).(*routeMatch); ok {
+	path := httpmw.ColonParams(pattern)
+	order := precedence(path)
+
+	shape := catchAll
+	if !strings.Contains(path, "*") {
+		shape, path = shapeOf(path)
+	}
+
+	engine, ok := b.engines[shape]
+	if !ok {
+		engine = newEngine()
+		b.engines[shape] = engine
+	}
+
+	engine.Handle(method, path, func(c *gin.Context) {
+		if found, isMatch := c.Request.Context().Value(matchCtxKey{}).(*routeMatch); isMatch {
 			// Cloned, because the engine reuses the slice for the next request.
-			found.handler, found.params = handler, slices.Clone(c.Params)
+			found.handler, found.params, found.order = handler, slices.Clone(c.Params), order
 		}
 	})
 	b.methods.Add(method)
 }
 
-// match returns the route for the request's path under method, and whether there
-// is one. gin has no lookup to ask, so the engine is sent the request and
-// Handle's wrapper reports what it reached.
-func (b *Backend) match(req *http.Request, method string) (routeMatch, bool) {
-	var found routeMatch
+// pathShape is what a path and a pattern without a catch-all must have in common
+// for one to match the other: the number of segments, negated when a slash
+// follows them. The root has one segment, which is empty.
+type pathShape int
 
-	lookup := req.WithContext(context.WithValue(req.Context(), matchCtxKey{}, &found))
-	lookup.Method = method
-	lookup.URL = &url.URL{Path: httpmw.ColonPath(req)}
-	b.engine.ServeHTTP(discardResponse{}, lookup)
+// catchAll is the shape under which patterns with a catch-all are kept, as they
+// match paths of many. No path has it.
+const catchAll pathShape = 0
+
+// shapeOf returns the shape of path, and path without its trailing slash.
+func shapeOf(path string) (shape pathShape, unslashed string) {
+	if path == "/" {
+		return 1, path
+	}
+
+	unslashed, slashed := strings.CutSuffix(path, "/")
+
+	shape = pathShape(strings.Count(unslashed, "/"))
+	if slashed {
+		shape = -shape
+	}
+
+	return shape, unslashed
+}
+
+// precedence returns a string that sorts a pattern before the ones it is
+// preferred to: from the left, fixed text, then a parameter, then a catch-all.
+func precedence(path string) string {
+	var out strings.Builder
+
+	for segment := range strings.SplitSeq(path, "/") {
+		switch {
+		case strings.Contains(segment, "*"):
+			out.WriteByte('2')
+		case strings.Contains(segment, ":"):
+			out.WriteByte('1')
+		default:
+			out.WriteByte('0')
+		}
+	}
+
+	return out.String()
+}
+
+// match returns the route for the request's path under method, and whether there
+// is one.
+//
+// There is an engine for each shape of path, because gin's tree can miss a route
+// when it also holds a longer or shorter one. It does not go back to try a
+// parameter once it has followed fixed text to where only a slash is missing
+// ("/users/me/" hides "/users/{id}" from "/users/me"), or to a parameter that
+// ends too soon ("/a/{x}" hides "/{x}/b/c" from "/a/b/c").
+func (b *Backend) match(req *http.Request, method string) (routeMatch, bool) {
+	path := httpmw.ColonPath(req)
+	shape, unslashed := shapeOf(path)
+
+	found := lookup(b.engines[shape], req, method, unslashed)
+	if wide := lookup(b.engines[catchAll], req, method, path); wide.handler != nil &&
+		(found.handler == nil || wide.order < found.order) {
+		found = wide
+	}
 
 	return found, found.handler != nil
+}
+
+// lookup asks engine, which may be nil, for a route. gin has no lookup of its
+// own, so the engine is sent the request and Handle's wrapper reports what it
+// reached.
+func lookup(engine *gin.Engine, req *http.Request, method, path string) routeMatch {
+	var found routeMatch
+
+	if engine == nil {
+		return found
+	}
+
+	probe := req.WithContext(context.WithValue(req.Context(), matchCtxKey{}, &found))
+	probe.Method = method
+	probe.URL = &url.URL{Path: path}
+	engine.ServeHTTP(discardResponse{}, probe)
+
+	return found
 }
 
 // dispatch serves the route matching a request, or answers that there is none.
