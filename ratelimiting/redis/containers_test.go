@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
 	"github.com/primandproper/primitives-go/v3/testutils/containers/redistest"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -15,11 +16,17 @@ import (
 func newContainerBackedLimiter(t *testing.T, requestsPerSec float64, burstSize int) ratelimiting.RateLimiter {
 	t.Helper()
 
-	container := redistest.Start(t)
+	return newNamedLimiter(t, redistest.Address(t, redistest.Start(t)), "test", requestsPerSec, burstSize)
+}
+
+// newNamedLimiter returns a limiter called name over the Redis at address, so a
+// test can put several on one Redis.
+func newNamedLimiter(t *testing.T, address, name string, requestsPerSec float64, burstSize int) *RateLimiter {
+	t.Helper()
 
 	limiter, err := NewRedisRateLimiter(
 		t.Context(),
-		Config{Addresses: []string{redistest.Address(t, container)}},
+		Config{Name: name, Addresses: []string{address}},
 		requestsPerSec,
 		burstSize,
 	)
@@ -160,5 +167,83 @@ func TestRateLimiter_Container(T *testing.T) {
 		allowed, err = limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
 		test.True(t, allowed)
+	})
+}
+
+// TestRateLimiter_Container_Names covers several limiters on one Redis, all
+// consulted with the same key.
+func TestRateLimiter_Container_Names(T *testing.T) {
+	T.Parallel()
+
+	const key = "ip:203.0.113.7"
+
+	T.Run("exhausting one limiter leaves another its full allowance", func(t *testing.T) {
+		t.Parallel()
+
+		// Slow enough that neither window slides during the test.
+		const burst = 3
+
+		address := redistest.Address(t, redistest.Start(t))
+		first := newNamedLimiter(t, address, "first", 0.01, burst)
+		second := newNamedLimiter(t, address, "second", 0.01, burst)
+
+		for _, limiter := range []*RateLimiter{first, second} {
+			for range burst {
+				allowed, err := limiter.Allow(t.Context(), key)
+				must.NoError(t, err)
+				test.True(t, allowed)
+			}
+
+			allowed, err := limiter.Allow(t.Context(), key)
+			must.NoError(t, err)
+			test.False(t, allowed)
+		}
+	})
+
+	T.Run("a loose limiter's traffic does not reset a strict one", func(t *testing.T) {
+		t.Parallel()
+
+		address := redistest.Address(t, redistest.Start(t))
+		// Two, not one: on a shared set the loose limiter's own entry would fill
+		// an allowance of one and hide that the strict limiter's was erased.
+		const strictBurst = 2
+		strict := newNamedLimiter(t, address, "login", 0.01, strictBurst)
+		// Ten per 10ms: a window short enough to outlast, so that a shared set
+		// would have the strict limiter's entry trimmed from it.
+		loose := newNamedLimiter(t, address, "api", 1000, 10)
+
+		for range strictBurst {
+			allowed, err := strict.Allow(t.Context(), key)
+			must.NoError(t, err)
+			must.True(t, allowed)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+
+		allowed, err := loose.Allow(t.Context(), key)
+		must.NoError(t, err)
+		must.True(t, allowed)
+
+		allowed, err = strict.Allow(t.Context(), key)
+		must.NoError(t, err)
+		test.False(t, allowed)
+	})
+
+	T.Run("the key written to Redis includes the name", func(t *testing.T) {
+		t.Parallel()
+
+		address := redistest.Address(t, redistest.Start(t))
+		limiter := newNamedLimiter(t, address, "login", 0.01, 1)
+
+		allowed, err := limiter.Allow(t.Context(), key)
+		must.NoError(t, err)
+		must.True(t, allowed)
+
+		client := redis.NewClient(&redis.Options{Addr: address})
+		t.Cleanup(func() { _ = client.Close() })
+
+		keys, err := client.Keys(t.Context(), "*").Result()
+		must.NoError(t, err)
+		test.Eq(t, []string{"ratelimit:login:" + key}, keys)
 	})
 }

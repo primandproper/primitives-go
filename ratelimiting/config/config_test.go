@@ -39,13 +39,19 @@ func TestConfig_WithDefaults(T *testing.T) {
 		test.EqOp(t, -1, cfg.MaxLimiters)
 	})
 
+	T.Run("names the redis limiter after the limiter", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, "login", Config{Name: "login"}.WithDefaults().Redis.Name)
+	})
+
 	T.Run("leaves the receiver alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{Provider: ProviderMemory}
+		cfg := Config{Name: "test", Provider: ProviderMemory}
 		_ = cfg.WithDefaults()
 
-		test.Eq(t, Config{Provider: ProviderMemory}, cfg)
+		test.Eq(t, Config{Name: "test", Provider: ProviderMemory}, cfg)
 	})
 }
 
@@ -65,7 +71,7 @@ func TestNewRateLimiter(T *testing.T) {
 	T.Run("empty provider is an error", func(t *testing.T) {
 		t.Parallel()
 
-		limiter, err := NewRateLimiter(context.Background(), &Config{Provider: ""})
+		limiter, err := NewRateLimiter(context.Background(), &Config{Name: "test", Provider: ""})
 		must.Error(t, err)
 		test.Nil(t, limiter)
 	})
@@ -73,20 +79,20 @@ func TestNewRateLimiter(T *testing.T) {
 	T.Run("leaves the config alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderMemory}
+		cfg := &Config{Name: "test", Provider: ProviderMemory}
 
 		limiter, err := NewRateLimiter(t.Context(), cfg)
 		must.NoError(t, err)
 		must.NotNil(t, limiter)
 		t.Cleanup(func() { _ = limiter.Close() })
 
-		test.Eq(t, &Config{Provider: ProviderMemory}, cfg)
+		test.Eq(t, &Config{Name: "test", Provider: ProviderMemory}, cfg)
 	})
 
 	T.Run("noop provider returns noop", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderNoop}
+		cfg := &Config{Name: "test", Provider: ProviderNoop}
 		limiter, err := NewRateLimiter(context.Background(), cfg)
 		must.NoError(t, err)
 		must.NotNil(t, limiter)
@@ -100,6 +106,7 @@ func TestNewRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderMemory,
 			RequestsPerSec: 1,
 			BurstSize:      1,
@@ -130,6 +137,7 @@ func TestNewRateLimiter(T *testing.T) {
 		ctx := context.Background()
 
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderMemory,
 			RequestsPerSec: 0.001,
 			BurstSize:      1,
@@ -165,6 +173,7 @@ func TestNewRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderRedis,
 			Redis:          redisrl.Config{Addresses: []string{"127.0.0.1:6379"}},
 			RequestsPerSec: 1,
@@ -178,7 +187,7 @@ func TestNewRateLimiter(T *testing.T) {
 	T.Run("unknown provider returns ErrUnknownProvider", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: "unknown"}
+		cfg := &Config{Name: "test", Provider: "unknown"}
 		limiter, err := NewRateLimiter(context.Background(), cfg)
 		must.Error(t, err)
 		test.Nil(t, limiter)
@@ -189,7 +198,7 @@ func TestNewRateLimiter(T *testing.T) {
 	T.Run("rejects a negative rate", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{Provider: ProviderMemory, RequestsPerSec: -1, BurstSize: 1}
+		cfg := &Config{Name: "test", Provider: ProviderMemory, RequestsPerSec: -1, BurstSize: 1}
 		limiter, err := NewRateLimiter(context.Background(), cfg)
 		must.Error(t, err)
 		test.Nil(t, limiter)
@@ -204,6 +213,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderMemory,
 			RequestsPerSec: 1.0,
 			BurstSize:      1,
@@ -213,16 +223,50 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		must.NoError(t, err)
 	})
 
-	T.Run("only a provider", func(t *testing.T) {
+	T.Run("only a name and a provider", func(t *testing.T) {
 		t.Parallel()
 
-		must.NoError(t, (&Config{Provider: ProviderMemory}).ValidateWithContext(t.Context()))
+		must.NoError(t, (&Config{Name: "test", Provider: ProviderMemory}).ValidateWithContext(t.Context()))
+	})
+
+	for _, provider := range providers {
+		T.Run("missing name with the "+provider+" provider", func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &Config{Provider: provider}
+
+			must.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "name")
+		})
+	}
+
+	T.Run("invalid name", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Name: "login:ip", Provider: ProviderMemory}
+
+		must.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "name")
+	})
+
+	T.Run("a redis name matching the name", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Name: "login", Provider: ProviderRedis, Redis: redisrl.Config{Name: "login"}}
+
+		must.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("a redis name differing from the name", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Name: "login", Provider: ProviderRedis, Redis: redisrl.Config{Name: "api"}}
+
+		must.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "differs")
 	})
 
 	T.Run("missing provider", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{RequestsPerSec: 1.0, BurstSize: 1}
+		cfg := &Config{Name: "test", RequestsPerSec: 1.0, BurstSize: 1}
 
 		err := cfg.ValidateWithContext(context.Background())
 		must.Error(t, err)
@@ -233,6 +277,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderMemory,
 			RequestsPerSec: -1,
 			BurstSize:      1,
@@ -247,6 +292,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := context.Background()
 		cfg := &Config{
+			Name:           "test",
 			Provider:       ProviderMemory,
 			RequestsPerSec: 1.0,
 			BurstSize:      -1,

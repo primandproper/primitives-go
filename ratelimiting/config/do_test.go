@@ -27,7 +27,7 @@ func TestRegisterRateLimiter(T *testing.T) {
 		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue[metrics.Provider](i, nil)
-		do.ProvideValue(i, &Config{Provider: ProviderNoop})
+		do.ProvideValue(i, &Config{Name: "test", Provider: ProviderNoop})
 
 		RegisterRateLimiter(i)
 
