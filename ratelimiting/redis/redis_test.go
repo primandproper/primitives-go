@@ -59,6 +59,7 @@ func buildTestRateLimiter(t *testing.T) (*RateLimiter, *mockRedisClient) {
 	return &RateLimiter{
 		o11y:            observability.NewObserver(redisName, nil, nil),
 		client:          client,
+		name:            "test",
 		requestsPerSec:  10,
 		burstSize:       20,
 		allowedCounter:  allowedCounter,
@@ -76,6 +77,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 
 		cfg := &Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379"},
 		}
 
@@ -88,6 +90,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 
 		cfg := &Config{
+			Name:      "test",
 			Addresses: []string{},
 		}
 
@@ -99,10 +102,24 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		ctx := t.Context()
 
-		cfg := &Config{}
+		cfg := &Config{Name: "test"}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))
 	})
+
+	for description, name := range map[string]string{
+		"with no name":                "",
+		"with a colon in the name":    "login:ip",
+		"with whitespace in the name": "log in",
+	} {
+		T.Run(description, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &Config{Name: name, Addresses: []string{"localhost:6379"}}
+
+			test.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "name")
+		})
+	}
 }
 
 func TestNewRedisRateLimiter(T *testing.T) {
@@ -111,7 +128,15 @@ func TestNewRedisRateLimiter(T *testing.T) {
 	T.Run("with no addresses", func(t *testing.T) {
 		t.Parallel()
 
-		rl, err := NewRedisRateLimiter(t.Context(), Config{}, 10, 20)
+		rl, err := NewRedisRateLimiter(t.Context(), Config{Name: "test"}, 10, 20)
+		test.Error(t, err)
+		test.Nil(t, rl)
+	})
+
+	T.Run("with no name", func(t *testing.T) {
+		t.Parallel()
+
+		rl, err := NewRedisRateLimiter(t.Context(), Config{Addresses: []string{"localhost:6379"}}, 10, 20)
 		test.Error(t, err)
 		test.Nil(t, rl)
 	})
@@ -120,6 +145,7 @@ func TestNewRedisRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379"},
 			Username:  "user",
 			Password:  "pass",
@@ -134,6 +160,7 @@ func TestNewRedisRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379", "localhost:6380"},
 			Username:  "user",
 			Password:  "pass",
@@ -148,6 +175,7 @@ func TestNewRedisRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379"},
 		}
 
@@ -169,6 +197,7 @@ func TestNewRedisRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379"},
 		}
 
@@ -196,6 +225,7 @@ func TestNewRedisRateLimiter(T *testing.T) {
 		t.Parallel()
 
 		cfg := Config{
+			Name:      "test",
 			Addresses: []string{"localhost:6379"},
 		}
 
@@ -239,6 +269,7 @@ func Test_rateLimiter_Allow(T *testing.T) {
 
 		must.SliceLen(t, 1, client.evalCalls)
 		test.EqOp(t, slidingWindowScript, client.evalCalls[0].script)
+		test.Eq(t, []string{"ratelimit:test:test-key"}, client.evalCalls[0].keys)
 	})
 
 	T.Run("rejected", func(t *testing.T) {

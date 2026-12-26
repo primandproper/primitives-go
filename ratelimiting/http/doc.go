@@ -29,6 +29,16 @@ nothing — unlike the idempotency middleware, which is documented as per-route
 for exactly that reason. Install it per route with routing.WithMiddleware when
 one endpoint is far more expensive than the rest and deserves its own budget.
 
+Each limiter needs its own name, set as Name on ratelimitingcfg.Config. Limiters
+on one Redis that share a name share their counts, so a loose limiter on most
+routes would erase and inflate the counts of a strict one on the login route:
+
+	RateLimiting:      ratelimitingcfg.Config{Name: "myservice-api", ...},
+	LoginRateLimiting: ratelimitingcfg.Config{Name: "myservice-login", ...},
+
+Services that share a Redis need different names too, which is why these include
+the service's.
+
 # Keying
 
 The key is what "N per second per what" resolves to, and there is no default

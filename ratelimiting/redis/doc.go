@@ -17,8 +17,17 @@ allowed.
 
 Every admitted request is stored, not merely counted: a window is a sorted set
 holding one member per request in it, so memory scales with the rate and not with
-the number of keys alone. Keys are namespaced under "ratelimit:" and expire at
+the number of keys alone. Keys expire at
 twice the window, so an idle key cleans itself up.
+
+# Every limiter needs its own name
+
+Keys are written as "ratelimit:<name>:<key>", where the name is Config.Name and
+is required. Each limiter trims a key's sorted set to its own window, so two
+limiters with different rates writing to the same key would erase and inflate
+each other's counts. Give each limiter on a Redis a different name, including
+limiters that belong to different services. Replicas of one limiter share its
+name, which is what makes them share its count.
 
 # Failure is reported, not decided
 
