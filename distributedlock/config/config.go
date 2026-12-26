@@ -16,8 +16,10 @@ package distributedlockcfg
 import (
 	"context"
 	"slices"
+	"time"
 
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
@@ -61,6 +63,12 @@ type Config struct {
 	Postgres       *pglock.Config            `env:",init"    envPrefix:"POSTGRES_"         json:"postgres,omitempty"            yaml:"postgres,omitempty"`
 	Provider       string                    `env:"PROVIDER" json:"provider,omitempty"     yaml:"provider,omitempty"`
 	CircuitBreaker circuitbreakingcfg.Config `env:",init"    envPrefix:"CIRCUIT_BREAKING_" json:"circuitBreakerConfig,omitzero" yaml:"circuitBreakerConfig,omitempty"`
+	// ScopedTTL is the TTL NewScopedLocker's redis and memory lockers acquire
+	// with. The lock is not refreshed while fn runs, so it must comfortably
+	// exceed fn's worst-case duration. Zero uses
+	// distributedlock.DefaultScopedLockTTL. The postgres scoped locker has no
+	// TTL and ignores it, as does NewLocker, whose callers pass one to Acquire.
+	ScopedTTL config.Duration `env:"SCOPED_TTL" json:"scopedTTL,omitempty" yaml:"scopedTTL,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -81,6 +89,10 @@ func (cfg Config) WithDefaults() Config {
 	}
 
 	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	if cfg.ScopedTTL == 0 {
+		cfg.ScopedTTL = config.Duration(distributedlock.DefaultScopedLockTTL)
+	}
 
 	return cfg
 }
@@ -129,6 +141,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		})),
 		validation.Field(&resolved.Redis, validation.Skip.When(provider != RedisProvider), validation.Required),
 		validation.Field(&resolved.Postgres, validation.Skip.When(provider != PostgresProvider), validation.Required),
+		validation.Field(&resolved.ScopedTTL, validation.Min(time.Millisecond)),
 	)
 }
 
@@ -212,9 +225,10 @@ func NewLocker(
 // NewScopedLocker constructs a distributedlock.ScopedLocker for the configured
 // provider. The postgres provider gets the native transaction-scoped
 // implementation (server-side waiting, no TTL); redis and memory wrap their
-// Locker in the generic scoped adapter with its defaults. As with NewLocker,
-// db is required only for PostgresProvider, and an unknown or empty provider
-// is an error.
+// Locker in the generic scoped adapter, which holds the lock for at most
+// cfg.ScopedTTL and takes anything else from WithScopedOptions. As with
+// NewLocker, db is required only for PostgresProvider, and an unknown or empty
+// provider is an error.
 func NewScopedLocker(
 	ctx context.Context,
 	cfg *Config,
@@ -269,10 +283,14 @@ func NewScopedLocker(
 			return nil, err
 		}
 
-		scoped, scopedErr := distributedlock.NewScopedLocker(locker,
+		scopedOpts := append([]distributedlock.ScopedOption{
+			distributedlock.WithScopedLockTTL(resolved.ScopedTTL.Duration()),
 			distributedlock.WithLogger(logger),
 			distributedlock.WithTracerProvider(tracerProvider),
-			distributedlock.WithMetricsProvider(metricsProvider))
+			distributedlock.WithMetricsProvider(metricsProvider),
+		}, o.scoped...)
+
+		scoped, scopedErr := distributedlock.NewScopedLocker(locker, scopedOpts...)
 		if scopedErr != nil {
 			return nil, scopedErr
 		}

@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,6 +185,19 @@ func newUnitLocker(t *testing.T, client redisClient, cb circuitbreaking.CircuitB
 		latencyHist:    latencyHist,
 		keyPrefix:      "lock:",
 	}
+}
+
+// newTrippableBreaker returns a breaker that proceeds until trip is called and
+// refuses everything after.
+func newTrippableBreaker() (cb *circuitbreakingmock.CircuitBreakerMock, trip func()) {
+	var open atomic.Bool
+
+	return &circuitbreakingmock.CircuitBreakerMock{
+		CanProceedFunc:    func() bool { return !open.Load() },
+		CannotProceedFunc: open.Load,
+		SucceededFunc:     func() {},
+		FailedFunc:        func() {},
+	}, func() { open.Store(true) }
 }
 
 // newRecordingLocker builds a *Locker with a RecordingObserver swapped in, so a
@@ -368,7 +382,7 @@ func TestLocker_Release(T *testing.T) {
 	T.Run("eval backend error trips breaker", func(t *testing.T) {
 		t.Parallel()
 		fc := &fakeRedisClient{setNXResult: true}
-		// Acquire path: proceed + succeeded. Release path: proceed + failed.
+		// Acquire path: proceed + succeeded. Release path: failed, without asking.
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
 			SucceededFunc:     func() {},
@@ -381,29 +395,27 @@ func TestLocker_Release(T *testing.T) {
 
 		fc.evalErr = errors.New("eval boom")
 		must.Error(t, h.Release(t.Context()))
-		must.SliceLen(t, 2, cb.CannotProceedCalls())
+		must.SliceLen(t, 1, cb.CannotProceedCalls())
 		must.SliceLen(t, 1, cb.SucceededCalls())
 		must.SliceLen(t, 1, cb.FailedCalls())
 	})
 
-	T.Run("blocked by circuit breaker", func(t *testing.T) {
+	T.Run("an open circuit breaker does not block release", func(t *testing.T) {
 		t.Parallel()
-		fc := &fakeRedisClient{setNXResult: true}
-		var cannotProceedCalls int
-		cb := &circuitbreakingmock.CircuitBreakerMock{
-			CannotProceedFunc: func() bool {
-				cannotProceedCalls++
-				return cannotProceedCalls > 1 // first call (Acquire) proceeds, second (Release) is blocked
-			},
-			SucceededFunc: func() {},
-		}
+		fc := &fakeRedisClient{setNXResult: true, evalResult: 1}
+		cb, trip := newTrippableBreaker()
 		l := newUnitLocker(t, fc, cb)
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
-		must.ErrorIs(t, h.Release(t.Context()), circuitbreaking.ErrCircuitBroken)
-		must.SliceLen(t, 2, cb.CannotProceedCalls())
-		must.SliceLen(t, 1, cb.SucceededCalls())
+
+		trip()
+		must.NoError(t, h.Release(t.Context()))
+		test.EqOp(t, 1, fc.evalCalls)
+		test.EqOp(t, "lock:k", fc.lastEvalKey)
+
+		// Acquire, then the release: both outcomes are reported to the breaker.
+		test.SliceLen(t, 2, cb.SucceededCalls())
 	})
 }
 
@@ -599,5 +611,28 @@ func TestRedisLocker_Container(T *testing.T) {
 		must.NoError(t, direct.Set(ctx, "lock:"+key, "someone-else", time.Minute).Err())
 
 		must.ErrorIs(t, lock.Release(ctx), distributedlock.ErrLockNotHeld)
+	})
+
+	T.Run("Release behind an open circuit breaker deletes the key", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		key := "breaker_open_" + identifiers.New()
+
+		cb, trip := newTrippableBreaker()
+		l, err := NewRedisLocker(cfg, cb)
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = l.Close() })
+
+		h, err := l.Acquire(ctx, key, time.Minute)
+		must.NoError(t, err)
+
+		trip()
+		must.NoError(t, h.Release(ctx))
+
+		direct := directRedisClient(t, cfg)
+		t.Cleanup(func() { _ = direct.Close() })
+		exists, err := direct.Exists(ctx, "lock:"+key).Result()
+		must.NoError(t, err)
+		test.EqOp(t, int64(0), exists)
 	})
 }

@@ -2,7 +2,9 @@ package distributedlockcfg
 
 import (
 	"testing"
+	"time"
 
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
@@ -33,6 +35,17 @@ func TestOptions(T *testing.T) {
 		test.Eq(t, logger, o.logger)
 		test.Eq(t, tracerProvider, o.tracerProvider)
 		test.Eq(t, metricsProvider, o.metricsProvider)
+	})
+
+	T.Run("WithScopedOptions accumulates across uses", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{
+			WithScopedOptions(distributedlock.WithScopedLockTTL(time.Minute)),
+			WithScopedOptions(distributedlock.WithScopedPollInterval(time.Second)),
+		})
+
+		test.SliceLen(t, 2, o.scoped)
 	})
 
 	T.Run("nil options are ignored", func(t *testing.T) {

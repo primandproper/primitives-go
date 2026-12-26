@@ -29,9 +29,10 @@ database enforces.
 
 Contention and unavailability are different answers. A key already held reports
 ErrLockNotAcquired and counts as a healthy round trip — the backend answered.
-A Redis that cannot be reached trips the circuit breaker, and calls made while it
-is open report circuitbreaking.ErrCircuitBroken rather than a failure to acquire,
-so a caller cannot read an outage as contention.
+A Redis that cannot be reached trips the circuit breaker, and an Acquire or
+Refresh made while it is open reports circuitbreaking.ErrCircuitBroken rather than
+a failure to acquire, so a caller cannot read an outage as contention. Release is
+always attempted, breaker open or not.
 
 There is no waiting. Acquire either takes the lock or returns immediately; a
 caller that wants to queue composes retry itself, or uses the parent package's
