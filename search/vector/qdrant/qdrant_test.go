@@ -19,6 +19,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
@@ -962,10 +963,10 @@ func TestQuery(T *testing.T) {
 		im.o11y = obs
 
 		filter := map[string]any{"must": []any{map[string]any{"key": "kind", "match": map[string]any{"value": "doc"}}}}
-		_, err = im.Query(t.Context(), vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 5, Filter: filter})
+		_, err = im.Query(t.Context(), vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 5, Filter: searchfilter.Eq("kind", "doc")})
 		must.NoError(t, err)
 		must.NotNil(t, gotBody)
-		test.NotNil(t, gotBody["filter"])
+		test.Eq(t, any(filter), gotBody["filter"])
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.IndexNameKey:   im.collection,
@@ -1169,6 +1170,8 @@ func TestQdrantIndex_Container(T *testing.T) {
 	T.Parallel()
 
 	runWithContainerBackedQdrant(T, func(cfg *Config) {
+		runFilterTests(T, cfg)
+
 		provide := func(t *testing.T, name string) vectorsearch.Index[doc] {
 			t.Helper()
 			idx, err := NewIndexManager[doc](t.Context(), cfg, name, cbnoop.NewCircuitBreaker())
@@ -1242,15 +1245,7 @@ func TestQdrantIndex_Container(T *testing.T) {
 				vectorsearch.Vector[doc]{ID: "22222222-bbbb-bbbb-bbbb-222222222222", Embedding: []float32{1, 0, 0}, Metadata: &doc{Kind: "image"}},
 			))
 
-			filter := map[string]any{
-				"must": []any{
-					map[string]any{
-						"key":   "kind",
-						"match": map[string]any{"value": "doc"},
-					},
-				},
-			}
-			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10, Filter: filter})
+			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10, Filter: searchfilter.Eq("kind", "doc")})
 			must.NoError(t, err)
 			must.SliceLen(t, 1, results)
 			must.NotNil(t, results[0].Metadata)

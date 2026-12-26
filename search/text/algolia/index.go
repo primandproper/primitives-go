@@ -101,10 +101,21 @@ func (m *IndexManager[T]) Search(ctx context.Context, req textsearch.SearchReque
 	}
 
 	hitsPerPage := textsearch.EffectiveLimit(req.Limit, maxSearchLimit)
+	searchOpts := []any{opt.Page(page), opt.HitsPerPage(hitsPerPage)}
+
+	if !req.Filter.IsZero() {
+		filters, filterErr := renderFilter(req.Filter)
+		if filterErr != nil {
+			m.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
+			return nil, op.Error(filterErr, "rendering search filter")
+		}
+
+		searchOpts = append(searchOpts, opt.Filters(filters))
+	}
 
 	op.Set("search.page", page).Set("search.hitsPerPage", hitsPerPage)
 
-	res, err := m.client.Search(req.Query, opt.Page(page), opt.HitsPerPage(hitsPerPage))
+	res, err := m.client.Search(req.Query, searchOpts...)
 	if err != nil {
 		circuitbreaking.Report(m.circuitBreaker, err)
 

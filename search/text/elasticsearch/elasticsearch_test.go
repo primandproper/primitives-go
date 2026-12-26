@@ -120,6 +120,9 @@ func TestElasticsearch_Container(T *testing.T) {
 	}
 
 	runWithContainerBackedElasticsearch(T, func(cfg *Config) {
+		runFilterTests(T, cfg)
+		runRoundedFilterTests(T, cfg)
+
 		// --- ensureIndices ---
 
 		T.Run("ensureIndices creates index when it does not exist", func(t *testing.T) {

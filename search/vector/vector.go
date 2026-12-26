@@ -4,6 +4,7 @@ import (
 	"context"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 )
 
 // DistanceMetric selects the nearest-neighbor scoring function used by an index.
@@ -46,11 +47,10 @@ type (
 
 	// QueryRequest describes a top-K nearest-neighbor search.
 	QueryRequest struct {
-		// Filter is an OPAQUE per-provider DSL. The pgvector provider interprets it as
-		// a SQL fragment appended to the WHERE clause; the qdrant provider interprets
-		// it as a *qdrantfilter.Filter (or compatible JSON map). nil means no filter.
-		// Cross-provider filter portability is intentionally not modeled — see doc.go.
-		Filter any
+		// Filter restricts the search to vectors whose metadata matches it. The zero
+		// value is no filter. One the provider cannot express is an error, never a
+		// wider search.
+		Filter searchfilter.Filter
 		// Embedding is the query vector. Must match the index dimension.
 		Embedding []float32
 		// TopK is the number of results to return. Provider implementations may cap

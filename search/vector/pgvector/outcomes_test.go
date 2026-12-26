@@ -35,10 +35,6 @@ func TestIndexManager_ReportsOneOutcomePerCall(T *testing.T) {
 		{name: "upsert without an ID", call: upsert(vectorsearch.Vector[doc]{}), wantErr: platformerrors.ErrInvalidIDProvided},
 		{name: "upsert without an embedding", call: upsert(vectorsearch.Vector[doc]{ID: "a"}), wantErr: vectorsearch.ErrEmptyEmbedding},
 		{name: "upsert of the wrong dimension", call: upsert(vectorsearch.Vector[doc]{ID: "a", Embedding: []float32{1}}), wantErr: vectorsearch.ErrDimensionMismatch},
-		{name: "query with a filter of the wrong type", wantErr: ErrInvalidFilter, call: func(ctx context.Context, im *IndexManager[doc]) error {
-			_, err := im.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, Filter: 1})
-			return err
-		}},
 		{name: "query answered with undecodable metadata", call: query, expect: func(m sqlmock.Sqlmock) {
 			m.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows(columns).AddRow("a", []byte("{"), 0.5))
 		}},
