@@ -95,7 +95,6 @@ type (
 		WriteConnection       ConnectionDetails `envPrefix:"WRITE_CONNECTION_" json:"writeConnection,omitzero"        yaml:"writeConnection,omitempty"`
 		PingWaitPeriod        config.Duration   `env:"PING_WAIT_PERIOD"        json:"pingWaitPeriod,omitempty"        yaml:"pingWaitPeriod,omitempty"`
 		MaxPingAttempts       uint64            `env:"MAX_PING_ATTEMPTS"       json:"maxPingAttempts,omitempty"       yaml:"maxPingAttempts,omitempty"`
-		Debug                 bool              `env:"DEBUG"                   json:"debug,omitempty"                 yaml:"debug,omitempty"`
 		LogQueries            bool              `env:"LOG_QUERIES"             json:"logQueries,omitempty"            yaml:"logQueries,omitempty"`
 		RunMigrations         bool              `env:"RUN_MIGRATIONS"          json:"runMigrations,omitempty"         yaml:"runMigrations,omitempty"`
 		EnableDatabaseMetrics bool              `env:"ENABLE_DATABASE_METRICS" json:"enableDatabaseMetrics,omitempty" yaml:"enableDatabaseMetrics,omitempty"`

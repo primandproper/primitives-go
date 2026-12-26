@@ -31,27 +31,15 @@ const (
 	existsKey    = "table_access.exists"
 )
 
-type Privilege string
-
-const (
-	PrivilegeSelect     Privilege = "SELECT"
-	PrivilegeInsert     Privilege = "INSERT"
-	PrivilegeUpdate     Privilege = "UPDATE"
-	PrivilegeDelete     Privilege = "DELETE"
-	PrivilegeReferences Privilege = "REFERENCES"
-	PrivilegeTrigger    Privilege = "TRIGGER"
-	PrivilegeConnect    Privilege = "CONNECT"
-)
-
-func isValidPrivilege(p Privilege) bool {
+// isTablePrivilege reports whether MySQL grants p on a table.
+func isTablePrivilege(p database.Privilege) bool {
 	switch p {
-	case PrivilegeSelect,
-		PrivilegeInsert,
-		PrivilegeUpdate,
-		PrivilegeDelete,
-		PrivilegeReferences,
-		PrivilegeTrigger,
-		PrivilegeConnect:
+	case database.PrivilegeSelect,
+		database.PrivilegeInsert,
+		database.PrivilegeUpdate,
+		database.PrivilegeDelete,
+		database.PrivilegeReferences,
+		database.PrivilegeTrigger:
 		return true
 	default:
 		return false
@@ -374,18 +362,19 @@ func (m *Manager) UserCanAccessDatabase(ctx context.Context, username, dbName st
 	return count > 0, nil
 }
 
-// GrantUserAccessToTable grants a specific privilege on a table to a user.
-func (m *Manager) GrantUserAccessToTable(ctx context.Context, username, schema, table, privilege string) error {
+// GrantUserAccessToTable grants a specific privilege on a table to a user. A
+// privilege that does not apply to tables is refused before reaching the database.
+func (m *Manager) GrantUserAccessToTable(ctx context.Context, username, schema, table string, privilege database.Privilege) error {
 	ctx, op := m.o11y.Begin(ctx,
 		observability.WithValue(usernameKey, username),
 		observability.WithValue(schemaKey, schema),
 		observability.WithValue(tableKey, table),
-		observability.WithValue(privilegeKey, privilege),
+		observability.WithValue(privilegeKey, string(privilege)),
 	)
 	defer op.End()
 
-	if !isValidPrivilege(Privilege(privilege)) {
-		return op.Error(errors.Newf("invalid privilege: %s", privilege), "granting table access")
+	if !isTablePrivilege(privilege) {
+		return op.Error(errors.Newf("invalid privilege for a table: %q", string(privilege)), "granting table access")
 	}
 
 	if _, err := m.db.ExecContext(ctx, fmt.Sprintf(

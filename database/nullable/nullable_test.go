@@ -3,10 +3,13 @@ package nullable
 import (
 	"database/sql"
 	"fmt"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
 )
 
 func Test_timeFromNullTime(T *testing.T) {
@@ -274,14 +277,18 @@ func Test_nullInt32FromUint32Pointer(T *testing.T) {
 		t.Parallel()
 
 		expected := sql.NullInt32{Int32: 123, Valid: true}
-		test.EqOp(t, expected, NullInt32FromUint32Pointer(new(uint32(expected.Int32))))
+		actual, err := NullInt32FromUint32Pointer(new(uint32(expected.Int32)))
+		must.NoError(t, err)
+		test.EqOp(t, expected, actual)
 	})
 
 	T.Run("with nil value", func(t *testing.T) {
 		t.Parallel()
 
 		expected := sql.NullInt32{}
-		test.EqOp(t, expected, NullInt32FromUint32Pointer(nil))
+		actual, err := NullInt32FromUint32Pointer(nil)
+		must.NoError(t, err)
+		test.EqOp(t, expected, actual)
 	})
 }
 
@@ -310,14 +317,18 @@ func Test_float32PointerFromNullString(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: true}
-		test.Eq(t, new(float32(1.23)), Float32PointerFromNullString(input))
+		actual, err := Float32PointerFromNullString(input)
+		must.NoError(t, err)
+		test.Eq(t, new(float32(1.23)), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: false}
-		test.Nil(t, Float32PointerFromNullString(input))
+		actual, err := Float32PointerFromNullString(input)
+		must.NoError(t, err)
+		test.Nil(t, actual)
 	})
 }
 
@@ -328,14 +339,18 @@ func Test_float64PointerFromNullString(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: true}
-		test.Eq(t, new(1.23), Float64PointerFromNullString(input))
+		actual, err := Float64PointerFromNullString(input)
+		must.NoError(t, err)
+		test.Eq(t, new(1.23), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: false}
-		test.Nil(t, Float64PointerFromNullString(input))
+		actual, err := Float64PointerFromNullString(input)
+		must.NoError(t, err)
+		test.Nil(t, actual)
 	})
 }
 
@@ -356,13 +371,17 @@ func Test_float32FromString(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, float32(1.23), Float32FromString("1.23"))
+		actual, err := Float32FromString("1.23")
+		must.NoError(t, err)
+		test.EqOp(t, float32(1.23), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
-		test.Zero(t, Float32FromString(t.Name()))
+		actual, err := Float32FromString(t.Name())
+		test.ErrorIs(t, err, strconv.ErrSyntax)
+		test.Zero(t, actual)
 	})
 }
 
@@ -373,14 +392,18 @@ func Test_float32FromNullString(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: true}
-		test.EqOp(t, float32(1.23), Float32FromNullString(input))
+		actual, err := Float32FromNullString(input)
+		must.NoError(t, err)
+		test.EqOp(t, float32(1.23), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullString{String: "1.23", Valid: false}
-		test.Zero(t, Float32FromNullString(input))
+		actual, err := Float32FromNullString(input)
+		must.NoError(t, err)
+		test.Zero(t, actual)
 	})
 }
 
@@ -470,14 +493,18 @@ func Test_uint16PointerFromNullInt32(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt32{Int32: 123, Valid: true}
-		test.Eq(t, new(uint16(input.Int32)), Uint16PointerFromNullInt32(input))
+		actual, err := Uint16PointerFromNullInt32(input)
+		must.NoError(t, err)
+		test.Eq(t, new(uint16(input.Int32)), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt32{Int32: 123, Valid: false}
-		test.Nil(t, Uint16PointerFromNullInt32(input))
+		actual, err := Uint16PointerFromNullInt32(input)
+		must.NoError(t, err)
+		test.Nil(t, actual)
 	})
 }
 
@@ -488,14 +515,18 @@ func Test_uint32PointerFromNullInt32(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt32{Int32: 123, Valid: true}
-		test.Eq(t, new(uint32(input.Int32)), Uint32PointerFromNullInt32(input))
+		actual, err := Uint32PointerFromNullInt32(input)
+		must.NoError(t, err)
+		test.Eq(t, new(uint32(input.Int32)), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt32{Int32: 123, Valid: false}
-		test.Nil(t, Uint32PointerFromNullInt32(input))
+		actual, err := Uint32PointerFromNullInt32(input)
+		must.NoError(t, err)
+		test.Nil(t, actual)
 	})
 }
 
@@ -506,14 +537,115 @@ func Test_uint32PointerFromNullInt64(T *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt64{Int64: 123, Valid: true}
-		test.Eq(t, new(uint32(input.Int64)), Uint32PointerFromNullInt64(input))
+		actual, err := Uint32PointerFromNullInt64(input)
+		must.NoError(t, err)
+		test.Eq(t, new(uint32(input.Int64)), actual)
 	})
 
 	T.Run("with invalid value", func(t *testing.T) {
 		t.Parallel()
 
 		input := sql.NullInt64{Int64: 123, Valid: false}
-		test.Nil(t, Uint32PointerFromNullInt64(input))
+		actual, err := Uint32PointerFromNullInt64(input)
+		must.NoError(t, err)
+		test.Nil(t, actual)
+	})
+}
+
+// TestNarrowingBoundaries holds each narrowing conversion to the last value that
+// fits and the first that does not, on both sides where there are two.
+func TestNarrowingBoundaries(T *testing.T) {
+	T.Parallel()
+
+	T.Run("NullInt32FromUint32Pointer", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := NullInt32FromUint32Pointer(new(uint32(math.MaxInt32)))
+		must.NoError(t, err)
+		test.EqOp(t, sql.NullInt32{Int32: math.MaxInt32, Valid: true}, got)
+
+		got, err = NullInt32FromUint32Pointer(new(uint32(math.MaxInt32 + 1)))
+		test.ErrorIs(t, err, strconv.ErrRange)
+		test.EqOp(t, sql.NullInt32{}, got)
+	})
+
+	T.Run("Uint16PointerFromNullInt32", func(t *testing.T) {
+		t.Parallel()
+
+		for _, fits := range []int32{0, math.MaxUint16} {
+			got, err := Uint16PointerFromNullInt32(sql.NullInt32{Int32: fits, Valid: true})
+			must.NoError(t, err)
+			test.Eq(t, new(uint16(fits)), got)
+		}
+
+		for _, outside := range []int32{-1, math.MaxUint16 + 1} {
+			got, err := Uint16PointerFromNullInt32(sql.NullInt32{Int32: outside, Valid: true})
+			test.ErrorIs(t, err, strconv.ErrRange)
+			test.Nil(t, got)
+		}
+	})
+
+	T.Run("Uint32PointerFromNullInt32", func(t *testing.T) {
+		t.Parallel()
+
+		for _, fits := range []int32{0, math.MaxInt32} {
+			got, err := Uint32PointerFromNullInt32(sql.NullInt32{Int32: fits, Valid: true})
+			must.NoError(t, err)
+			test.Eq(t, new(uint32(fits)), got)
+		}
+
+		got, err := Uint32PointerFromNullInt32(sql.NullInt32{Int32: -1, Valid: true})
+		test.ErrorIs(t, err, strconv.ErrRange)
+		test.Nil(t, got)
+	})
+
+	T.Run("Uint32PointerFromNullInt64", func(t *testing.T) {
+		t.Parallel()
+
+		for _, fits := range []int64{0, math.MaxUint32} {
+			got, err := Uint32PointerFromNullInt64(sql.NullInt64{Int64: fits, Valid: true})
+			must.NoError(t, err)
+			test.Eq(t, new(uint32(fits)), got)
+		}
+
+		for _, outside := range []int64{-1, math.MaxUint32 + 1} {
+			got, err := Uint32PointerFromNullInt64(sql.NullInt64{Int64: outside, Valid: true})
+			test.ErrorIs(t, err, strconv.ErrRange)
+			test.Nil(t, got)
+		}
+	})
+
+	T.Run("Float32FromString", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := Float32FromString(StringFromFloat32(math.MaxFloat32))
+		must.NoError(t, err)
+		test.EqOp(t, float32(math.MaxFloat32), got)
+
+		// A float64 holds this and a float32 does not.
+		got, err = Float32FromString("3.5e38")
+		test.ErrorIs(t, err, strconv.ErrRange)
+		test.Zero(t, got)
+	})
+
+	T.Run("the NullString float conversions", func(t *testing.T) {
+		t.Parallel()
+
+		for input, want := range map[string]error{"1e400": strconv.ErrRange, "nope": strconv.ErrSyntax} {
+			ns := sql.NullString{String: input, Valid: true}
+
+			f32, err := Float32FromNullString(ns)
+			test.ErrorIs(t, err, want)
+			test.Zero(t, f32)
+
+			p32, err := Float32PointerFromNullString(ns)
+			test.ErrorIs(t, err, want)
+			test.Nil(t, p32)
+
+			p64, err := Float64PointerFromNullString(ns)
+			test.ErrorIs(t, err, want)
+			test.Nil(t, p64)
+		}
 	})
 }
 

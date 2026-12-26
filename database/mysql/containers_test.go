@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,7 +56,7 @@ func deadlockPair(t *testing.T, client *Client, table string, opts ...database.T
 	ctx := t.Context()
 
 	wg.Go(func() {
-		errA = database.WithTransaction(ctx, client, func(tx database.Tx) error {
+		errA = client.WithTransaction(ctx, func(tx database.Tx) error {
 			return lockThenReachFor(ctx, tx, 1, 2, &signalA, aLocked, bLocked)
 		}, opts...)
 	})
@@ -63,7 +64,7 @@ func deadlockPair(t *testing.T, client *Client, table string, opts ...database.T
 	wg.Go(func() {
 		<-aLocked
 
-		errB = database.WithTransaction(ctx, client, func(tx database.Tx) error {
+		errB = client.WithTransaction(ctx, func(tx database.Tx) error {
 			return lockThenReachFor(ctx, tx, 2, 1, &signalB, bLocked, aLocked)
 		}, opts...)
 	})
@@ -125,6 +126,21 @@ func TestClient_WithTransaction_Container(T *testing.T) {
 			}
 
 			test.True(t, isRetryableConflict(victim))
+		})
+
+		T.Run("ReadOnly rejects a write", func(t *testing.T) {
+			t.Parallel()
+
+			table := newTable(t, "read_only")
+
+			txErr := client.WithTransaction(ctx, func(tx database.Tx) error {
+				_, execErr := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET v = 1", table))
+
+				return execErr
+			}, database.ReadOnly(), database.WithIsolation(sql.LevelSerializable))
+
+			must.Error(t, txErr)
+			test.StrContains(t, txErr.Error(), "READ ONLY transaction")
 		})
 	})
 }

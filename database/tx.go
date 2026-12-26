@@ -46,9 +46,9 @@ type (
 	// failure legible.
 	//
 	// Nesting. Client.WithTransaction takes no executor, so calling it from inside a
-	// callback opens a second, independent transaction on the write pool rather than a
-	// savepoint. The two commit separately and can deadlock against each other. Nothing
-	// in the type system says so, because the inner call does not mention the outer Tx.
+	// callback opens a second, independent transaction rather than a savepoint. The two
+	// commit separately and can deadlock against each other. Nothing in the type system
+	// says so, because the inner call does not mention the outer Tx.
 	//
 	// A fourth is worth stating even though it is not a misuse of Tx: holding a Tx does
 	// not stop the same code from also calling Client.Writer(). Statements sent through

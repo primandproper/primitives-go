@@ -35,7 +35,7 @@ var _ database.Client = &ClientMock{}
 //			ReaderFunc: func() database.SQLQueryExecutor {
 //				panic("mock out the Reader method")
 //			},
-//			WithTransactionFunc: func(ctx context.Context, fn func(querier database.Tx) error) error {
+//			WithTransactionFunc: func(ctx context.Context, fn func(querier database.Tx) error, opts ...database.TxOption) error {
 //				panic("mock out the WithTransaction method")
 //			},
 //			WriterFunc: func() database.SQLQueryExecutor {
@@ -61,7 +61,7 @@ type ClientMock struct {
 	ReaderFunc func() database.SQLQueryExecutor
 
 	// WithTransactionFunc mocks the WithTransaction method.
-	WithTransactionFunc func(ctx context.Context, fn func(querier database.Tx) error) error
+	WithTransactionFunc func(ctx context.Context, fn func(querier database.Tx) error, opts ...database.TxOption) error
 
 	// WriterFunc mocks the Writer method.
 	WriterFunc func() database.SQLQueryExecutor
@@ -86,6 +86,8 @@ type ClientMock struct {
 			Ctx context.Context
 			// Fn is the fn argument value.
 			Fn func(querier database.Tx) error
+			// Opts is the opts argument value.
+			Opts []database.TxOption
 		}
 		// Writer holds details about calls to the Writer method.
 		Writer []struct {
@@ -208,21 +210,23 @@ func (mock *ClientMock) ReaderCalls() []struct {
 }
 
 // WithTransaction calls WithTransactionFunc.
-func (mock *ClientMock) WithTransaction(ctx context.Context, fn func(querier database.Tx) error) error {
+func (mock *ClientMock) WithTransaction(ctx context.Context, fn func(querier database.Tx) error, opts ...database.TxOption) error {
 	if mock.WithTransactionFunc == nil {
 		panic("ClientMock.WithTransactionFunc: method is nil but Client.WithTransaction was just called")
 	}
 	callInfo := struct {
-		Ctx context.Context
-		Fn  func(querier database.Tx) error
+		Ctx  context.Context
+		Fn   func(querier database.Tx) error
+		Opts []database.TxOption
 	}{
-		Ctx: ctx,
-		Fn:  fn,
+		Ctx:  ctx,
+		Fn:   fn,
+		Opts: opts,
 	}
 	mock.lockWithTransaction.Lock()
 	mock.calls.WithTransaction = append(mock.calls.WithTransaction, callInfo)
 	mock.lockWithTransaction.Unlock()
-	return mock.WithTransactionFunc(ctx, fn)
+	return mock.WithTransactionFunc(ctx, fn, opts...)
 }
 
 // WithTransactionCalls gets all the calls that were made to WithTransaction.
@@ -230,12 +234,14 @@ func (mock *ClientMock) WithTransaction(ctx context.Context, fn func(querier dat
 //
 //	len(mockedClient.WithTransactionCalls())
 func (mock *ClientMock) WithTransactionCalls() []struct {
-	Ctx context.Context
-	Fn  func(querier database.Tx) error
+	Ctx  context.Context
+	Fn   func(querier database.Tx) error
+	Opts []database.TxOption
 } {
 	var calls []struct {
-		Ctx context.Context
-		Fn  func(querier database.Tx) error
+		Ctx  context.Context
+		Fn   func(querier database.Tx) error
+		Opts []database.TxOption
 	}
 	mock.lockWithTransaction.RLock()
 	calls = mock.calls.WithTransaction

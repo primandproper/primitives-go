@@ -13,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/shoenig/test"
@@ -72,67 +73,67 @@ func runWithTestPostgres(t *testing.T, fn func(ctx context.Context, pg *pgtest.I
 	pgtest.Run(t, fn, pgtest.WithCredentials(splitReverseConcat(admin), admin, reverseString(admin)))
 }
 
-func TestIsValidPrivilege(T *testing.T) {
+func TestIsTablePrivilege(T *testing.T) {
 	T.Parallel()
 
 	tests := []struct {
 		name      string
-		privilege Privilege
+		privilege database.Privilege
 		expected  bool
 	}{
 		{
 			name:      "valid SELECT privilege",
-			privilege: PrivilegeSelect,
+			privilege: database.PrivilegeSelect,
 			expected:  true,
 		},
 		{
 			name:      "valid INSERT privilege",
-			privilege: PrivilegeInsert,
+			privilege: database.PrivilegeInsert,
 			expected:  true,
 		},
 		{
 			name:      "valid UPDATE privilege",
-			privilege: PrivilegeUpdate,
+			privilege: database.PrivilegeUpdate,
 			expected:  true,
 		},
 		{
 			name:      "valid DELETE privilege",
-			privilege: PrivilegeDelete,
+			privilege: database.PrivilegeDelete,
 			expected:  true,
 		},
 		{
 			name:      "valid TRUNCATE privilege",
-			privilege: PrivilegeTruncate,
+			privilege: database.PrivilegeTruncate,
 			expected:  true,
 		},
 		{
 			name:      "valid REFERENCES privilege",
-			privilege: PrivilegeReferences,
+			privilege: database.PrivilegeReferences,
 			expected:  true,
 		},
 		{
 			name:      "valid TRIGGER privilege",
-			privilege: PrivilegeTrigger,
+			privilege: database.PrivilegeTrigger,
 			expected:  true,
 		},
 		{
-			name:      "valid CONNECT privilege",
-			privilege: PrivilegeConnect,
-			expected:  true,
+			name:      "CONNECT, which applies to databases",
+			privilege: database.PrivilegeConnect,
+			expected:  false,
 		},
 		{
 			name:      "invalid privilege",
-			privilege: Privilege("INVALID"),
+			privilege: database.Privilege("INVALID"),
 			expected:  false,
 		},
 		{
 			name:      "empty privilege",
-			privilege: Privilege(""),
+			privilege: database.Privilege(""),
 			expected:  false,
 		},
 		{
 			name:      "case sensitive privilege",
-			privilege: Privilege("select"),
+			privilege: database.Privilege("select"),
 			expected:  false,
 		},
 	}
@@ -140,8 +141,28 @@ func TestIsValidPrivilege(T *testing.T) {
 	for _, tt := range tests {
 		T.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			result := isValidPrivilege(tt.privilege)
+			result := isTablePrivilege(tt.privilege)
 			test.EqOp(t, tt.expected, result)
+		})
+	}
+}
+
+func TestManager_GrantUserAccessToTable_RefusesWithoutTheDatabase(T *testing.T) {
+	T.Parallel()
+
+	for _, privilege := range []database.Privilege{database.PrivilegeConnect, "DROP", "select", ""} {
+		T.Run(fmt.Sprintf("%q", string(privilege)), func(t *testing.T) {
+			t.Parallel()
+
+			// No expectations: any statement at all fails the mock.
+			db, mock, err := sqlmock.New()
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+
+			err = NewManager(db).GrantUserAccessToTable(t.Context(), "user", "public", "things", privilege)
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), "invalid privilege")
+			test.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
@@ -852,7 +873,7 @@ func TestManager_GrantUserAccessToTable(T *testing.T) {
 			_, err = adminDB.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s.%s (id SERIAL PRIMARY KEY, name TEXT)", dialect.Postgres.QuoteIdentifier(schema), dialect.Postgres.QuoteIdentifier(table)))
 			test.NoError(t, err)
 
-			privileges := []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"}
+			privileges := []database.Privilege{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"}
 			for _, privilege := range privileges {
 				err = mgr.GrantUserAccessToTable(ctx, username, schema, table, privilege)
 				test.NoError(t, err, test.Sprintf("Failed to grant %s privilege", privilege))
@@ -1307,7 +1328,7 @@ func TestManager_ErrorCases(T *testing.T) {
 			databaseName := "tabledb"
 			schema := "public"
 			table := "testtable"
-			privilege := ""
+			privilege := database.Privilege("")
 
 			// Create user and database
 			err := mgr.CreateUser(ctx, username, password)
