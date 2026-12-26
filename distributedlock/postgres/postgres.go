@@ -226,16 +226,17 @@ func (l *Locker) Close() error {
 
 // release runs the unlock SQL on the dedicated conn and returns it to the pool.
 // It removes the handle from the Locker's outstanding map.
+//
+// It reports its outcome to the circuit breaker but never asks it for permission.
+// An advisory lock has no server-side expiry, so a release refused by an open
+// breaker would pin the lock and its pooled conn until Close. An unlock that fails
+// discards the conn, which frees both.
 func (l *Locker) release(ctx context.Context, h *lock) error {
 	ctx, op := l.o11y.Begin(ctx,
 		observability.WithValue(keys.LockKeyKey, h.key),
 		observability.WithValue(keys.LockIDKey, h.lockID),
 	)
 	defer op.End()
-
-	if l.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
-	}
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 

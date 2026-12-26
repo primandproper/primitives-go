@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,6 +124,19 @@ func newTestLockerWithCB(t *testing.T, client database.Client, cb circuitbreakin
 	must.NoError(t, err)
 	must.NotNil(t, l)
 	return l
+}
+
+// newTrippableBreaker returns a breaker that proceeds until trip is called and
+// refuses everything after.
+func newTrippableBreaker() (cb *circuitbreakingmock.CircuitBreakerMock, trip func()) {
+	var open atomic.Bool
+
+	return &circuitbreakingmock.CircuitBreakerMock{
+		CanProceedFunc:    func() bool { return !open.Load() },
+		CannotProceedFunc: open.Load,
+		SucceededFunc:     func() {},
+		FailedFunc:        func() {},
+	}, func() { open.Store(true) }
 }
 
 // newRecordingLocker builds a Locker with a RecordingObserver swapped in, so a
@@ -367,29 +381,54 @@ func TestLocker_Release_Unit(T *testing.T) {
 		test.Error(t, h.Release(t.Context()))
 	})
 
-	T.Run("blocked by circuit breaker", func(t *testing.T) {
+	T.Run("an open circuit breaker does not block release", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
-		var cannotProceedCalls int
-		cb := &circuitbreakingmock.CircuitBreakerMock{
-			CannotProceedFunc: func() bool {
-				cannotProceedCalls++
-				return cannotProceedCalls > 1 // first call (Acquire) proceeds, second (Release) is blocked
-			},
-			SucceededFunc: func() {},
-		}
+		cb, trip := newTrippableBreaker()
 		l := newTestLockerWithCB(t, client, cb)
 
 		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
-		must.ErrorIs(t, h.Release(t.Context()), circuitbreaking.ErrCircuitBroken)
-		must.SliceLen(t, 2, cb.CannotProceedCalls())
-		must.SliceLen(t, 1, cb.SucceededCalls())
+		test.EqOp(t, 1, client.db.Stats().InUse)
+
+		trip()
+		must.NoError(t, h.Release(t.Context()))
+		must.NoError(t, mock.ExpectationsWereMet())
+		test.EqOp(t, 0, client.db.Stats().InUse)
+
+		// Acquire, then the release: both outcomes are reported to the breaker.
+		test.SliceLen(t, 2, cb.SucceededCalls())
+	})
+
+	T.Run("a failed unlock behind an open circuit breaker discards the conn", func(t *testing.T) {
+		t.Parallel()
+		client, mock := buildSqlmockClient(t)
+		t.Cleanup(func() { _ = client.Close() })
+		cb, trip := newTrippableBreaker()
+		l := newTestLockerWithCB(t, client, cb)
+
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnError(errors.New("unlock boom"))
+
+		h, err := l.Acquire(t.Context(), "k", time.Minute)
+		must.NoError(t, err)
+
+		trip()
+		must.Error(t, h.Release(t.Context()))
+		test.EqOp(t, 0, client.db.Stats().OpenConnections)
+		test.SliceLen(t, 1, cb.FailedCalls())
 	})
 
 	T.Run("double release returns ErrLockNotHeld", func(t *testing.T) {
@@ -815,6 +854,38 @@ func TestPostgresLocker_Container(T *testing.T) {
 			_, err = l2.Acquire(ctx, keyA, time.Minute)
 			must.NoError(t, err)
 			_, err = l2.Acquire(ctx, keyB, time.Minute)
+			must.NoError(t, err)
+		})
+
+		T.Run("Release behind an open circuit breaker frees the lock and its conn", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			key := "breaker_open_" + identifiers.New()
+
+			cb, trip := newTrippableBreaker()
+			l := newTestLockerWithCB(t, client, cb)
+			t.Cleanup(func() { _ = l.Close() })
+
+			h, err := l.Acquire(ctx, key, time.Minute)
+			must.NoError(t, err)
+			held := h.(*lock).conn
+
+			// Another session is refused while the lock is held.
+			other := newTestLocker(t, client)
+			t.Cleanup(func() { _ = other.Close() })
+			_, err = other.Acquire(ctx, key, time.Minute)
+			must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+
+			trip()
+			_, err = l.Acquire(ctx, key, time.Minute)
+			must.ErrorIs(t, err, circuitbreaking.ErrCircuitBroken)
+			must.NoError(t, h.Release(ctx))
+
+			// The pool is shared with parallel subtests, so its counts say nothing
+			// about this conn. A conn that was given back reports ErrConnDone.
+			test.ErrorIs(t, held.PingContext(ctx), sql.ErrConnDone)
+
+			_, err = other.Acquire(ctx, key, time.Minute)
 			must.NoError(t, err)
 		})
 	})

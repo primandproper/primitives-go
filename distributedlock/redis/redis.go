@@ -193,16 +193,16 @@ func (l *Locker) Close() error {
 }
 
 // release runs the compare-and-delete release script and translates the result.
+//
+// It reports its outcome to the circuit breaker but never asks it for permission:
+// a release refused by an open breaker would hold the key until its TTL lapsed,
+// against a Redis that may well be answering again.
 func (l *Locker) release(ctx context.Context, key, fullKey, token string) error {
 	ctx, op := l.o11y.Begin(ctx,
 		observability.WithValue(keys.LockKeyKey, key),
 		observability.WithValue(redisKeyKey, fullKey),
 	)
 	defer op.End()
-
-	if l.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
-	}
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 

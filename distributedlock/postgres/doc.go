@@ -18,4 +18,9 @@
 // Each Acquire reserves a dedicated *sql.Conn from the database client's pool so
 // that the matching pg_advisory_unlock targets the same session. The Locker tracks
 // outstanding connections internally and releases all of them on Close.
+//
+// Release is always attempted, even while the circuit breaker is open: with no
+// server-side expiry, a refused release would leave the lock held and its
+// connection pinned. If the unlock fails, the connection is discarded, which ends
+// the session and the lock with it.
 package postgres
