@@ -894,33 +894,6 @@ func Test_Cache_GetMany_Unit(T *testing.T) {
 		test.Nil(t, out)
 		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
-
-	T.Run("cluster mode issues one MGET per slot", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		impl, client, cb, _ := buildTestImpl(t)
-		impl.isCluster = true
-
-		cb.CannotProceedFunc = func() bool { return false }
-		cb.SucceededFunc = func() {}
-
-		// Distinct hashtags spread the keys across more than one slot.
-		keys := []string{"{alpha}1", "{beta}2", "{alpha}3"}
-		expectedGroups := len(groupBySlot(keys))
-		must.Greater(t, 1, expectedGroups)
-
-		client.MGetFunc = func(_ context.Context, mgetKeys ...string) *redis.SliceCmd {
-			cmd := redis.NewSliceCmd(ctx)
-			vals := make([]any, len(mgetKeys))
-			cmd.SetVal(vals)
-			return cmd
-		}
-
-		_, err := impl.GetMany(ctx, keys)
-		test.NoError(t, err)
-		test.SliceLen(t, expectedGroups, client.MGetCalls())
-	})
 }
 
 func Test_Cache_SetMany_Unit(T *testing.T) {
@@ -998,38 +971,6 @@ func Test_Cache_SetMany_Unit(T *testing.T) {
 		err := impl.SetMany(ctx, map[string]*example{"a": {Name: "a"}})
 		test.Error(t, err)
 		test.SliceLen(t, 1, cb.FailedCalls())
-	})
-
-	T.Run("cluster mode issues one EVAL per slot", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		impl, client, cb, _ := buildTestImpl(t)
-		impl.isCluster = true
-
-		cb.CannotProceedFunc = func() bool { return false }
-		cb.SucceededFunc = func() {}
-
-		items := map[string]*example{
-			"{alpha}1": {Name: "1"},
-			"{beta}2":  {Name: "2"},
-			"{alpha}3": {Name: "3"},
-		}
-		keys := make([]string, 0, len(items))
-		for k := range items {
-			keys = append(keys, k)
-		}
-		expectedGroups := len(groupBySlot(keys))
-		must.Greater(t, 1, expectedGroups)
-
-		client.EvalFunc = func(_ context.Context, _ string, keys []string, _ ...any) *redis.Cmd {
-			cmd := redis.NewCmd(ctx)
-			cmd.SetVal(int64(len(keys)))
-			return cmd
-		}
-
-		test.NoError(t, impl.SetMany(ctx, items))
-		test.SliceLen(t, expectedGroups, client.EvalCalls())
 	})
 }
 

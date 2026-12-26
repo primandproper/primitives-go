@@ -22,10 +22,13 @@ import (
 func TestProperty_MemoryCache_LoadNeverOutlivesInvalidation(T *testing.T) {
 	T.Parallel()
 
-	T.Skip("blocked by #128")
+	// Not the package's shared keyGen: rapid reads a generator's lazily built
+	// name without synchronization, so one generator drawn from by two parallel
+	// tests is a data race.
+	loadKeyGen := rapid.StringMatching(`[ab]{0,3}`)
 
 	rapid.Check(T, func(t *rapid.T) {
-		key := keyGen.Draw(t, "key")
+		key := loadKeyGen.Draw(t, "key")
 		writeFirst := rapid.Bool().Draw(t, "writeFirst")
 		invalidation := rapid.SampledFrom([]string{"Delete", "DeleteMany", "DeleteByPrefix", "Flush"}).Draw(t, "invalidation")
 
@@ -69,7 +72,7 @@ func TestProperty_MemoryCache_LoadNeverOutlivesInvalidation(T *testing.T) {
 		case "Delete":
 			must.NoError(t, sut.Delete(ctx, key))
 		case "DeleteMany":
-			others := rapid.SliceOfN(keyGen, 0, 3).Draw(t, "others")
+			others := rapid.SliceOfN(loadKeyGen, 0, 3).Draw(t, "others")
 			must.NoError(t, sut.DeleteMany(ctx, append(others, key)))
 		case "DeleteByPrefix":
 			prefix := key[:rapid.IntRange(0, len(key)).Draw(t, "prefixLength")]
