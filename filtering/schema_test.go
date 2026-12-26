@@ -330,7 +330,8 @@ func TestMaxQueryFilterLimit_Override(t *testing.T) {
 
 	t.Run("every path that applies it follows it", func(t *testing.T) { //nolint:paralleltest // mutates the package-level page-size ceiling; must run serially
 		qf := &QueryFilter{}
-		must.NoError(t, qf.FromParams(url.Values{QueryKeyLimit: []string{"1000"}}))
+		_, err := qf.FromParams(url.Values{QueryKeyLimit: []string{"1000"}}, ArchivedAllowed)
+		must.NoError(t, err)
 		must.NotNil(t, qf.MaxResponseSize)
 		test.EqOp(t, uint16(raised), *qf.MaxResponseSize)
 

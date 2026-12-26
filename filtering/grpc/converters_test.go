@@ -71,7 +71,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 	T.Run("absent message is the default filter", func(t *testing.T) {
 		t.Parallel()
 
-		qf, _, err := QueryFilterFromProto(nil, ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(nil, filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		test.Eq(t, filtering.DefaultQueryFilter(), qf)
 	})
@@ -79,7 +79,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 	T.Run("empty message is the default filter", func(t *testing.T) {
 		t.Parallel()
 
-		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{}, ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{}, filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		test.Eq(t, filtering.DefaultQueryFilter(), qf)
 	})
@@ -90,7 +90,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 		expected := fullQueryFilter()
 		assertEveryFieldSet(t, expected)
 
-		qf, _, err := QueryFilterFromProto(ToProto(expected), ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(ToProto(expected), filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		test.Eq(t, expected, qf)
 	})
@@ -100,7 +100,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 
 		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{
 			MaxResponseSize: new(uint32(filtering.MaxQueryFilterLimit) + 1),
-		}, ArchivedAllowed)
+		}, filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		must.NotNil(t, qf.MaxResponseSize)
 		test.EqOp(t, filtering.MaxQueryFilterLimit, *qf.MaxResponseSize)
@@ -118,7 +118,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 			(1 << 16) + uint32(filtering.MaxQueryFilterLimit),
 			math.MaxUint32,
 		} {
-			qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{MaxResponseSize: &size}, ArchivedAllowed)
+			qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{MaxResponseSize: &size}, filtering.ArchivedAllowed)
 			must.NoError(t, err)
 			must.NotNil(t, qf.MaxResponseSize)
 			test.EqOp(t, filtering.MaxQueryFilterLimit, *qf.MaxResponseSize,
@@ -129,7 +129,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 	T.Run("page size of zero is the default", func(t *testing.T) {
 		t.Parallel()
 
-		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{MaxResponseSize: new(uint32(0))}, ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{MaxResponseSize: new(uint32(0))}, filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		must.NotNil(t, qf.MaxResponseSize)
 		test.EqOp(t, uint16(filtering.DefaultQueryFilterLimit), *qf.MaxResponseSize)
@@ -138,7 +138,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 	T.Run("unrecognized sort direction is reported", func(t *testing.T) {
 		t.Parallel()
 
-		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{SortBy: new("sideways")}, ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{SortBy: new("sideways")}, filtering.ArchivedAllowed)
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 
 		// Still usable, and still ascending, so a caller that logs and lists
@@ -150,7 +150,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 	T.Run("an empty sort direction is unrecognized too", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{SortBy: new("")}, ArchivedAllowed)
+		_, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{SortBy: new("")}, filtering.ArchivedAllowed)
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 	})
 
@@ -165,7 +165,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 			UpdatedAfter:  invalid,
 			UpdatedBefore: invalid,
 			Cursor:        new("kept"),
-		}, ArchivedAllowed)
+		}, filtering.ArchivedAllowed)
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 
 		// Absent rather than the nonsense instant AsTime would have handed
@@ -187,7 +187,7 @@ func TestQueryFilterFromProto(T *testing.T) {
 		_, _, err := QueryFilterFromProto(&filteringpb.QueryFilter{
 			CreatedAfter: &timestamppb.Timestamp{Seconds: math.MaxInt64},
 			SortBy:       new("sideways"),
-		}, ArchivedAllowed)
+		}, filtering.ArchivedAllowed)
 		must.Error(t, err)
 
 		test.StrContains(t, err.Error(), "created_after")
@@ -205,32 +205,32 @@ func TestQueryFilterFromProto_archiveDecision(T *testing.T) {
 	testCases := map[string]struct {
 		sent            *bool
 		expected        *bool
-		decision        ArchiveDecision
+		decision        filtering.ArchiveDecision
 		expectedCleared bool
 	}{
 		"allowed and absent": {
-			decision: ArchivedAllowed,
+			decision: filtering.ArchivedAllowed,
 		},
 		"allowed and true": {
-			decision: ArchivedAllowed,
+			decision: filtering.ArchivedAllowed,
 			sent:     new(true),
 			expected: new(true),
 		},
 		"allowed and false": {
-			decision: ArchivedAllowed,
+			decision: filtering.ArchivedAllowed,
 			sent:     new(false),
 			expected: new(false),
 		},
 		"denied and absent": {
-			decision: ArchivedDenied,
+			decision: filtering.ArchivedDenied,
 		},
 		"denied and true": {
-			decision:        ArchivedDenied,
+			decision:        filtering.ArchivedDenied,
 			sent:            new(true),
 			expectedCleared: true,
 		},
 		"denied and false": {
-			decision: ArchivedDenied,
+			decision: filtering.ArchivedDenied,
 			sent:     new(false),
 		},
 		"zero decision and true": {
@@ -258,10 +258,10 @@ func TestQueryFilterFromProto_archiveDecision(T *testing.T) {
 
 		in := ToProto(fullQueryFilter())
 
-		allowed, _, err := QueryFilterFromProto(in, ArchivedAllowed)
+		allowed, _, err := QueryFilterFromProto(in, filtering.ArchivedAllowed)
 		must.NoError(t, err)
 
-		denied, cleared, err := QueryFilterFromProto(in, ArchivedDenied)
+		denied, cleared, err := QueryFilterFromProto(in, filtering.ArchivedDenied)
 		must.NoError(t, err)
 		test.True(t, cleared)
 
@@ -275,7 +275,7 @@ func TestQueryFilterFromProto_archiveDecision(T *testing.T) {
 	T.Run("absent message is the default filter either way", func(t *testing.T) {
 		t.Parallel()
 
-		for _, decision := range []ArchiveDecision{ArchivedAllowed, ArchivedDenied} {
+		for _, decision := range []filtering.ArchiveDecision{filtering.ArchivedAllowed, filtering.ArchivedDenied} {
 			qf, cleared, err := QueryFilterFromProto(nil, decision)
 			must.NoError(t, err)
 			test.Eq(t, filtering.DefaultQueryFilter(), qf)
@@ -289,21 +289,11 @@ func TestQueryFilterFromProto_archiveDecision(T *testing.T) {
 		qf, cleared, err := QueryFilterFromProto(&filteringpb.QueryFilter{
 			SortBy:          new("sideways"),
 			IncludeArchived: new(true),
-		}, ArchivedDenied)
+		}, filtering.ArchivedDenied)
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 		test.Nil(t, qf.IncludeArchived)
 		test.True(t, cleared)
 	})
-}
-
-func TestArchivedIf(T *testing.T) {
-	T.Parallel()
-
-	test.EqOp(T, ArchivedAllowed, ArchivedIf(true))
-	test.EqOp(T, ArchivedDenied, ArchivedIf(false))
-	test.True(T, ArchivedAllowed.Allowed())
-	test.False(T, ArchivedDenied.Allowed())
-	test.EqOp(T, ArchivedDenied, ArchiveDecision{})
 }
 
 func TestToProto(T *testing.T) {
@@ -336,7 +326,7 @@ func TestToProto(T *testing.T) {
 
 		test.Nil(t, ToProto(nil))
 
-		qf, _, err := QueryFilterFromProto(ToProto(nil), ArchivedAllowed)
+		qf, _, err := QueryFilterFromProto(ToProto(nil), filtering.ArchivedAllowed)
 		must.NoError(t, err)
 		test.Eq(t, filtering.DefaultQueryFilter(), qf)
 	})
