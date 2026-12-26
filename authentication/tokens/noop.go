@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-var _ Issuer = (*NoopIssuer)(nil)
+var _ IssuerVerifier = (*NoopIssuer)(nil)
 
-// NoopIssuer is the Issuer that mints and parses nothing. It is exported, and
+// NoopIssuer is the IssuerVerifier that mints and parses nothing. It is exported, and
 // returned by NewNoopTokenIssuer, so a caller can depend on the issuer it built
-// rather than on the Issuer seam.
+// rather than on the interface.
 type NoopIssuer struct{}
 
 // IssueToken implements the interface.
@@ -22,7 +22,7 @@ func (n *NoopIssuer) ParseToken(context.Context, string) (Claims, error) {
 	return noopClaims{}, nil
 }
 
-// NewNoopTokenIssuer returns an Issuer that mints and parses nothing.
+// NewNoopTokenIssuer returns an IssuerVerifier that mints and parses nothing.
 func NewNoopTokenIssuer() *NoopIssuer {
 	return &NoopIssuer{}
 }

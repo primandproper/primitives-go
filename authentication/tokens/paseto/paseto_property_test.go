@@ -8,7 +8,7 @@ import (
 	"pgregory.net/rapid"
 )
 
-// Two signers share an implicit assertion only when they agree on both the
+// Two issuers share an implicit assertion only when they agree on both the
 // issuer and the audience. The alphabet is the encoding's own, so that a value
 // posing as a length prefix is drawn often.
 func TestProperty_ImplicitAssertion_Injective(T *testing.T) {

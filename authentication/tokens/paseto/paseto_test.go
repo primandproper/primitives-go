@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,21 +17,21 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-// craftToken encrypts an arbitrary claim set with the signer's key, bypassing
+// craftToken encrypts an arbitrary claim set with the issuer's key, bypassing
 // IssueToken's claim ownership so a test can forge expired / wrong-audience
 // tokens that still authenticate.
-func craftToken(t *testing.T, s *Signer, claims map[string]any) string {
+func craftToken(t *testing.T, s *Issuer, claims map[string]any) string {
 	t.Helper()
 
-	token, err := paseto.MakeToken(claims, nil)
+	token, err := paseto.MakeToken(claims, []byte(exampleKeyID))
 	must.NoError(t, err)
 
-	return token.V4Encrypt(s.signingKey, s.implicit)
+	return token.V4Encrypt(s.ring.Current().Material, s.implicit)
 }
 
 // validClaims returns a fully-valid claim set for s that individual tests
 // mutate one field at a time to isolate each validation rule.
-func validClaims(s *Signer) map[string]any {
+func validClaims(s *Issuer) map[string]any {
 	now := time.Now().UTC()
 	return map[string]any{
 		"aud": s.audience,
@@ -46,9 +45,9 @@ func validClaims(s *Signer) map[string]any {
 }
 
 const (
+	exampleKeyID      = "k1"
 	exampleSigningKey = "HEREISA32CHARSECRETWHICHISMADEUP"
 	ed25519SigningKey = "HEREISA64CHARSECRETWHICHISMADEUPHEREISA64CHARSECRETWHICHISMADEUP"
-	exampleToken      = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJUZXN0X2p3dFNpZ25lcl9Jc3N1ZUpXVC9zdGFuZGFyZCIsImV4cCI6MTcyNzU3MDU0OCwiaWF0IjoxNzI3NTY5OTQ4LCJpc3MiOiJkaW5uZXJkb25lYmV0dGVyIiwianRpIjoiY3JzYTA3NnRnM3FkdG1jY3E5MTAiLCJuYmYiOjE3Mjc1Njk4ODgsInN1YiI6ImNyc2EwNzZ0ZzNxZHRtY2NxOTBnIn0.tMASrQBoYAq4n1iwOElLqUQsYOARX5T1qxo8RKhvaAg"
 	exampleExpiry     = time.Minute * 10
 
 	// exampleV2Token is a genuine v2.local token, minted by the library this
@@ -60,12 +59,12 @@ const (
 	exampleSubject    = "user_id"
 )
 
-// newRecordingSigner builds a signer with a RecordingObserver swapped in, so a
+// newRecordingIssuer builds an issuer with a RecordingObserver swapped in, so a
 // test can drive its methods and assert what it observed.
-func newRecordingSigner(t *testing.T, signingKey []byte) (*Signer, *observability.RecordingObserver) {
+func newRecordingIssuer(t *testing.T, signingKey []byte) (*Issuer, *observability.RecordingObserver) {
 	t.Helper()
 
-	s, err := NewSigner("platform-test", t.Name(), signingKey)
+	s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: signingKey})
 	must.NoError(t, err)
 
 	obs := observability.NewRecordingObserver()
@@ -74,13 +73,13 @@ func newRecordingSigner(t *testing.T, signingKey []byte) (*Signer, *observabilit
 	return s, obs
 }
 
-func Test_signer_IssueToken(T *testing.T) {
+func TestIssuer_IssueToken(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", t.Name(), []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		ctx := t.Context()
@@ -96,7 +95,7 @@ func Test_signer_IssueToken(T *testing.T) {
 	T.Run("with extra claims", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", t.Name(), []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		ctx := t.Context()
@@ -132,10 +131,10 @@ func Test_signer_IssueToken(T *testing.T) {
 		test.Eq(t, any(accountID), raw)
 	})
 
-	T.Run("mints v4.local with no footer, and every claim survives", func(t *testing.T) {
+	T.Run("mints v4.local with the key ID as its footer, and every claim survives", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		before := time.Now()
 		tokenStr, jti, err := s.IssueToken(t.Context(), exampleSubject, exampleExpiry, map[string]any{
@@ -148,8 +147,7 @@ func Test_signer_IssueToken(T *testing.T) {
 		after := time.Now()
 
 		test.StrHasPrefix(t, "v4.local.", tokenStr)
-		// A footer would be a third separator.
-		test.EqOp(t, 2, strings.Count(tokenStr, "."))
+		test.EqOp(t, exampleKeyID, footerOf(t, tokenStr))
 
 		claims, err := s.ParseToken(t.Context(), tokenStr)
 		must.NoError(t, err)
@@ -187,7 +185,7 @@ func Test_signer_IssueToken(T *testing.T) {
 	T.Run("a non-positive expiry becomes ten minutes", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		before := time.Now()
 		tokenStr, _, err := s.IssueToken(t.Context(), exampleSubject, 0, nil)
@@ -201,7 +199,7 @@ func Test_signer_IssueToken(T *testing.T) {
 	T.Run("reports a claim that cannot be encoded", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		tokenStr, jti, err := s.IssueToken(t.Context(), exampleSubject, exampleExpiry, map[string]any{
 			"bad": make(chan int),
@@ -214,7 +212,7 @@ func Test_signer_IssueToken(T *testing.T) {
 	T.Run("rejects reserved claim key", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", t.Name(), []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		_, _, err = s.IssueToken(t.Context(), exampleSubject, exampleExpiry, map[string]any{
@@ -224,13 +222,13 @@ func Test_signer_IssueToken(T *testing.T) {
 	})
 }
 
-func Test_signer_ParseToken(T *testing.T) {
+func TestIssuer_ParseToken(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", t.Name(), []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		ctx := t.Context()
@@ -254,7 +252,7 @@ func Test_signer_ParseToken(T *testing.T) {
 
 		ctx := t.Context()
 
-		s, obs := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, obs := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims, err := s.ParseToken(ctx, tokenString)
 		test.Error(t, err)
@@ -265,15 +263,17 @@ func Test_signer_ParseToken(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("with the wrong key", func(t *testing.T) {
+	T.Run("with the wrong key under the same ID", func(t *testing.T) {
 		t.Parallel()
 
-		s, obs := newRecordingSigner(t, []byte("00000000000000000000000000000000"))
+		minter, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
+		s, obs := newRecordingIssuer(t, []byte("00000000000000000000000000000000"))
 
-		ctx := t.Context()
+		tokenStr, _, err := minter.IssueToken(t.Context(), exampleSubject, exampleExpiry, nil)
+		must.NoError(t, err)
 
-		claims, err := s.ParseToken(ctx, exampleToken)
-		test.Error(t, err)
+		claims, err := s.ParseToken(t.Context(), tokenStr)
+		must.ErrorContains(t, err, "parsing PASETO token")
 		test.Nil(t, claims)
 
 		op := obs.ObservedOperationWithKeys(t)
@@ -289,13 +289,13 @@ func Test_signer_ParseToken(T *testing.T) {
 		T.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			minter, err := NewSigner("issuer-a", "audience-a", []byte(exampleSigningKey))
+			minter, err := NewIssuer("issuer-a", "audience-a", exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 			must.NoError(t, err)
 
 			tokenStr, _, err := minter.IssueToken(t.Context(), exampleSubject, exampleExpiry, nil)
 			must.NoError(t, err)
 
-			parser, err := NewSigner(tc.issuer, tc.audience, []byte(exampleSigningKey))
+			parser, err := NewIssuer(tc.issuer, tc.audience, exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 			must.NoError(t, err)
 
 			claims, err := parser.ParseToken(t.Context(), tokenStr)
@@ -309,7 +309,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects a v2.local token", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", exampleV2Audience, []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", exampleV2Audience, exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		claims, err := s.ParseToken(t.Context(), exampleV2Token)
@@ -322,7 +322,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("reports a claim that does not decode", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		claims["huge"] = json.Number("1e999")
@@ -335,7 +335,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("missing optional claim returns empty string", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := NewSigner("platform-test", t.Name(), []byte(exampleSigningKey))
+		s, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: []byte(exampleSigningKey)})
 		must.NoError(t, err)
 
 		ctx := t.Context()
@@ -360,7 +360,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects expired token", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		claims["exp"] = time.Now().Add(-time.Hour).UTC()
@@ -373,7 +373,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects token missing exp claim", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		delete(claims, "exp")
@@ -386,7 +386,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects not-yet-valid token", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		claims["nbf"] = time.Now().Add(time.Hour).UTC()
@@ -399,7 +399,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects mismatched audience", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		claims["aud"] = "some-other-service"
@@ -412,7 +412,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("rejects mismatched issuer", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		claims := validClaims(s)
 		claims["iss"] = "some-other-issuer"
@@ -427,7 +427,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	T.Run("accepts a valid crafted token", func(t *testing.T) {
 		t.Parallel()
 
-		s, _ := newRecordingSigner(t, []byte(exampleSigningKey))
+		s, _ := newRecordingIssuer(t, []byte(exampleSigningKey))
 
 		parsed, err := s.ParseToken(t.Context(), craftToken(t, s, validClaims(s)))
 		test.NoError(t, err)
@@ -436,7 +436,7 @@ func Test_signer_ParseToken(T *testing.T) {
 	})
 }
 
-func TestNewSigner_rejectsAnEmptyKey(T *testing.T) {
+func TestNewIssuer_rejectsAnEmptyKey(T *testing.T) {
 	T.Parallel()
 
 	// A zero-length key is not a secret; tokens minted under one are forgeable
@@ -445,14 +445,14 @@ func TestNewSigner_rejectsAnEmptyKey(T *testing.T) {
 		T.Run("rejects an empty signing key", func(t *testing.T) {
 			t.Parallel()
 
-			issuer, err := NewSigner("platform-test", t.Name(), key)
+			issuer, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: key})
 			test.ErrorIs(t, err, platformerrors.ErrEmptyInputParameter)
 			test.Nil(t, issuer)
 		})
 	}
 }
 
-func TestNewSigner_rejectsAWrongLengthKey(T *testing.T) {
+func TestNewIssuer_rejectsAWrongLengthKey(T *testing.T) {
 	T.Parallel()
 
 	// A v4.local key is exactly 32 bytes. The library answers any other length
@@ -461,7 +461,7 @@ func TestNewSigner_rejectsAWrongLengthKey(T *testing.T) {
 		T.Run("rejects a signing key of the wrong length", func(t *testing.T) {
 			t.Parallel()
 
-			issuer, err := NewSigner("platform-test", t.Name(), make([]byte, length))
+			issuer, err := NewIssuer("platform-test", t.Name(), exampleKeyID, tokens.Keyset{exampleKeyID: make([]byte, length)})
 			test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue, test.Sprintf("length %d", length))
 			test.Nil(t, issuer, test.Sprintf("length %d", length))
 		})
