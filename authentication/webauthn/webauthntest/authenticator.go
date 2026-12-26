@@ -75,6 +75,7 @@ type Authenticator struct {
 	signCount    uint32
 	mu           sync.Mutex
 	unverified   bool
+	uncounted    bool
 }
 
 // AuthenticatorOption configures an Authenticator.
@@ -91,6 +92,16 @@ type AuthenticatorOption func(*Authenticator)
 func WithoutUserVerification() AuthenticatorOption {
 	return func(a *Authenticator) {
 		a.unverified = true
+	}
+}
+
+// WithoutSignCount makes a device that keeps no signature counter and reports
+// zero in every ceremony, as synced passkeys commonly do. A relying party cannot
+// tell its clones apart, and must not mistake the device itself for one.
+func WithoutSignCount() AuthenticatorOption {
+	return func(a *Authenticator) {
+		a.uncounted = true
+		a.signCount = 0
 	}
 }
 
@@ -146,6 +157,7 @@ func (a *Authenticator) Clone() *Authenticator {
 		origin:       a.origin,
 		signCount:    a.signCount,
 		unverified:   a.unverified,
+		uncounted:    a.uncounted,
 	}
 }
 
@@ -189,7 +201,8 @@ func (a *Authenticator) Register(tb testing.TB, challenge string) []byte {
 }
 
 // Assert produces the assertion response a browser would POST to finish a
-// login ceremony for challenge, advancing the sign count as it does. userHandle
+// login ceremony for challenge, advancing the sign count as it does unless the
+// device was built WithoutSignCount. userHandle
 // is echoed back by the authenticator, and is what a discoverable login
 // identifies the user by; nil leaves it out.
 func (a *Authenticator) Assert(tb testing.TB, challenge string, userHandle []byte) []byte {
@@ -198,7 +211,9 @@ func (a *Authenticator) Assert(tb testing.TB, challenge string, userHandle []byt
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.signCount++
+	if !a.uncounted {
+		a.signCount++
+	}
 
 	clientData := a.clientData(tb, "webauthn.get", challenge)
 	authData := a.authenticatorData(a.presenceFlags(), nil)

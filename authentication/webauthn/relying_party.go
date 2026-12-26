@@ -24,6 +24,11 @@ const serviceName = "webauthn"
 // aggregator, which is what makes a failed ceremony diagnosable at all.
 const challengeKey = "webauthn.challenge"
 
+// cloneWarningKey is the span and log key set on a login whose signature
+// counter suggests a cloned authenticator. The credential itself is not
+// recorded; the challenge beside it is what ties the line to a ceremony.
+const cloneWarningKey = "webauthn.clone_warning"
+
 // RelyingParty runs the registration and login ceremonies for one Relying
 // Party, keeping each ceremony's state in a SessionStore between the request
 // that begins it and the request that finishes it.
@@ -37,9 +42,11 @@ type RelyingParty struct {
 	clock    clock.Clock
 	o11y     observability.Observer
 
-	instruments *metrics.OperationSet
+	instruments   *metrics.OperationSet
+	cloneWarnings metrics.Int64Counter
 
 	ceremonyTimeout time.Duration
+	rejectClones    bool
 }
 
 // NewRelyingParty builds a RelyingParty over a session store.
@@ -81,12 +88,19 @@ func NewRelyingParty(ctx context.Context, cfg *Config, store SessionStore, opts 
 		return nil, err
 	}
 
+	cloneWarnings, err := metrics.EnsureMetricsProvider(o.metricsProvider).NewInt64Counter(serviceName + "_clone_warnings")
+	if err != nil {
+		return nil, platformerrors.Wrap(err, "creating webauthn clone warning counter")
+	}
+
 	return &RelyingParty{
 		webauthn:        w,
 		store:           store,
 		clock:           o.clock,
 		o11y:            observability.NewObserver(serviceName, o.logger, o.tracerProvider),
 		instruments:     instruments,
+		cloneWarnings:   cloneWarnings,
+		rejectClones:    o.rejectClones,
 		ceremonyTimeout: resolved.CeremonyTimeout.Duration(),
 	}, nil
 }
@@ -214,9 +228,25 @@ func (rp *RelyingParty) BeginLogin(
 // against a known user, and returns the credential that answered it.
 //
 // The returned credential carries the authenticator's sign count, which the
-// application is expected to write back: a count that goes backwards is how a
+// application is expected to write back: a count that fails to advance is how a
 // cloned authenticator announces itself, and nothing can notice that unless the
 // last one was stored.
+//
+// When that happens the credential comes back with Authenticator.CloneWarning
+// set: two copies of the private key may be in use, and this login may be
+// either one. The login still succeeds, with a logged warning and a count on
+// webauthn_clone_warnings, unless the relying party was built with
+// WithCloneRejection, in which case it fails with ErrClonedAuthenticator. A
+// caller that does not opt into that has to read CloneWarning itself, and
+// should not treat the login as an ordinary one: refuse it, ask for another
+// factor, or flag the credential for its owner to replace. Writing the sign
+// count back does not address it, because on a warning the count is the one
+// already stored.
+//
+// Nothing here clears CloneWarning. If the application stores it and returns it
+// from WebAuthnCredentials, every later login with that credential carries it
+// too. The log line, the counter and the rejection concern only the login at
+// hand, whatever was stored.
 //
 // The options given to BeginLogin are not a guarantee about the assertion that
 // arrives here. An endpoint whose policy depends on one passes the matching
@@ -307,6 +337,12 @@ func (rp *RelyingParty) BeginDiscoverableLogin(
 //
 // As with FinishLogin, what the endpoint requires of the assertion is stated
 // here, with FinishOptions, rather than left to BeginDiscoverableLogin's.
+//
+// The sign count and Authenticator.CloneWarning on the returned credential are
+// FinishLogin's too. CloneWarning means the passkey may have been cloned, and
+// the login succeeds regardless unless the relying party was built with
+// WithCloneRejection, so a caller that did not opt in has to read it and
+// refuse, step up, or flag the credential.
 func (rp *RelyingParty) FinishDiscoverableLogin(
 	ctx context.Context,
 	handler DiscoverableUserHandler,
@@ -395,9 +431,15 @@ func (rp *RelyingParty) validateLogin(
 		return nil, err
 	}
 
-	credential, err := rp.webauthn.ValidateLogin(user, session.SessionData, parsed)
+	validated := &validatedUser{User: user}
+
+	credential, err := rp.webauthn.ValidateLogin(validated, session.SessionData, parsed)
 	if err != nil {
 		return nil, rp.failed(ctx, op.Error(err, "verifying webauthn assertion"))
+	}
+
+	if err = rp.checkClone(ctx, op, validated, parsed); err != nil {
+		return nil, rp.failed(ctx, op.Error(err, "checking the webauthn signature counter"))
 	}
 
 	if err = check(credential, opts); err != nil {
@@ -425,15 +467,49 @@ func (rp *RelyingParty) validateDiscoverableLogin(
 		return nil, nil, err
 	}
 
-	if user, credential, err = rp.webauthn.ValidatePasskeyLogin(handler, session.SessionData, parsed); err != nil {
+	validated := &validatedUser{}
+
+	_, credential, err = rp.webauthn.ValidatePasskeyLogin(validated.resolveWith(handler), session.SessionData, parsed)
+	if err != nil {
 		return nil, nil, rp.failed(ctx, op.Error(err, "verifying discoverable webauthn assertion"))
+	}
+
+	if err = rp.checkClone(ctx, op, validated, parsed); err != nil {
+		return nil, nil, rp.failed(ctx, op.Error(err, "checking the discoverable webauthn signature counter"))
 	}
 
 	if err = check(credential, opts); err != nil {
 		return nil, nil, rp.failed(ctx, op.Error(err, "checking what the discoverable webauthn login requires"))
 	}
 
-	return user, credential, nil
+	return validated.User, credential, nil
+}
+
+// checkClone records a verified login whose signature counter suggests a cloned
+// authenticator, and refuses it if the relying party was built to.
+//
+// It runs before the caller's FinishOptions, so that a login they refuse still
+// leaves the warning behind: the signature was good, which is all the evidence
+// of a second copy there will be.
+func (rp *RelyingParty) checkClone(
+	ctx context.Context,
+	op observability.Operation,
+	user *validatedUser,
+	parsed *protocol.ParsedCredentialAssertionData,
+) error {
+	if !user.cloneSuspected(parsed) {
+		return nil
+	}
+
+	op.Set(cloneWarningKey, true)
+	op.Logger().Warn("webauthn signature counter did not advance, the authenticator may be cloned")
+	rp.cloneWarnings.Add(ctx, 1)
+
+	if rp.rejectClones {
+		return ErrClonedAuthenticator
+	}
+
+	return nil
 }
 
 // save stores a ceremony's state, marked with the kind of ceremony it is, for
