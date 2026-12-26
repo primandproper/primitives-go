@@ -13,7 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
-	"github.com/keighl/postmark"
+	"github.com/mrz1836/postmark"
 )
 
 const (
@@ -115,11 +115,11 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 		From:     email.FormatAddress(details.FromName, details.FromAddress),
 		To:       email.FormatAddress(details.ToName, details.ToAddress),
 		Subject:  details.Subject,
-		HtmlBody: details.HTMLContent,
+		HTMLBody: details.HTMLContent,
 		ReplyTo:  details.ReplyTo(),
 	}
 
-	resp, err := e.client.SendEmail(pmEmail)
+	resp, err := e.client.SendEmail(ctx, pmEmail)
 	if err != nil {
 		circuitbreaking.Report(e.circuitBreaker, err)
 		e.errorCounter.Add(ctx, 1)
