@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -628,6 +629,55 @@ func TestWithLoader_InvalidatedDuringLoad(T *testing.T) {
 				test.MapEmpty(t, c.loads)
 			})
 		})
+	}
+
+	// The loader has returned and its result is stored, but singleflight has not
+	// retired the flight yet, so a delete landing now must still keep a later Get
+	// from joining it. Holding the flight function open after runLoader makes that
+	// gap as wide as the test needs. A flight that found the key already filled
+	// has the same gap without ever calling the loader.
+	for name, invalidate := range invalidations {
+		for _, filled := range []bool{false, true} {
+			T.Run(fmt.Sprintf("%s after the read, already filled %t", name, filled), func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+
+					source := "stale"
+					c := newLoadingCache(t, func(context.Context, string) (*example, error) {
+						return &example{Name: source}, nil
+					})
+
+					if filled {
+						must.NoError(t, c.Set(ctx, exampleKey, &example{Name: source}))
+					}
+
+					release := make(chan struct{})
+					ch := c.flight.DoChan(exampleKey, func() (any, error) {
+						value, err := c.runLoader(ctx, exampleKey)
+						<-release
+
+						return value, err
+					})
+
+					synctest.Wait()
+
+					source = "fresh"
+					must.NoError(t, invalidate(ctx, c))
+
+					// Joining the held flight would wait out the deadline.
+					got, err := c.Get(ctx, exampleKey)
+					close(release)
+					<-ch
+
+					must.NoError(t, err)
+					test.EqOp(t, "fresh", got.Name)
+					test.MapEmpty(t, c.loads)
+				})
+			})
+		}
 	}
 
 	T.Run("deleting another key leaves the load alone", func(t *testing.T) {

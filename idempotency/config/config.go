@@ -114,6 +114,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 //
 // db is required only when the lock provider is postgres; pass nil otherwise.
 //
+// ctx bounds construction only. The Manager owns the record store built here, so
+// a caller done with the Manager must Close it.
+//
 // The transport adapters have their own NewManager, and callers wiring up HTTP
 // or gRPC should prefer those: they apply the recordable rule for that
 // transport, which this one cannot know. Reach for this when the guarded work
@@ -151,7 +154,7 @@ func NewManager[T any](
 		distributedlockcfg.WithTracerProvider(o.tracerProvider),
 		distributedlockcfg.WithMetricsProvider(o.metricsProvider))
 	if err != nil {
-		return nil, errors.Wrap(err, "building idempotency locker")
+		return nil, errors.Join(errors.Wrap(err, "building idempotency locker"), store.Close())
 	}
 
 	policy := idempotency.FailClosed
@@ -160,7 +163,8 @@ func NewManager[T any](
 	}
 
 	// Caller options are appended last so they win over anything configured.
-	return idempotency.NewManager(store, locker, append([]idempotency.Option{
+	manager, err := idempotency.NewManager(store, locker, append([]idempotency.Option{
+		idempotency.WithOwnedStore(),
 		idempotency.WithTTL(resolved.TTL.Duration()),
 		idempotency.WithInFlightTTL(resolved.InFlightTTL.Duration()),
 		idempotency.WithMaxKeyLength(resolved.MaxKeyLength),
@@ -170,4 +174,9 @@ func NewManager[T any](
 		idempotency.WithTracerProvider(o.tracerProvider),
 		idempotency.WithMetricsProvider(o.metricsProvider),
 	}, o.manager...)...)
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+
+	return manager, nil
 }

@@ -1576,3 +1576,41 @@ func TestManager_Do_LockReleaseFailure(T *testing.T) {
 		})
 	}
 }
+
+func TestManager_Close(T *testing.T) {
+	T.Parallel()
+
+	errClose := platformerrors.New("closing")
+
+	T.Run("closes a store it owns", func(t *testing.T) {
+		t.Parallel()
+
+		store := &cachemock.CacheMock[Record[payload]]{CloseFunc: func() error { return nil }}
+		m, err := NewManager(store, newLocker(t), WithOwnedStore())
+		must.NoError(t, err)
+
+		test.NoError(t, m.Close())
+		test.SliceLen(t, 1, store.CloseCalls())
+	})
+
+	T.Run("reports a store that will not close", func(t *testing.T) {
+		t.Parallel()
+
+		store := &cachemock.CacheMock[Record[payload]]{CloseFunc: func() error { return errClose }}
+		m, err := NewManager(store, newLocker(t), WithOwnedStore())
+		must.NoError(t, err)
+
+		test.ErrorIs(t, m.Close(), errClose)
+	})
+
+	T.Run("leaves a store it was lent alone", func(t *testing.T) {
+		t.Parallel()
+
+		store := &cachemock.CacheMock[Record[payload]]{}
+		m, err := NewManager(store, newLocker(t))
+		must.NoError(t, err)
+
+		test.NoError(t, m.Close())
+		test.SliceEmpty(t, store.CloseCalls())
+	})
+}

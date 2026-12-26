@@ -82,8 +82,8 @@ func WithLoader[T any](loader Loader[T]) Option {
 // by pointer.
 type loadToken struct{ _ byte }
 
-// beginLoad records that a load of key is about to read its source, so a delete
-// that lands before the load finishes can disown it.
+// beginLoad records that a flight for key is about to read, from the cache or
+// from the loader, so a delete that lands before the flight ends can disown it.
 func (i *Cache[T]) beginLoad(key string) *loadToken {
 	token := &loadToken{}
 
@@ -95,14 +95,20 @@ func (i *Cache[T]) beginLoad(key string) *loadToken {
 	return token
 }
 
-// endLoad drops token's record, unless a delete already did or a newer load has
-// since taken its place.
+// endLoad drops token's record and retires its flight, unless a delete already
+// did both or a newer load has since taken its place.
+//
+// The flight is forgotten here rather than left for singleflight to retire once
+// the function returns. Between the two, a delete would find no token to disown
+// while a later Get could still join the flight and be handed the deleted value.
+// Doing both under the cache's lock means a flight that has read anything can be
+// joined only while a delete can still find it.
 func (i *Cache[T]) endLoad(key string, token *loadToken) {
 	i.cacheMu.Lock()
 	defer i.cacheMu.Unlock()
 
 	if i.loads[key] == token {
-		delete(i.loads, key)
+		i.disownLoadLocked(key)
 	}
 }
 
@@ -205,6 +211,11 @@ func (i *Cache[T]) load(ctx context.Context, key string) (*T, error) {
 // runLoader is the body of a flight: it runs the loader for key and stores what
 // it returns.
 func (i *Cache[T]) runLoader(ctx context.Context, key string) (*T, error) {
+	// Before the re-read and not only before the loader: a value read from the
+	// cache can be deleted while this flight is still joinable too.
+	token := i.beginLoad(key)
+	defer i.endLoad(key, token)
+
 	// A flight that started after another one for the same key finished may
 	// find the key already filled, so it re-reads before computing. Joiners
 	// of a flight already in progress never reach this func at all — they
@@ -213,9 +224,6 @@ func (i *Cache[T]) runLoader(ctx context.Context, key string) (*T, error) {
 	if e, ok := i.lookup(key); ok && !i.expired(e) {
 		return e.value, nil
 	}
-
-	token := i.beginLoad(key)
-	defer i.endLoad(key, token)
 
 	i.cacheLoadCounter.Add(ctx, 1)
 

@@ -692,6 +692,11 @@ func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cac
 // cluster mode there is a command per hash slot, and they are queued on a
 // pipeline: the cluster client splits it by node and sends the nodes' shares
 // concurrently, so a batch costs a round trip per node rather than one per slot.
+//
+// The pipeline retries less than a command sent alone. go-redis follows MOVED and
+// ASK for every command in it, but retries the transient replies (TRYAGAIN,
+// CLUSTERDOWN, READONLY) only when the first command in a node's share met one.
+// Met by any other, it fails the batch, and retrying is left to the caller.
 func (i *Cache[T]) runBySlot(ctx context.Context, keys []string, issue func(c multiKeyClient, group []string) redis.Cmder) error {
 	if !i.isCluster {
 		return issue(i.client, keys).Err()

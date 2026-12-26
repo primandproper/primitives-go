@@ -52,7 +52,7 @@ type Cache[T any] struct {
 	// flight collapses concurrent loads for one key. It is only reached when a
 	// loader is configured, and is zero-valued and unused otherwise.
 	flight singleflight.Group
-	// loads holds the token of the load in progress for each key, guarded by
+	// loads holds the token of the flight in progress for each key, guarded by
 	// cacheMu. A delete removes the token, which is how a load learns that its
 	// result was invalidated while it ran. Tracking loads rather than counting
 	// deletes per key keeps this bounded by the loads in flight.

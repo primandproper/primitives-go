@@ -60,6 +60,7 @@ func NewManager[T any](
 		maxKeyLength:       o.maxKeyLength,
 		recordVersion:      o.recordVersion,
 		storeFailurePolicy: o.storeFailurePolicy,
+		ownsStore:          o.ownsStore,
 		recordable:         func(*T) bool { return true },
 	}
 
@@ -111,6 +112,20 @@ func NewManager[T any](
 	}
 
 	return m, nil
+}
+
+// Close closes the record store if the Manager owns it — see WithOwnedStore —
+// and does nothing otherwise. A Manager built by idempotencycfg.NewManager owns
+// its store, and must be closed for a memory store's sweep to stop.
+//
+// Call it once no Do is running. The locker is never closed, since a
+// ScopedLocker has no Close.
+func (m *Manager[T]) Close() error {
+	if !m.ownsStore {
+		return nil
+	}
+
+	return platformerrors.Wrap(m.store.Close(), "closing idempotency record store")
 }
 
 // Do runs fn at most once for key.

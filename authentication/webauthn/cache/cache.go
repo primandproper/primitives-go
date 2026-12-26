@@ -51,6 +51,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 	"github.com/primandproper/primitives-go/v3/cache"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -75,8 +76,9 @@ const keyPrefix = "webauthn:ceremony:"
 // cache-backed ceremony state can depend on that choice rather than on the
 // webauthn.SessionStore seam.
 type SessionStore struct {
-	cache cache.Cache[webauthn.SessionData]
-	o11y  observability.Observer
+	cache     cache.Cache[webauthn.SessionData]
+	o11y      observability.Observer
+	ownsCache bool
 }
 
 var _ webauthn.SessionStore = (*SessionStore)(nil)
@@ -98,9 +100,20 @@ func NewSessionStore(c cache.Cache[webauthn.SessionData], opts ...Option) (*Sess
 	o := newOptions(opts)
 
 	return &SessionStore{
-		cache: c,
-		o11y:  observability.NewObserver(serviceName, o.logger, o.tracerProvider),
+		cache:     c,
+		o11y:      observability.NewObserver(serviceName, o.logger, o.tracerProvider),
+		ownsCache: o.ownsCache,
 	}, nil
+}
+
+// Close closes the cache if the store owns it — see WithOwnedCache — and does
+// nothing otherwise.
+func (s *SessionStore) Close() error {
+	if !s.ownsCache {
+		return nil
+	}
+
+	return platformerrors.Wrap(s.cache.Close(), "closing webauthn ceremony session cache")
 }
 
 // cacheKey is the key a challenge's ceremony is stored under.
