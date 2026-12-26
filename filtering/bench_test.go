@@ -57,7 +57,7 @@ func BenchmarkQueryFilter_FromParams(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			for b.Loop() {
 				qf := &QueryFilter{}
-				errSink = qf.FromParams(c.params)
+				_, errSink = qf.FromParams(c.params, ArchivedAllowed)
 				filterSink = qf
 			}
 		})
@@ -83,21 +83,21 @@ func BenchmarkQueryFilter_ExtractFromRequest(b *testing.B) {
 	b.Run("noQuery", func(b *testing.B) {
 		req := build(b, "")
 		for b.Loop() {
-			filterSink, errSink = ExtractQueryFilterFromRequest(req)
+			filterSink, _, errSink = ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		}
 	})
 
 	b.Run("typical", func(b *testing.B) {
 		req := build(b, "cursor=cursor_01HZY0000000000000&limit=50")
 		for b.Loop() {
-			filterSink, errSink = ExtractQueryFilterFromRequest(req)
+			filterSink, _, errSink = ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		}
 	})
 
 	b.Run("full", func(b *testing.B) {
 		req := build(b, benchParams().Encode())
 		for b.Loop() {
-			filterSink, errSink = ExtractQueryFilterFromRequest(req)
+			filterSink, _, errSink = ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		}
 	})
 }
@@ -106,7 +106,7 @@ func BenchmarkQueryFilter_ExtractFromRequest(b *testing.B) {
 // builds a next-page link.
 func BenchmarkQueryFilter_ToValues(b *testing.B) {
 	full := &QueryFilter{}
-	full.FromParams(benchParams())
+	full.FromParams(benchParams(), ArchivedAllowed)
 
 	b.Run("default", func(b *testing.B) {
 		qf := DefaultQueryFilter()

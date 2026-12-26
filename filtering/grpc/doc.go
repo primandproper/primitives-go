@@ -15,12 +15,12 @@ without this package's numbers being restated anywhere a consumer keeps them.
 
 include_archived is the one field QueryFilterFromProto does not take at the
 client's word. Whether a caller may see archived rows is the surface's
-question, so QueryFilterFromProto takes the answer as an ArchiveDecision and
-will not decode a filter without one: a denied decision clears the field,
-answering with live rows rather than an error, and reports that it did so for
-the read's span. A
-surface that had to remember to clear it afterward is a surface that can
-forget, and two did.
+question, so QueryFilterFromProto takes the answer as a
+filtering.ArchiveDecision and will not decode a filter without one: a denied
+decision clears the field, answering with live rows rather than an error, and
+reports that it did so for the read's span. A surface that had to remember to
+clear it afterward is a surface that can forget, and two did. The HTTP path
+takes the same decision and applies it with the same code.
 
 It is a subpackage rather than part of filtering itself because filtering
 builds no SQL, touches no database, and should take on no protobuf runtime

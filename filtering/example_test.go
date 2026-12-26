@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 
 	"github.com/primandproper/primitives-go/v3/filtering"
 	"github.com/primandproper/primitives-go/v3/llm"
@@ -140,6 +142,38 @@ func ExampleDrain() {
 	// rows: 2
 	// counts: 2 40 true
 	// next cursor: recipe_002
+}
+
+// An HTTP list handler decoding its filter. The caller holds the read grant but
+// not the one that archives the noun, so its request for archived rows is
+// cleared: the page it gets holds live rows only.
+func ExampleExtractQueryFilterFromRequest() {
+	hasArchiveGrant := false // grants.Has(PermissionArchiveRecipes), in a real handler
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/recipes?limit=10&includeArchived=true", http.NoBody)
+
+	filter, cleared, err := filtering.ExtractQueryFilterFromRequest(req, filtering.ArchivedIf(hasArchiveGrant))
+	if err != nil {
+		// A parameter that could not be read. The filter is still usable, so a
+		// handler can list with it, or refuse the request: errors/http renders
+		// this as a 400.
+		fmt.Println("unreadable filter:", err)
+	}
+
+	if cleared {
+		// A real handler records this on the read's Operation, under
+		// keys.FilterIncludeArchivedClearedKey, or answers 403 if it would
+		// rather not narrow the read silently.
+		fmt.Println("includeArchived cleared")
+	}
+
+	fmt.Println("limit:", *filter.MaxResponseSize)
+	fmt.Println("binds include_archived:", filtering.ToSQLArgs(filter).IncludeArchived.Valid)
+
+	// Output:
+	// includeArchived cleared
+	// limit: 10
+	// binds include_archived: false
 }
 
 // A decoder for a wire format reaches its page size as something wider than a

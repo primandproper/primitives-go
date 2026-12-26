@@ -57,6 +57,14 @@
 // caller walking a keyset to its end sees those two as the same 0. CountsKnown
 // separates them, and Counts is the read that cannot skip the question.
 //
+// Whether archived rows count is the one field a client does not get to settle.
+// Asking for them is a request, and whether the caller may see them is the
+// surface's question, so every converter from a wire format takes the answer as
+// an ArchiveDecision and does not compile without one. ArchivedDenied clears
+// the request and says that it did, so a surface can record the narrowing on
+// the read's span or refuse the request outright. The gate is one method,
+// ArchiveDecision.Apply, whichever transport the filter arrived over.
+//
 // Defaults and bounds apply to a filter however it arrived. Parsing one out of
 // query parameters is only the transport that has a parser here; Normalize is
 // the same rule for a filter decoded from anywhere else, and is what the schema
@@ -424,7 +432,14 @@ func (qf *QueryFilter) ObservabilityValues() map[string]any {
 // ignored error behave as the old method did — but a caller reporting the failure
 // to a client should discard the filter rather than list against a half-applied
 // one.
-func (qf *QueryFilter) FromParams(params url.Values) error {
+//
+// archived is whether this caller may see archived rows; see ArchiveDecision for
+// why it has to be said. Under ArchivedDenied the filter comes out with
+// IncludeArchived absent, whatever the client sent and whatever the filter held
+// before. cleared reports that the client asked for archived rows and the
+// decision took them away. It is about the parameters only: a value the filter
+// already held is cleared without being reported as something the client sent.
+func (qf *QueryFilter) FromParams(params url.Values, archived ArchiveDecision) (cleared bool, err error) {
 	var errs []error
 
 	// unreadable names the parameter and the value that would not parse. The
@@ -453,9 +468,9 @@ func (qf *QueryFilter) FromParams(params url.Values) error {
 			return
 		}
 
-		t, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			errs = append(errs, unreadable(key, raw, err))
+		t, parseErr := time.Parse(time.RFC3339Nano, raw)
+		if parseErr != nil {
+			errs = append(errs, unreadable(key, raw, parseErr))
 
 			return
 		}
@@ -468,11 +483,11 @@ func (qf *QueryFilter) FromParams(params url.Values) error {
 	}
 
 	if raw := params.Get(QueryKeyLimit); raw != "" {
-		i, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil {
-			errs = append(errs, unreadable(QueryKeyLimit, raw, err))
+		i, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			errs = append(errs, unreadable(QueryKeyLimit, raw, parseErr))
 		} else {
-			qf.MaxResponseSize = new(ClampResponseSize(i))
+			qf.SetMaxResponseSize(i)
 		}
 	}
 
@@ -481,14 +496,19 @@ func (qf *QueryFilter) FromParams(params url.Values) error {
 	parseTime(QueryKeyUpdatedBefore, &qf.UpdatedBefore)
 	parseTime(QueryKeyUpdatedAfter, &qf.UpdatedAfter)
 
+	var requestedArchived bool
+
 	if raw := params.Get(QueryKeyIncludeArchived); raw != "" {
-		i, err := strconv.ParseBool(raw)
-		if err != nil {
-			errs = append(errs, unreadable(QueryKeyIncludeArchived, raw, err))
+		i, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			errs = append(errs, unreadable(QueryKeyIncludeArchived, raw, parseErr))
 		} else {
 			qf.IncludeArchived = &i
+			requestedArchived = i
 		}
 	}
+
+	cleared = archived.Apply(qf) && requestedArchived
 
 	if raw := params.Get(QueryKeySortBy); raw != "" {
 		switch strings.ToLower(raw) {
@@ -505,7 +525,7 @@ func (qf *QueryFilter) FromParams(params url.Values) error {
 		}
 	}
 
-	return platformerrors.Join(errs...)
+	return cleared, platformerrors.Join(errs...)
 }
 
 // ClampResponseSize is the page-size ceiling, and the only place it is applied.
@@ -712,15 +732,22 @@ func (qf *QueryFilter) ToPagination() Pagination {
 // the error and list anyway. One that would rather not answer a mistyped filter
 // with a plausible-looking page has an error wrapping
 // errors.ErrUnrecognizedInputValue, which errors/http already renders as a 400.
-func ExtractQueryFilterFromRequest(req *http.Request) (*QueryFilter, error) {
-	qf := DefaultQueryFilter()
-	err := qf.FromParams(req.URL.Query())
+//
+// archived is whether this caller may see archived rows; see ArchiveDecision for
+// why it has to be said. cleared reports that the client asked for them and the
+// decision took them away. A surface that answers with live rows records it on
+// the read's span, under keys.FilterIncludeArchivedClearedKey, so that "my
+// archived rows stopped arriving" is answerable from a trace; one that would
+// rather not narrow silently answers 403 instead.
+func ExtractQueryFilterFromRequest(req *http.Request, archived ArchiveDecision) (qf *QueryFilter, cleared bool, err error) {
+	qf = DefaultQueryFilter()
+	cleared, err = qf.FromParams(req.URL.Query(), archived)
 
 	// FromParams has already reported an unrecognized sort direction and left the
 	// default in place, so Normalize finds nothing to report here; it is called
 	// for the page-size defaulting, and joined rather than discarded so that
 	// stays true if either side gains a check the other does not have.
-	return qf, platformerrors.Join(err, qf.Normalize())
+	return qf, cleared, platformerrors.Join(err, qf.Normalize())
 }
 
 // Counts returns how many rows matched the filter, how many were in scope

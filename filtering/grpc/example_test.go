@@ -21,7 +21,7 @@ func ExampleQueryFilterFromProto() {
 	filter, _, err := filteringgrpc.QueryFilterFromProto(&filteringpb.QueryFilter{
 		MaxResponseSize: new(uint32(70000)),
 		Cursor:          new("row-42"),
-	}, filteringgrpc.ArchivedDenied)
+	}, filtering.ArchivedDenied)
 	if err != nil {
 		// A filter that could not be read in full is still usable. Answer with
 		// it, or refuse the request — errors/grpc renders this as
@@ -48,7 +48,7 @@ func ExampleQueryFilterFromProto_archivedDenied() {
 
 	filter, cleared, err := filteringgrpc.QueryFilterFromProto(&filteringpb.QueryFilter{
 		IncludeArchived: new(true),
-	}, filteringgrpc.ArchivedIf(hasArchiveGrant))
+	}, filtering.ArchivedIf(hasArchiveGrant))
 	if err != nil {
 		panic(err)
 	}
@@ -69,7 +69,7 @@ func ExampleQueryFilterFromProto_archivedDenied() {
 // An absent filter is the default one, so a client that sent nothing is
 // answered under the same rules as one that sent an empty filter.
 func ExampleQueryFilterFromProto_absent() {
-	filter, _, err := filteringgrpc.QueryFilterFromProto(nil, filteringgrpc.ArchivedDenied)
+	filter, _, err := filteringgrpc.QueryFilterFromProto(nil, filtering.ArchivedDenied)
 	if err != nil {
 		panic(err)
 	}

@@ -266,13 +266,15 @@ func TestQueryFilter_FromParams(T *testing.T) {
 			QueryKeyIncludeArchived:   []string{strconv.FormatBool(true)},
 		}
 
-		must.NoError(t, actual.FromParams(exampleInput))
+		_, err = actual.FromParams(exampleInput, ArchivedAllowed)
+		must.NoError(t, err)
 
 		test.Eq(t, expected, actual)
 
 		exampleInput[QueryKeySortBy] = []string{*SortAscending}
 
-		must.NoError(t, actual.FromParams(exampleInput))
+		_, err = actual.FromParams(exampleInput, ArchivedAllowed)
+		must.NoError(t, err)
 		test.EqOp(t, SortAscending, actual.SortBy)
 	})
 }
@@ -287,7 +289,7 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 
 		// Every key present and empty, which is what a client sending `?limit=`
 		// produces. None of them is a value that failed to parse.
-		must.NoError(t, qf.FromParams(url.Values{
+		_, err := qf.FromParams(url.Values{
 			QueryKeyLimit:           []string{""},
 			QueryKeyCreatedBefore:   []string{""},
 			QueryKeyCreatedAfter:    []string{""},
@@ -295,7 +297,8 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 			QueryKeyUpdatedAfter:    []string{""},
 			QueryKeyIncludeArchived: []string{""},
 			QueryKeySortBy:          []string{""},
-		}))
+		}, ArchivedAllowed)
+		must.NoError(t, err)
 
 		test.Eq(t, DefaultQueryFilter(), qf)
 	})
@@ -315,7 +318,7 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 		T.Run("reports an unreadable "+name, func(t *testing.T) {
 			t.Parallel()
 
-			err := DefaultQueryFilter().FromParams(params)
+			_, err := DefaultQueryFilter().FromParams(params, ArchivedAllowed)
 			must.Error(t, err)
 			test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 		})
@@ -324,11 +327,11 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 	T.Run("reports every unreadable parameter, not just the first", func(t *testing.T) {
 		t.Parallel()
 
-		err := DefaultQueryFilter().FromParams(url.Values{
+		_, err := DefaultQueryFilter().FromParams(url.Values{
 			QueryKeyLimit:        []string{"fifty"},
 			QueryKeyCreatedAfter: []string{"yesterday"},
 			QueryKeySortBy:       []string{"sideways"},
-		})
+		}, ArchivedAllowed)
 
 		must.Error(t, err)
 		test.StrContains(t, err.Error(), QueryKeyLimit)
@@ -341,11 +344,11 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 
 		qf := DefaultQueryFilter()
 
-		err := qf.FromParams(url.Values{
+		_, err := qf.FromParams(url.Values{
 			QueryKeyCursor: []string{"abc"},
 			QueryKeyLimit:  []string{"fifty"},
 			QueryKeySortBy: []string{*SortDescending},
-		})
+		}, ArchivedAllowed)
 
 		must.Error(t, err)
 		must.NotNil(t, qf.Cursor)
@@ -358,9 +361,10 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 
 		qf := DefaultQueryFilter()
 
-		must.NoError(t, qf.FromParams(url.Values{
+		_, err := qf.FromParams(url.Values{
 			QueryKeyLimit: []string{strconv.Itoa(int(MaxQueryFilterLimit) * 10)},
-		}))
+		}, ArchivedAllowed)
+		must.NoError(t, err)
 
 		must.NotNil(t, qf.MaxResponseSize)
 		test.EqOp(t, MaxQueryFilterLimit, *qf.MaxResponseSize)
@@ -375,7 +379,7 @@ func TestQueryFilter_FromParams_parseFailures(T *testing.T) {
 
 		req.URL.RawQuery = url.Values{QueryKeyLimit: []string{"fifty"}}.Encode()
 
-		qf, err := ExtractQueryFilterFromRequest(req)
+		qf, _, err := ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		must.Error(t, err)
 		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
 		test.Eq(t, DefaultQueryFilter(), qf)
@@ -512,7 +516,8 @@ func TestQueryFilter_SetMaxResponseSize(T *testing.T) {
 		t.Parallel()
 
 		parsed := &QueryFilter{}
-		must.NoError(t, parsed.FromParams(url.Values{QueryKeyLimit: []string{"70000"}}))
+		_, err := parsed.FromParams(url.Values{QueryKeyLimit: []string{"70000"}}, ArchivedAllowed)
+		must.NoError(t, err)
 
 		set := &QueryFilter{}
 		set.SetMaxResponseSize(70000)
@@ -603,7 +608,7 @@ func TestExtractQueryFilter(T *testing.T) {
 		must.NotNil(t, req)
 
 		req.URL.RawQuery = exampleInput.Encode()
-		actual, err := ExtractQueryFilterFromRequest(req)
+		actual, _, err := ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		test.NoError(t, err)
 		test.Eq(t, expected, actual)
 	})
@@ -628,7 +633,7 @@ func TestExtractQueryFilter(T *testing.T) {
 		must.NotNil(t, req)
 
 		req.URL.RawQuery = exampleInput.Encode()
-		actual, err := ExtractQueryFilterFromRequest(req)
+		actual, _, err := ExtractQueryFilterFromRequest(req, ArchivedAllowed)
 		test.NoError(t, err)
 		test.Eq(t, expected, actual)
 	})
