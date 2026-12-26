@@ -22,6 +22,11 @@ what makes swapping JWT for PASETO a configuration change: a refresh flow
 branching on ErrTokenExpired keeps matching, where it would otherwise silently
 stop the moment the underlying library's own sentinel changed.
 
+Which failure comes first is the backend's own. A token minted for another
+audience or by another issuer never authenticates under the paseto signer, which
+binds both into the encryption, so it is a parse error there and one of the
+sentinels under jwt. Both reject it.
+
 Implementations translate rather than replace, so the backing library's error is
 still reachable underneath for anyone who wants the detail.
 

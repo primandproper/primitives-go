@@ -3,6 +3,7 @@ module github.com/primandproper/primitives-go/v3
 go 1.27
 
 require (
+	aidanwoods.dev/go-paseto v1.6.0
 	cloud.google.com/go/kms v1.26.0
 	cloud.google.com/go/pubsub/v2 v2.5.0
 	cloud.google.com/go/secretmanager v1.16.0
@@ -58,7 +59,6 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.6.1
 	github.com/mozilla-ai/any-llm-go v0.9.0
 	github.com/mssola/useragent v1.0.0
-	github.com/o1egl/paseto/v2 v2.1.1
 	github.com/open-feature/go-sdk v1.17.1
 	github.com/open-feature/go-sdk-contrib/providers/launchdarkly v0.1.6
 	github.com/posthog/posthog-go v1.11.1
@@ -124,6 +124,7 @@ require (
 )
 
 require (
+	aidanwoods.dev/go-result v0.3.1 // indirect
 	cel.dev/expr v0.25.1 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.20.0 // indirect
@@ -254,7 +255,6 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mdelapenya/tlscert v0.2.0 // indirect
 	github.com/mfridman/interpolate v0.0.2 // indirect
-	github.com/mitchellh/mapstructure v1.1.2 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.2.0 // indirect
 	github.com/moby/patternmatcher v0.6.0 // indirect
