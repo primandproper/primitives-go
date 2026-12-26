@@ -39,6 +39,12 @@ var answerRoutes = []struct{ method, pattern string }{
 	{http.MethodGet, "/mixed/fixed"},
 	{http.MethodPost, "/other"},
 	{http.MethodPost, "/write-only"},
+	// Fixed text that has to be percent-escaped in a request, or may be.
+	{http.MethodGet, "/café/{id}"},
+	{http.MethodGet, "/a b"},
+	{http.MethodGet, "/pre%20escaped"},
+	{http.MethodGet, "/100%"},
+	{http.MethodGet, "/jobs:run"},
 	{http.MethodGet, "/"},
 }
 
@@ -81,6 +87,21 @@ var answerCases = []struct {
 	{name: "that route is not a prefix", method: http.MethodGet, target: "/slashed/more", status: http.StatusNotFound},
 	{name: "the root", method: http.MethodGet, target: "/", status: http.StatusOK, route: "GET /"},
 	{name: "the root is not a prefix", method: http.MethodGet, target: "/nope", status: http.StatusNotFound},
+
+	{name: "escaped fixed text", method: http.MethodGet, target: "/caf%C3%A9/x", status: http.StatusOK, route: "GET /café/{id}"},
+	{name: "escaped fixed text in lower-case hex", method: http.MethodGet, target: "/caf%c3%a9/x", status: http.StatusOK, route: "GET /café/{id}"},
+	{name: "escaped fixed text and an escaped slash", method: http.MethodGet, target: "/caf%C3%A9/a%2Fb", status: http.StatusOK, route: "GET /café/{id}"},
+	{name: "HEAD on escaped fixed text", method: http.MethodHead, target: "/caf%C3%A9/a%2Fb", status: http.StatusOK, route: "GET /café/{id}"},
+	{name: "wrong method on escaped fixed text", method: http.MethodPost, target: "/caf%C3%A9/a%2Fb", status: http.StatusMethodNotAllowed, allow: "GET, HEAD"},
+	{name: "an escaped space in fixed text", method: http.MethodGet, target: "/a%20b", status: http.StatusOK, route: "GET /a b"},
+	{name: "a plus is not a space in fixed text", method: http.MethodGet, target: "/a+b", status: http.StatusNotFound},
+	{name: "a pattern registered escaped", method: http.MethodGet, target: "/pre%20escaped", status: http.StatusOK, route: "GET /pre%20escaped"},
+	{name: "a percent sign in fixed text", method: http.MethodGet, target: "/100%25", status: http.StatusOK, route: "GET /100%"},
+	{name: "needlessly escaped fixed text", method: http.MethodGet, target: "/th%69ngs/x", status: http.StatusOK, route: "GET /things/{slug}"},
+	{name: "an escaped slash is not a separator in fixed text", method: http.MethodGet, target: "/things%2Fx", status: http.StatusNotFound},
+	{name: "a colon in fixed text", method: http.MethodGet, target: "/jobs:run", status: http.StatusOK, route: "GET /jobs:run"},
+	{name: "an escaped colon in fixed text", method: http.MethodGet, target: "/jobs%3Arun", status: http.StatusOK, route: "GET /jobs:run"},
+	{name: "a colon in fixed text is not a parameter", method: http.MethodGet, target: "/jobsother", status: http.StatusNotFound},
 
 	{name: "a HEAD route is preferred to the GET one", method: http.MethodHead, target: "/both", status: http.StatusOK, route: "HEAD /both"},
 	{name: "HEAD on a route without GET", method: http.MethodHead, target: "/write-only", status: http.StatusMethodNotAllowed, allow: "POST"},
@@ -148,6 +169,41 @@ func TestBackend_Answers(T *testing.T) {
 						test.EqOp(t, "", string(body))
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestBackend_AnswersForARewrittenPath checks that the path answered for is the
+// one middleware left behind, for every method.
+func TestBackend_AnswersForARewrittenPath(T *testing.T) {
+	T.Parallel()
+
+	for _, impl := range implementations {
+		T.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := impl.newBackend(t.Name())
+			b.Use(func(next http.Handler) http.Handler { return http.StripPrefix("/v1", next) })
+			b.Handle(http.MethodGet, "/x/{id}", http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+				res.Header().Set("X-Id", b.PathValue(req, "id"))
+			}))
+
+			for method, status := range map[string]int{
+				http.MethodGet:  http.StatusOK,
+				http.MethodHead: http.StatusOK,
+				http.MethodPost: http.StatusMethodNotAllowed,
+			} {
+				rec := httptest.NewRecorder()
+				b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, "/v1/x/a%2Fb", http.NoBody))
+
+				test.EqOp(t, status, rec.Code, test.Sprint(method))
+
+				if status == http.StatusOK {
+					test.EqOp(t, "a/b", rec.Header().Get("X-Id"), test.Sprint(method))
+				} else {
+					test.EqOp(t, "GET, HEAD", rec.Header().Get("Allow"))
+				}
 			}
 		})
 	}

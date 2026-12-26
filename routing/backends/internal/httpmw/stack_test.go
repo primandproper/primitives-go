@@ -136,6 +136,10 @@ func TestColonParams(T *testing.T) {
 		{name: "a placeholder mid-segment", pattern: "/files/{name}.json", expected: "/files/:name.json"},
 		{name: "no placeholders is unchanged", pattern: "/healthz", expected: "/healthz"},
 		{name: "the root is unchanged", pattern: "/", expected: "/"},
+		{name: "fixed text is canonical", pattern: "/caf%C3%A9/{id}", expected: "/café/:id"},
+		{name: "a colon in fixed text is not a parameter", pattern: "/jobs:run/{id}", expected: "/jobs%3Arun/:id"},
+		{name: "a colon after a placeholder is left for the router to reject", pattern: "/jobs/{id}:run", expected: "/jobs/:id:run"},
+		{name: "a catch-all is unchanged", pattern: "/static/*rest", expected: "/static/*rest"},
 		{name: "an empty placeholder is not a placeholder", pattern: "/users/{}", expected: "/users/{}"},
 		{name: "a brace spanning a separator is not a placeholder", pattern: "/a/{b/c}", expected: "/a/{b/c}"},
 	} {
@@ -457,7 +461,7 @@ func TestCORS(T *testing.T) {
 			return res.Header().Get("Access-Control-Allow-Methods")
 		}
 
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete, http.MethodOptions} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete, http.MethodOptions} {
 			test.EqOp(t, method, ask(method), test.Sprintf("method %q should be allowed", method))
 		}
 

@@ -67,6 +67,8 @@ type (
 	//   - Paths match exactly. A trailing slash, a doubled slash, a dot segment or
 	//     a difference in case makes a different path, which is a 404 unless it is
 	//     registered. Nothing is redirected.
+	//   - Percent-escaping does not make a different path, except that an escaped
+	//     slash is not a separator. "/café" is served for "/caf%C3%A9".
 	//
 	// routing/backends/internal/conformance holds this module's backends to it.
 	Backend interface {

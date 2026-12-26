@@ -35,7 +35,9 @@ ROUTING_PROVIDER does not change what a health checker or a client sees:
 	a dot segment, or other case
 
 A path is registered with a trailing slash or without one, and only that
-spelling is served.
+spelling is served. How it is percent-escaped makes no difference, except that an
+escaped slash is not a separator: a route for "/café/{id}" is served for
+"/caf%C3%A9/x" on every backend. A colon in a pattern's fixed text is only text.
 
 # Errors
 

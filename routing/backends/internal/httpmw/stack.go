@@ -117,6 +117,8 @@ func CORS(o11y observability.Observer, validDomains []string, enableLocalhost bo
 		},
 		AllowedMethods: []string{
 			http.MethodGet,
+			// A GET route serves HEAD.
+			http.MethodHead,
 			http.MethodPost,
 			http.MethodPatch,
 			http.MethodPut,

@@ -3,9 +3,8 @@
 // produces are rewritten to "/users/:id" at registration. gin keeps path
 // parameters on its own *gin.Context rather than the request context, so this
 // backend copies them onto the request context where PathValue can read them.
-// The engine is set to match on the escaped path, so a percent-escaped path value
-// survives the round trip; the decoding gin would otherwise do for itself is done
-// in PathValue instead. The shared observability, recovery, CORS, and
+// The engine is given httpmw.ColonPath to match on, so a percent-escaped path
+// value survives the round trip; PathValue decodes it. The shared observability, recovery, CORS, and
 // OpenTelemetry middleware stack is applied around the engine, matching the chi
 // backend's behavior; gin's own logger and recovery middleware are intentionally
 // not installed. The engine only matches routes: see dispatch.
@@ -14,6 +13,7 @@ package gin
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -86,23 +86,8 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	// gin.New, not gin.Default: recovery and logging come from the shared stack.
 	engine := gin.New()
 
-	// Match on the escaped path, so a percent-escaped separator stays inside its
-	// segment instead of splitting it and routing to nothing. gin's default is
-	// URL.Path, already decoded, which is what makes "/things/a%2Fb" a 404
-	// against "/things/:slug".
-	//
-	// UseEscapedPath and not UseRawPath: the latter only takes effect when
-	// URL.RawPath happens to be set, which net/url leaves empty whenever nothing
-	// needed escaping, whereas URL.EscapedPath() always yields the escaped form —
-	// the same string net/http's ServeMux matches on. UseEscapedPath also
-	// overrides UseRawPath, so this is the only knob in play.
-	engine.UseEscapedPath = true
-
-	// Decode the captured values in PathValue rather than letting gin do it here:
-	// gin unescapes with url.QueryUnescape, which reads a literal '+' in a path
-	// segment as a space. A path is not a query, and the other backends leave it
-	// alone.
-	engine.UnescapePathValues = false
+	// The engine matches on URL.Path, its default, and match puts the path to look
+	// up there. UseEscapedPath would escape it again.
 
 	// A path with a slash added or missing is a different path.
 	engine.RedirectTrailingSlash = false
@@ -161,6 +146,7 @@ func (b *Backend) match(req *http.Request, method string) (routeMatch, bool) {
 
 	lookup := req.WithContext(context.WithValue(req.Context(), matchCtxKey{}, &found))
 	lookup.Method = method
+	lookup.URL = &url.URL{Path: httpmw.ColonPath(req)}
 	b.engine.ServeHTTP(discardResponse{}, lookup)
 
 	return found, found.handler != nil
@@ -206,7 +192,7 @@ func (discardResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (discardResponse) WriteHeader(int)             {}
 
 // PathValue returns the named path parameter from the gin params stashed on the
-// request context by dispatch, decoded. The engine matches on the escaped path, so
+// request context by dispatch, decoded. The engine matches on httpmw.ColonPath, so
 // what it captured is an escaped segment.
 func (b *Backend) PathValue(req *http.Request, name string) string {
 	if params, ok := req.Context().Value(paramsCtxKey{}).(gin.Params); ok {

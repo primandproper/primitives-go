@@ -1,18 +1,19 @@
 // Package chi provides a routing.Backend built on go-chi/chi. chi consumes the
-// "/users/{id}" placeholder syntax directly, and already matches on the escaped
-// request path, so a percent-escaped path value reaches the right route — but it
-// stores the matched segment verbatim, so PathValue decodes it before handing it
-// back.
+// "/users/{id}" placeholder syntax directly. It is given a canonical form of the
+// escaped request path to match on, so a percent-escaped path value reaches the
+// right route, and PathValue decodes the segment chi captured.
 //
 // Middleware is installed through chi.Router.Use, which takes the same plain
 // func(http.Handler) http.Handler the other backends chain by hand, so this
 // backend installs internal/httpmw's stack rather than a copy of it. What is
 // genuinely chi's own is the OpenTelemetry step: see otelMiddleware. chi answers
-// HEAD on a GET route with a 405, so headServedByGet sends it to the GET route.
+// HEAD on a GET route with a 405, so resolve sends it to the GET route.
 package chi
 
 import (
 	"net/http"
+	"net/url"
+	"sync"
 
 	"github.com/primandproper/primitives-go/v3/internal/requesttimeout"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -34,6 +35,7 @@ var _ routing.Backend = (*Backend)(nil)
 type Backend struct {
 	mux     chi.Router
 	methods httpmw.Methods
+	routed  sync.Once
 }
 
 func buildChiMux(
@@ -59,7 +61,6 @@ func buildChiMux(
 		requesttimeout.Limit(o.requestTimeout),
 		httpmw.CORS(o11y, cfg.ValidDomains, cfg.EnableCORSForLocalhost),
 		httpmw.ExactPath,
-		headServedByGet(mux),
 	)
 
 	mux.Use(stack...)
@@ -95,35 +96,54 @@ func NewBackend(cfg *Config, opts ...Option) *Backend {
 	return b
 }
 
-// headServedByGet builds a middleware that routes a HEAD request to the GET
-// route for its path when there is no HEAD route. The handler still sees a HEAD
-// request, and net/http discards the body it writes.
-func headServedByGet(mux chi.Router) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
-			if req.Method == http.MethodHead && !serves(mux, req, http.MethodHead) && serves(mux, req, http.MethodGet) {
-				chi.RouteContext(req.Context()).RouteMethod = http.MethodGet
-			}
+// resolve is the last middleware before chi's own routing, after any installed
+// with Use, so it sees the path they left behind. It sets the two things chi
+// routes on:
+//
+//   - The path, in canonical form. chi would otherwise compare a pattern with the
+//     escaped path or the decoded one, depending on whether anything in the
+//     request needed URL.RawPath.
+//   - The method, which is GET for a HEAD request to a path with a GET route and
+//     no HEAD route. The handler still sees a HEAD request, and net/http discards
+//     the body it writes.
+func (b *Backend) resolve(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		rctx := chi.RouteContext(req.Context())
+		rctx.RoutePath = pathvalues.Canonical(escapedRoutePath(req, rctx))
 
-			next.ServeHTTP(res, req)
-		})
+		if req.Method == http.MethodHead && !b.serves(rctx, http.MethodHead) && b.serves(rctx, http.MethodGet) {
+			rctx.RouteMethod = http.MethodGet
+		}
+
+		next.ServeHTTP(res, req)
+	})
+}
+
+// escapedRoutePath returns the path to route req by, escaped. That is the
+// request's own, unless chi middleware such as middleware.StripSlashes, or a chi
+// router this one is mounted on, has put another in the route context.
+func escapedRoutePath(req *http.Request, rctx *chi.Context) string {
+	switch {
+	case rctx.RoutePath == "":
+		return req.URL.EscapedPath()
+	case req.URL.RawPath == "":
+		// chi took it from URL.Path, so it is not escaped yet.
+		return (&url.URL{Path: rctx.RoutePath}).EscapedPath()
+	default:
+		return rctx.RoutePath
 	}
 }
 
-// serves reports whether mux has a route for the request's path under method.
-func serves(mux chi.Router, req *http.Request, method string) bool {
-	// The path chi itself matches on; see PathValue.
-	path := req.URL.RawPath
-	if path == "" {
-		path = req.URL.Path
-	}
-
-	return mux.Match(chi.NewRouteContext(), method, path)
+// serves reports whether there is a route under method for the path resolve
+// chose.
+func (b *Backend) serves(rctx *chi.Context, method string) bool {
+	return b.mux.Match(chi.NewRouteContext(), method, rctx.RoutePath)
 }
 
 // refuse answers a request no route matched.
 func (b *Backend) refuse(res http.ResponseWriter, req *http.Request) {
-	b.methods.Refuse(res, req, func(method string) bool { return serves(b.mux, req, method) })
+	rctx := chi.RouteContext(req.Context())
+	b.methods.Refuse(res, req, func(method string) bool { return b.serves(rctx, method) })
 }
 
 // Use installs global middleware. It must be called before Handle (chi forbids
@@ -134,30 +154,21 @@ func (b *Backend) Use(middleware ...routing.Middleware) {
 
 // Handle registers handler for method at pattern.
 func (b *Backend) Handle(method, pattern string, handler http.Handler) {
-	b.mux.Method(method, pattern, handler)
+	// Nothing can be added to the chain once there is a route, so this is where
+	// resolve is certain to be last.
+	b.routed.Do(func() { b.mux.Use(b.resolve) })
+
+	b.mux.Method(method, pathvalues.CanonicalPattern(pattern), handler)
 	b.methods.Add(method)
 }
 
 // PathValue returns the named chi URL parameter from the request, decoded.
 //
-// chi matches on URL.RawPath whenever it is set, which is the half of the
-// contract that keeps an escaped separator inside its segment, but it stores the
-// matched segment verbatim and never decodes it — chi.URLParam on its own hands
-// a handler "a%2Fb" where the caller wrote "a/b", and a typed parameter then
-// fails to bind on text nobody sent.
-//
-// The decode is conditional on the same RawPath chi decided with. net/url leaves
-// RawPath empty when escaping URL.Path reproduces what arrived, and in that case
-// chi matched on the decoded path and the segment it captured is already the
-// answer. A request for "a%252Fb" is exactly that: the value is "a%2Fb", chi
-// hands back "a%2Fb", and decoding it again would quietly turn it into "a/b".
+// chi stores the segment it matched verbatim. resolve has it match on a canonical
+// path, in which a separator inside a value is still escaped, so chi.URLParam on
+// its own hands a handler "a%2Fb" where the caller wrote "a/b".
 func (b *Backend) PathValue(req *http.Request, name string) string {
-	value := chi.URLParam(req, name)
-	if req.URL.RawPath == "" {
-		return value
-	}
-
-	return pathvalues.Decode(value)
+	return pathvalues.Decode(chi.URLParam(req, name))
 }
 
 // Handler returns the underlying chi mux.

@@ -103,7 +103,7 @@ func (b *Backend) Handle(method, pattern string, handler http.Handler) {
 }
 
 // PathValue returns the named path parameter from the httprouter params stored
-// on the request context, decoded. dispatch matches on the escaped path, so what
+// on the request context, decoded. dispatch matches on httpmw.ColonPath, so what
 // was captured is an escaped segment.
 func (b *Backend) PathValue(req *http.Request, name string) string {
 	return pathvalues.Decode(hr.ParamsFromContext(req.Context()).ByName(name))
@@ -111,12 +111,12 @@ func (b *Backend) PathValue(req *http.Request, name string) string {
 
 // dispatch serves the route matching a request, or answers that there is none.
 //
-// It matches on the escaped path, so a percent-escaped separator stays inside
-// its segment rather than splitting it. httprouter's own ServeHTTP reads
+// It matches on httpmw.ColonPath, so a percent-escaped separator stays inside its
+// segment rather than splitting it, and other escaping makes no difference. httprouter's own ServeHTTP reads
 // URL.Path — already decoded — and has no raw-path setting of any kind. It is
 // not used at all, which also leaves out its redirects and its OPTIONS replies.
 func (b *Backend) dispatch(res http.ResponseWriter, req *http.Request) {
-	path := req.URL.EscapedPath()
+	path := httpmw.ColonPath(req)
 
 	handle, params, _ := b.router.Lookup(req.Method, path)
 	if handle == nil && req.Method == http.MethodHead {

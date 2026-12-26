@@ -9,6 +9,8 @@ import (
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	"github.com/primandproper/primitives-go/v3/routing"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -123,5 +125,62 @@ func Test_buildChiMux_CORS(T *testing.T) {
 
 			test.EqOp(t, tc.want, allowOrigin(t, tc.origin))
 		})
+	}
+}
+
+// chi's own middleware, and a chi router this one is mounted on, name the path to
+// route by in the route context rather than in the URL.
+func TestBackend_RoutePathFromChi(T *testing.T) {
+	T.Parallel()
+
+	stripped := newTestBackend(T, &Config{ServiceName: T.Name()})
+	stripped.Use(middleware.StripSlashes)
+
+	inner := newTestBackend(T, &Config{ServiceName: T.Name()})
+	outer := chi.NewRouter()
+	outer.Mount("/v1", inner.Handler())
+
+	for _, b := range []routing.Backend{stripped, inner} {
+		b.Handle(http.MethodGet, "/café/{id}", http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			res.Header().Set("X-Id", b.PathValue(req, "id"))
+		}))
+	}
+
+	for _, tc := range []struct {
+		handler http.Handler
+		name    string
+		prefix  string
+		suffix  string
+	}{
+		{name: "StripSlashes", handler: stripped.Handler(), suffix: "/"},
+		{name: "mounted", handler: outer, prefix: "/v1"},
+	} {
+		for escaped, id := range map[string]string{"x": "x", "a%2Fb": "a/b", "a%252Fb": "a%2Fb"} {
+			// StripSlashes reads the decoded path, so an escaped slash is already a
+			// separator by the time this backend sees it.
+			if tc.name == "StripSlashes" && id == "a/b" {
+				continue
+			}
+
+			for method, status := range map[string]int{
+				http.MethodGet:  http.StatusOK,
+				http.MethodHead: http.StatusOK,
+				http.MethodPost: http.StatusMethodNotAllowed,
+			} {
+				T.Run(tc.name+" "+method+" "+escaped, func(t *testing.T) {
+					t.Parallel()
+
+					rec := httptest.NewRecorder()
+					target := tc.prefix + "/caf%C3%A9/" + escaped + tc.suffix
+					tc.handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, target, http.NoBody))
+
+					test.EqOp(t, status, rec.Code)
+
+					if status == http.StatusOK {
+						test.EqOp(t, id, rec.Header().Get("X-Id"))
+					}
+				})
+			}
+		}
 	}
 }

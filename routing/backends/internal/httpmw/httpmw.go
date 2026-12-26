@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/routing/backends/internal/pathvalues"
 )
 
 // MaxCORSAge is the max-age (in seconds) advertised for CORS preflight caching.
@@ -109,6 +110,31 @@ var pathParamRE = regexp.MustCompile(`\{([^{}/]+)\}`)
 // ColonParams rewrites a "/users/{id}" pattern into the "/users/:id" form used
 // by httprouter and gin. chi and the stdlib mux consume "{name}" directly and
 // need no conversion.
+//
+// The pattern's fixed text is put in the form ColonPath gives a request path, so
+// a colon in it is text rather than the start of a parameter. A colon after a
+// placeholder in the same segment is left as it is: neither router can match one
+// there, and both refuse the pattern.
 func ColonParams(pattern string) string {
-	return pathParamRE.ReplaceAllString(pattern, ":$1")
+	segments := strings.Split(pathvalues.CanonicalPattern(pattern), "/")
+	for i, segment := range segments {
+		end := strings.IndexByte(segment, '{')
+		if end < 0 {
+			end = len(segment)
+		}
+
+		segments[i] = escapeColons(segment[:end]) + segment[end:]
+	}
+
+	return pathParamRE.ReplaceAllString(strings.Join(segments, "/"), ":$1")
+}
+
+// ColonPath returns the path to look req up by in a router whose patterns came
+// from ColonParams.
+func ColonPath(req *http.Request) string {
+	return escapeColons(pathvalues.Canonical(req.URL.EscapedPath()))
+}
+
+func escapeColons(s string) string {
+	return strings.ReplaceAll(s, ":", "%3A")
 }
