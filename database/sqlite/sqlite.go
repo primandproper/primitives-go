@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"net/url"
 	"strconv"
 	"strings"
@@ -40,9 +41,8 @@ type Client struct {
 }
 
 var (
-	_ database.Client          = (*Client)(nil)
-	_ database.RawAccess       = (*Client)(nil)
-	_ database.TxOptionsAccess = (*Client)(nil)
+	_ database.Client    = (*Client)(nil)
+	_ database.RawAccess = (*Client)(nil)
 )
 
 // NewDatabaseClient provides a new DataManager client.
@@ -290,19 +290,87 @@ func (q *Client) Writer() database.SQLQueryExecutor {
 	return q.writeDB
 }
 
-// WithTransaction runs fn inside a transaction on the write database, committing on a
-// nil return and rolling back on error or panic. See database.RunInTransaction.
-func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return q.WithTransactionOptions(ctx, fn)
-}
-
-// WithTransactionOptions is WithTransaction configured by opts, which satisfies
-// database.TxOptionsAccess. Callers reach it through database.WithTransaction.
+// WithTransaction runs fn inside a transaction configured by opts, committing on a nil
+// return and rolling back on error or panic. It runs on the write database, or on the
+// read database given database.ReadOnly. See database.RunInTransaction.
 //
 // SQLite has one writer, so there is no conflict for database.RetryOnConflict to
-// retry: it is accepted and runs fn once.
-func (q *Client) WithTransactionOptions(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
-	return sqlclient.WithTransaction(ctx, q.o11y, q.writeDB, q.RollbackTransaction, nil, fn, opts...)
+// retry: it is accepted and runs fn once. Its transactions are always serializable,
+// so database.WithIsolation is accepted and changes nothing.
+func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	if database.NewTxConfig(opts...).ReadOnly {
+		return q.withReadOnlyTransaction(ctx, fn, opts...)
+	}
+
+	return sqlclient.WithTransaction(ctx, q.o11y, q.readDB, q.writeDB, q.RollbackTransaction, nil, fn, opts...)
+}
+
+// withReadOnlyTransaction runs a database.ReadOnly transaction. The driver accepts
+// sql.TxOptions.ReadOnly and then permits writes anyway, so what refuses them is
+// SQLite's query_only pragma. That is a setting of the connection rather than of the
+// transaction, which is why this pins one and restores it before the pool gets it back.
+func (q *Client) withReadOnlyTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) (err error) {
+	ctx, op := q.o11y.Begin(ctx)
+	defer op.End()
+
+	conn, err := q.readDB.Conn(ctx)
+	if err != nil {
+		return op.Error(err, "acquiring connection for read-only transaction")
+	}
+
+	// changed is whether query_only was turned on here. A DSN may have made every
+	// connection in the pool query_only already, and those have to stay so.
+	var alreadyReadOnly, changed bool
+
+	defer func() {
+		if releaseErr := releaseReadOnlyConn(ctx, op, conn, changed); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+
+	if err = conn.QueryRowContext(ctx, "PRAGMA query_only").Scan(&alreadyReadOnly); err != nil {
+		return op.Error(err, "reading query_only")
+	}
+
+	if !alreadyReadOnly {
+		changed = true
+
+		if _, err = conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+			return op.Error(err, "making connection read-only")
+		}
+	}
+
+	return sqlclient.WithTransaction(ctx, q.o11y, conn, conn, q.RollbackTransaction, nil, fn, opts...)
+}
+
+// releaseReadOnlyConn returns conn to the pool, turning query_only back off first when
+// restore says this package turned it on. It runs on a context detached from the caller's,
+// which may be what ended the transaction. A connection that cannot be restored is
+// discarded, so no later caller is handed one that refuses its writes.
+func releaseReadOnlyConn(ctx context.Context, op observability.Operation, conn *sql.Conn, restore bool) error {
+	if restore {
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), busyTimeout)
+		defer cancel()
+
+		if _, err := conn.ExecContext(restoreCtx, "PRAGMA query_only = OFF"); err != nil {
+			op.Acknowledge(err, "restoring connection after read-only transaction, connection discarded")
+
+			// Raw closes the connection rather than pooling it when its function
+			// answers ErrBadConn. ErrConnDone means database/sql already has.
+			if err = conn.Raw(func(any) error { return driver.ErrBadConn }); err != nil &&
+				!errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
+				return op.Error(err, "discarding connection after read-only transaction")
+			}
+
+			return nil
+		}
+	}
+
+	if err := conn.Close(); err != nil {
+		return op.Error(err, "releasing connection after read-only transaction")
+	}
+
+	return nil
 }
 
 // Close closes the database connection.

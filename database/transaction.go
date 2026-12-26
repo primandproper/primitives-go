@@ -8,7 +8,14 @@ import (
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
-// RunInTransaction begins a transaction on writeDB, invokes fn with that transaction as
+// TxBeginner is what RunInTransaction begins a transaction on. *sql.DB satisfies
+// it, and so does *sql.Conn, for a client that has to prepare the connection its
+// transaction runs on.
+type TxBeginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// RunInTransaction begins a transaction on db, invokes fn with that transaction as
 // the sole query executor, and commits when fn returns nil. It is the shared engine
 // behind each Client's WithTransaction method — application code should prefer
 // Client.WithTransaction, which wraps this with the implementation's observability.
@@ -31,17 +38,29 @@ import (
 // The Tx is spent the moment fn returns — before the commit or rollback below — so a Tx
 // that escaped into a struct field or a goroutine reports ErrTransactionClosed rather
 // than racing the outcome of a transaction it can no longer affect.
+//
+// The isolation level and access mode in opts are passed to BeginTx. Two things opts can
+// ask for are the caller's to provide: db is used as given, so choosing the read pool for
+// ReadOnly happens before this is called, and fn runs once whatever RetryOnConflict says.
 func RunInTransaction(
 	ctx context.Context,
-	writeDB *sql.DB,
+	db TxBeginner,
 	rollback func(ctx context.Context, tx SQLQueryExecutorAndTransactionManager),
 	fn func(tx Tx) error,
+	opts ...TxOption,
 ) error {
-	if writeDB == nil || rollback == nil || fn == nil {
+	if db == nil || rollback == nil || fn == nil {
 		return platformerrors.ErrNilInputParameter
 	}
 
-	tx, err := writeDB.BeginTx(ctx, nil)
+	// A nil pool arrives as a non-nil interface.
+	if pool, ok := db.(*sql.DB); ok && pool == nil {
+		return platformerrors.ErrNilInputParameter
+	}
+
+	cfg := NewTxConfig(opts...)
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: cfg.Isolation, ReadOnly: cfg.ReadOnly})
 	if err != nil {
 		return platformerrors.Wrap(err, "beginning transaction")
 	}
@@ -81,7 +100,7 @@ type (
 
 	// TxConfig is what a WithTransaction call's options resolve to. It is exported
 	// so a Client implementation outside this module, a test double included, can
-	// implement TxOptionsAccess and read the options it was handed.
+	// read the options it was handed.
 	TxConfig struct {
 		_ struct{} `json:"-"`
 
@@ -97,6 +116,14 @@ type (
 		// ConflictBackoffMax caps the ceiling on every pause, however many
 		// attempts were asked for.
 		ConflictBackoffMax time.Duration
+
+		// Isolation is the level the transaction runs at. Zero, sql.LevelDefault,
+		// is the server's default.
+		Isolation sql.IsolationLevel
+
+		// ReadOnly makes the transaction refuse writes and lets it run on the read
+		// pool.
+		ReadOnly bool
 	}
 )
 
@@ -140,6 +167,37 @@ func NewTxConfig(opts ...TxOption) TxConfig {
 	return cfg
 }
 
+// WithIsolation runs the transaction at level, one of database/sql's constants:
+//
+//	err := client.WithTransaction(ctx, fn, database.WithIsolation(sql.LevelSerializable))
+//
+// Postgres and MySQL are sent the level, and one their driver does not support is
+// an error from WithTransaction before fn runs. SQLite has only serializable
+// transactions, which satisfy every weaker level, so there the option changes
+// nothing.
+//
+// At sql.LevelRepeatableRead and above the database may abort a transaction it
+// cannot serialize, so a transaction that writes at one of those levels usually
+// wants RetryOnConflict too.
+func WithIsolation(level sql.IsolationLevel) TxOption {
+	return func(cfg *TxConfig) {
+		cfg.Isolation = level
+	}
+}
+
+// ReadOnly makes the transaction read-only: the database refuses a write fn
+// attempts, and the error comes back from the statement.
+//
+// It runs on the read pool, the one Client.Reader uses, so where that is a replica
+// fn sees the replica's lag and may not see a write the caller just committed. A
+// Postgres hot standby also refuses sql.LevelSerializable; sql.LevelRepeatableRead
+// is the level that gives a consistent snapshot there.
+func ReadOnly() TxOption {
+	return func(cfg *TxConfig) {
+		cfg.ReadOnly = true
+	}
+}
+
 // RetryOnConflict re-runs the whole transaction, up to attempts times in total,
 // when the database aborts it with a conflict its engine resolves by asking the
 // caller to start over: a deadlock or a serialization failure. Which errors
@@ -148,7 +206,7 @@ func NewTxConfig(opts ...TxOption) TxConfig {
 // error returns on the first attempt, as does a canceled context. When every
 // attempt conflicts, the error wraps retry.ErrExhausted around the last conflict.
 //
-//	err := database.WithTransaction(ctx, client, fn, database.RetryOnConflict(3))
+//	err := client.WithTransaction(ctx, fn, database.RetryOnConflict(3))
 //
 // # The contract on fn
 //
@@ -186,19 +244,4 @@ func ConflictBackoff(initial, maxDelay time.Duration) TxOption {
 		cfg.ConflictBackoffInitial = initial
 		cfg.ConflictBackoffMax = maxDelay
 	}
-}
-
-// WithTransaction runs fn in a transaction on client, as Client.WithTransaction
-// does, configured by opts. A client with TxOptionsAccess, which every client in
-// this module has, receives the options. One without it, a test double that
-// predates them for instance, runs fn once through Client.WithTransaction and
-// never sees them: every option is a refinement of that single run, never a
-// condition of it being correct, so the fallback is the behavior a caller had
-// before asking for more.
-func WithTransaction(ctx context.Context, client Client, fn func(querier Tx) error, opts ...TxOption) error {
-	if withOpts, ok := client.(TxOptionsAccess); ok {
-		return withOpts.WithTransactionOptions(ctx, fn, opts...)
-	}
-
-	return client.WithTransaction(ctx, fn)
 }

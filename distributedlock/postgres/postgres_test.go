@@ -50,8 +50,8 @@ func (c *testDBClient) RollbackTransaction(_ context.Context, tx database.SQLQue
 	_ = tx.Rollback()
 }
 
-func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn)
+func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn, opts...)
 }
 
 // runWithContainerBackedPostgres boots a postgres container and hands the suite a

@@ -28,7 +28,7 @@ read.
 
 Where a name is interpolated rather than bound — DROP USER, CREATE DATABASE,
 GRANT — it goes through the dialect's identifier quoting, and the privilege name
-is checked against this package's own constants rather than passed through.
+is checked against the ones PostgreSQL grants on a table rather than passed through.
 
 A name already taken comes back wrapping database.ErrUserAlreadyExists,
 recognized by the SQLSTATE Postgres raises for a duplicate object, so errors/http

@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	stderrors "errors"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/database"
@@ -9,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -233,6 +236,112 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 
 			test.Nil(t, client.ReadPool().Config().ConnConfig.Tracer)
+		})
+	})
+}
+
+// TestClient_WithTransaction_Options_Container asks the server what the options did,
+// which a mock cannot answer.
+func TestClient_WithTransaction_Options_Container(T *testing.T) {
+	T.Parallel()
+
+	pgtest.Run(T, func(ctx context.Context, pg *pgtest.Instance) {
+		client, err := NewDatabaseClient(ctx, &testClientConfig{connectionString: pg.ConnectionString})
+		must.NoError(T, err)
+		T.Cleanup(func() { _ = client.Close() })
+
+		_, err = client.Writer().ExecContext(ctx, "CREATE TABLE tx_options (id INT PRIMARY KEY, v INT NOT NULL)")
+		must.NoError(T, err)
+
+		show := func(t *testing.T, setting string, opts ...database.TxOption) (got string) {
+			t.Helper()
+
+			must.NoError(t, client.WithTransaction(ctx, func(tx database.Tx) error {
+				return tx.QueryRowContext(ctx, "SHOW "+setting).Scan(&got)
+			}, opts...))
+
+			return got
+		}
+
+		T.Run("WithIsolation sets the level", func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, "read committed", show(t, "transaction_isolation"))
+			test.EqOp(t, "repeatable read", show(t, "transaction_isolation", database.WithIsolation(sql.LevelRepeatableRead)))
+			test.EqOp(t, "serializable", show(t, "transaction_isolation", database.WithIsolation(sql.LevelSerializable)))
+			test.EqOp(t, "serializable", show(t, "transaction_isolation", database.ReadOnly(), database.WithIsolation(sql.LevelSerializable)))
+		})
+
+		T.Run("a level the driver does not support fails before fn runs", func(t *testing.T) {
+			t.Parallel()
+
+			var ran bool
+
+			test.Error(t, client.WithTransaction(ctx, func(database.Tx) error {
+				ran = true
+
+				return nil
+			}, database.WithIsolation(sql.LevelLinearizable)))
+			test.False(t, ran)
+		})
+
+		T.Run("ReadOnly rejects a write", func(t *testing.T) {
+			t.Parallel()
+
+			txErr := client.WithTransaction(ctx, func(tx database.Tx) error {
+				_, execErr := tx.ExecContext(ctx, "INSERT INTO tx_options (id, v) VALUES (100, 0)")
+
+				return execErr
+			}, database.ReadOnly())
+
+			pgErr, ok := stderrors.AsType[*pgconn.PgError](txErr)
+			must.True(t, ok)
+			// read_only_sql_transaction
+			test.EqOp(t, "25006", pgErr.Code)
+		})
+
+		T.Run("a serialization failure re-runs the whole function at the same level", func(t *testing.T) {
+			t.Parallel()
+
+			_, execErr := client.Writer().ExecContext(ctx, "INSERT INTO tx_options (id, v) VALUES (1, 0)")
+			must.NoError(t, execErr)
+
+			var levels []string
+
+			must.NoError(t, client.WithTransaction(ctx, func(tx database.Tx) error {
+				var (
+					level string
+					v     int
+				)
+
+				if scanErr := tx.QueryRowContext(ctx, "SHOW transaction_isolation").Scan(&level); scanErr != nil {
+					return scanErr
+				}
+
+				levels = append(levels, level)
+
+				if scanErr := tx.QueryRowContext(ctx, "SELECT v FROM tx_options WHERE id = 1").Scan(&v); scanErr != nil {
+					return scanErr
+				}
+
+				// Change the row behind the first attempt's snapshot, so that its own
+				// update cannot be serialized.
+				if len(levels) == 1 {
+					if _, otherErr := client.Writer().ExecContext(ctx, "UPDATE tx_options SET v = 10 WHERE id = 1"); otherErr != nil {
+						return otherErr
+					}
+				}
+
+				_, updateErr := tx.ExecContext(ctx, "UPDATE tx_options SET v = $1 WHERE id = 1", v+1)
+
+				return updateErr
+			}, database.WithIsolation(sql.LevelSerializable), database.RetryOnConflict(3)))
+
+			test.Eq(t, []string{"serializable", "serializable"}, levels)
+
+			var v int
+			must.NoError(t, client.Reader().QueryRowContext(ctx, "SELECT v FROM tx_options WHERE id = 1").Scan(&v))
+			test.EqOp(t, 11, v)
 		})
 	})
 }

@@ -89,7 +89,7 @@ func (m *Manager) DatabaseExists(ctx context.Context, _ string) (bool, error) {
 	return false, m.refuse(ctx, "checking whether database exists")
 }
 
-func (m *Manager) GrantUserAccessToTable(ctx context.Context, _, _, _, _ string) error {
+func (m *Manager) GrantUserAccessToTable(ctx context.Context, _, _, _ string, _ database.Privilege) error {
 	return m.refuse(ctx, "granting table access")
 }
 

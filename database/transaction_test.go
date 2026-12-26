@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/database"
-	databasemock "github.com/primandproper/primitives-go/v3/database/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"
@@ -160,9 +160,55 @@ func TestRunInTransaction(T *testing.T) {
 		noopFn := func(_ database.Tx) error { return nil }
 
 		test.Error(t, database.RunInTransaction(ctx, nil, rb.rollback, noopFn))
+		test.ErrorIs(t, database.RunInTransaction(ctx, (*sql.DB)(nil), rb.rollback, noopFn), platformerrors.ErrNilInputParameter)
 		test.Error(t, database.RunInTransaction(ctx, db, nil, noopFn))
 		test.Error(t, database.RunInTransaction(ctx, db, rb.rollback, nil))
 	})
+}
+
+// optionsRecorder is a TxBeginner recording the options it was handed.
+type optionsRecorder struct {
+	*sql.DB
+
+	got *sql.TxOptions
+}
+
+func (r *optionsRecorder) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	r.got = opts
+
+	return r.DB.BeginTx(ctx, nil)
+}
+
+func TestRunInTransaction_Options(T *testing.T) {
+	T.Parallel()
+
+	for name, tc := range map[string]struct {
+		opts []database.TxOption
+		want sql.TxOptions
+	}{
+		"none":      {},
+		"isolation": {opts: []database.TxOption{database.WithIsolation(sql.LevelSerializable)}, want: sql.TxOptions{Isolation: sql.LevelSerializable}},
+		"read only": {opts: []database.TxOption{database.ReadOnly()}, want: sql.TxOptions{ReadOnly: true}},
+		"both": {
+			opts: []database.TxOption{database.ReadOnly(), database.WithIsolation(sql.LevelRepeatableRead)},
+			want: sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+		},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			db, mock := newRunInTxTestDB(t)
+			mock.ExpectBegin()
+			mock.ExpectCommit()
+
+			beginner := &optionsRecorder{DB: db}
+			rb := &rollbackRecorder{}
+
+			must.NoError(t, database.RunInTransaction(t.Context(), beginner, rb.rollback, func(database.Tx) error { return nil }, tc.opts...))
+			must.NotNil(t, beginner.got)
+			test.EqOp(t, tc.want, *beginner.got)
+		})
+	}
 }
 
 func TestNewTxConfig(T *testing.T) {
@@ -225,63 +271,5 @@ func TestNewTxConfig(T *testing.T) {
 
 		test.EqOp(t, 10*time.Millisecond, cfg.ConflictBackoffInitial)
 		test.EqOp(t, 10*time.Millisecond, cfg.ConflictBackoffMax)
-	})
-}
-
-// optionsClient is a Client with TxOptionsAccess, recording the options each
-// transaction was handed.
-type optionsClient struct {
-	*databasemock.ClientMock
-
-	got []database.TxConfig
-}
-
-func (c *optionsClient) WithTransactionOptions(_ context.Context, fn func(database.Tx) error, opts ...database.TxOption) error {
-	c.got = append(c.got, database.NewTxConfig(opts...))
-
-	return fn(nil)
-}
-
-func TestWithTransaction(T *testing.T) {
-	T.Parallel()
-
-	T.Run("hands the options to a client with TxOptionsAccess", func(t *testing.T) {
-		t.Parallel()
-
-		client := &optionsClient{ClientMock: &databasemock.ClientMock{}}
-		runs := 0
-
-		must.NoError(t, database.WithTransaction(t.Context(), client, func(database.Tx) error {
-			runs++
-
-			return nil
-		}, database.RetryOnConflict(3)))
-
-		test.EqOp(t, 1, runs)
-		must.SliceLen(t, 1, client.got)
-		test.EqOp(t, uint(3), client.got[0].ConflictAttempts)
-		test.SliceEmpty(t, client.WithTransactionCalls())
-	})
-
-	T.Run("runs fn once through a client without it", func(t *testing.T) {
-		t.Parallel()
-
-		sentinel := errors.New("from fn")
-		client := &databasemock.ClientMock{
-			WithTransactionFunc: func(_ context.Context, fn func(database.Tx) error) error {
-				return fn(nil)
-			},
-		}
-		runs := 0
-
-		err := database.WithTransaction(t.Context(), client, func(database.Tx) error {
-			runs++
-
-			return sentinel
-		}, database.RetryOnConflict(3))
-
-		test.ErrorIs(t, err, sentinel)
-		test.EqOp(t, 1, runs)
-		test.SliceLen(t, 1, client.WithTransactionCalls())
 	})
 }
