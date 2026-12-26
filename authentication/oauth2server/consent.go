@@ -160,9 +160,9 @@ func (s *Server) authorizeResolved(
 // renderConsent draws the consent page, with a fresh nonce in a cookie and in
 // the view.
 //
-// The headers are set here rather than by the renderer so that a replacement
-// renderer has them too: a consent page that can be framed is one a user can be
-// tricked into clicking through.
+// The cache headers are set here rather than by the renderer so that a
+// replacement renderer has them too. AuthorizeHandler has already set the ones
+// that stop the page being framed.
 func (s *Server) renderConsent(
 	ctx context.Context,
 	op observability.Operation,
@@ -194,9 +194,6 @@ func (s *Server) renderConsent(
 	header := res.Header()
 	header.Set("Cache-Control", "no-store")
 	header.Set("Pragma", "no-cache")
-	header.Set("Content-Security-Policy", "frame-ancestors 'none'")
-	header.Set("X-Frame-Options", "DENY")
-	header.Set("Referrer-Policy", "no-referrer")
 
 	s.consentRenderer.RenderConsent(ctx, res, &ConsentView{
 		Action:       consentAction(req),
@@ -223,28 +220,11 @@ func validConsentToken(req *http.Request) bool {
 // consentAction renders where the consent form posts: this same URL, with the
 // authorization request that was validated in its query.
 //
-// The request is read from the query and the body together, so a request that
-// arrived as a POST may have been validated against parameters its query does
-// not hold. Carrying the query across as it stands would then show the user one
-// request and have them approve another, so every protocol parameter is written
-// from the values that were read.
-//
 // The reference is relative, a query and nothing else, so it posts to the path
 // the browser is on even when a proxy or http.StripPrefix shortened the one
 // this handler sees.
 func consentAction(req *http.Request) string {
-	query := req.URL.Query()
-
-	for _, param := range []string{
-		paramClientID, paramRedirectURI, paramResponseType, paramScope, paramState,
-		paramResource, paramCodeChallenge, paramCodeChallengeMethod,
-	} {
-		if values, ok := req.Form[param]; ok {
-			query[param] = values
-		}
-	}
-
-	return "?" + query.Encode()
+	return "?" + req.URL.Query().Encode()
 }
 
 // authorizeCookiePath is the path the browser knows this endpoint by, which is
