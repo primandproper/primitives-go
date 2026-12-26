@@ -124,6 +124,10 @@ it to find out which tokens exist. A deployment often needs to know anyway, to
 emit its own "this user signed out" event, and asks with WithRevocationObserver
 rather than by inspecting a response that deliberately carries nothing.
 
+What it does not answer 200 to is a store that failed. The token may still be
+live, so the answer is a 503 with a Retry-After, which RFC 7009 §2.2.1 has the
+client read as "the token still exists, try again".
+
 # The resource server's half
 
 Everything above mints tokens. Verifier is what a protected resource does with

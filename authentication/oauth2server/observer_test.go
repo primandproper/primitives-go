@@ -147,10 +147,10 @@ func TestServer_RevocationObserver(T *testing.T) {
 
 		store.breaks(methodRevokeFamily, errStoreDown)
 
-		// Answered 200 either way, because the RFC gives it no other answer.
-		// A deployment that emitted "this user signed out" here would be
+		// The client is told to retry, and the observer is told nothing. A
+		// deployment that emitted "this user signed out" here would be
 		// reporting a session that is still going.
-		must.EqOp(t, http.StatusOK,
+		must.EqOp(t, http.StatusServiceUnavailable,
 			h.revoke(reg.ClientID, reg.ClientSecret, tokens.RefreshToken, "refresh_token"))
 
 		test.SliceEmpty(t, observer.recorded())
