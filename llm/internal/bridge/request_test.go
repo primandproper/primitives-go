@@ -205,7 +205,8 @@ func TestMessages(T *testing.T) {
 		msgs, err := Messages([]llm.Message{{
 			Role: llm.RoleAssistant,
 			Content: []llm.Part{
-				{Type: llm.PartThinking, Text: "let me check"},
+				{Type: llm.PartThinking, Text: "let me check", Signature: "another provider's"},
+				{Type: llm.PartRedactedThinking, Signature: "another provider's"},
 				{Type: llm.PartText, Text: "checking"},
 				{Type: llm.PartToolUse, ToolUse: &llm.ToolUse{
 					ID:    "call_1",
