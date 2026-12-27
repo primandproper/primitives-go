@@ -102,6 +102,17 @@ type (
 		CustomerID     string
 		PriceID        string
 		IdempotencyKey string
+
+		// DeferPayment creates the subscription without trying to collect its first
+		// payment, for a customer who has no saved payment method yet. When a payment is
+		// due, the subscription is SubscriptionStatusIncomplete until a client SDK
+		// completes that payment with the returned ClientSecret, and the payment method
+		// used then is kept for renewals.
+		//
+		// Nothing is charged until the client does so, even if the customer has a saved
+		// payment method. False leaves collecting the first payment to the provider's
+		// default, which may be an error when there is no payment method to charge.
+		DeferPayment bool
 	}
 
 	// Subscription is a subscription as an outbound call left it. What a webhook

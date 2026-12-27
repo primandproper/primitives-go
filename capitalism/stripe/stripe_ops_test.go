@@ -232,6 +232,30 @@ func TestStripePaymentManager_CreateSubscription(T *testing.T) {
 		test.EqOp(t, "idem-sub-1", got.idempotencyKey)
 		// Stripe omits the client secret unless it is asked for.
 		test.EqOp(t, "latest_invoice.confirmation_secret", got.form.Get("expand[0]"))
+		// Unasked, how the first payment is collected stays Stripe's default.
+		test.False(t, got.form.Has("payment_behavior"))
+		test.False(t, got.form.Has("payment_settings[save_default_payment_method]"))
+	})
+
+	T.Run("defers the first payment when asked to", func(t *testing.T) {
+		t.Parallel()
+
+		pm, captured := newTestManager(t, func(string) (int, string) {
+			return http.StatusOK, `{"id":"sub_test","object":"subscription","status":"incomplete"}`
+		})
+
+		_, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{
+			CustomerID:   "cus_abc",
+			PriceID:      "price_xyz",
+			DeferPayment: true,
+		})
+		must.NoError(t, err)
+
+		reqs := *captured
+		must.SliceLen(t, 1, reqs)
+		test.EqOp(t, "default_incomplete", reqs[0].form.Get("payment_behavior"))
+		test.EqOp(t, "on_subscription", reqs[0].form.Get("payment_settings[save_default_payment_method]"))
+		test.EqOp(t, "latest_invoice.confirmation_secret", reqs[0].form.Get("expand[0]"))
 	})
 
 	T.Run("reports an incomplete subscription and the secret that finishes it", func(t *testing.T) {

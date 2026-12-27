@@ -467,11 +467,21 @@ func (s *PaymentManager) CreatePaymentIntent(ctx context.Context, input *capital
 // leaves out of a subscription unless the request asks for it.
 const clientSecretExpansion = "latest_invoice.confirmation_secret"
 
+// paymentBehaviorDefaultIncomplete creates a subscription without attempting its first
+// payment. stripe-go declares no constant for it.
+const paymentBehaviorDefaultIncomplete = "default_incomplete"
+
 // CreateSubscription creates a Stripe subscription for a customer on a single price.
 //
-// The request leaves payment_behavior at Stripe's default, allow_incomplete: Stripe tries to
-// collect the first invoice at once, and a payment that fails or needs the customer to
-// authenticate leaves the subscription incomplete, with the ClientSecret to finish it.
+// By default the request leaves payment_behavior at Stripe's own default, allow_incomplete:
+// Stripe tries to collect the first invoice at once, and a payment that fails or needs the
+// customer to authenticate leaves the subscription incomplete, with the ClientSecret to
+// finish it. Stripe may instead reject the request when the customer has no payment method.
+//
+// input.DeferPayment sends default_incomplete, which attempts no payment, so it needs no
+// payment method up front. It also has Stripe save the one the customer then pays with as
+// the subscription's default, which Stripe otherwise does not do. Stripe expires a
+// subscription still unpaid after 23 hours.
 func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitalism.SubscriptionCreationInput) (_ *capitalism.Subscription, err error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
@@ -492,6 +502,12 @@ func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitali
 			{Price: new(input.PriceID)},
 		},
 		Metadata: input.Metadata,
+	}
+	if input.DeferPayment {
+		params.PaymentBehavior = new(paymentBehaviorDefaultIncomplete)
+		params.PaymentSettings = &stripe.SubscriptionCreatePaymentSettingsParams{
+			SaveDefaultPaymentMethod: new(string(stripe.SubscriptionPaymentSettingsSaveDefaultPaymentMethodOnSubscription)),
+		}
 	}
 	params.AddExpand(clientSecretExpansion)
 	applyRequestParams(&params.Params, input.IdempotencyKey)
