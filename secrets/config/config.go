@@ -68,7 +68,8 @@ type Config struct {
 	// RefreshInterval, when positive, keeps the cached entries warm in the
 	// background instead of leaving each expiry to be paid for by whichever
 	// caller arrives first. It requires CacheTTL and must be shorter than it;
-	// see secrets.WithRefresh for why.
+	// see secrets.WithRefresh for why. The refresh ends with the context given
+	// to NewSecretSource, and logs when it does.
 	RefreshInterval config.Duration `env:"REFRESH_INTERVAL" json:"refreshInterval,omitempty" yaml:"refreshInterval,omitempty"`
 }
 

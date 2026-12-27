@@ -18,11 +18,15 @@ only for plain strings is unaffected.
 
 # Names and the prefix
 
-Parameter names are '/'-delimited hierarchies. A name starting with "/" is
-absolute and used as given. Otherwise Config.Prefix is joined to it with exactly
-one separator, so Prefix "/app" and name "db_password" resolve to
+Parameter names are '/'-delimited hierarchies. Config.Prefix is joined to a name
+with exactly one separator, so Prefix "/app" and name "db_password" resolve to
 "/app/db_password" rather than "/appdb_password". An empty prefix leaves the
 name alone.
+
+A name starting with "/" is absolute. It is used as given when no prefix is
+configured, and rejected with secrets.ErrNameOutsideScope when one is, because it
+would reach past the prefix. IAM is still what decides which parameters the
+process can read.
 
 # Caching
 

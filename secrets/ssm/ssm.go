@@ -99,13 +99,23 @@ func NewSecretSource(ctx context.Context, cfg *Config, client GetParameterAPI, o
 	}, nil
 }
 
+// GetSecret returns the named parameter, under the configured prefix if there is
+// one. With a prefix configured, a name beginning "/" is rejected with
+// secrets.ErrNameOutsideScope.
 func (s *SecretSource) GetSecret(ctx context.Context, name string) (string, error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
 
 	defer op.Time(ctx, nil, s.latencyHist)()
 
-	paramName := s.resolveName(name)
+	paramName, err := s.resolveName(name)
+	if err != nil {
+		op.Set(keys.SecretNameKey, name)
+		s.errorCounter.Add(ctx, 1)
+
+		return "", op.Error(err, "resolving parameter name %q", name)
+	}
+
 	op.Set(keys.SecretNameKey, paramName)
 
 	// A missing parameter arrives already carrying secrets.ErrSecretNotFound:
@@ -132,17 +142,19 @@ func (s *SecretSource) Shutdown(context.Context) error {
 	return s.Close()
 }
 
-func (s *SecretSource) resolveName(name string) string {
+func (s *SecretSource) resolveName(name string) (string, error) {
+	if s.prefix == "" {
+		return name, nil
+	}
+
 	if strings.HasPrefix(name, "/") {
-		return name
+		return "", secrets.ErrNameOutsideScope
 	}
-	if s.prefix != "" {
-		// SSM parameter names are '/'-delimited hierarchies; join with exactly one
-		// separator so Prefix="/app" + "db_password" resolves to "/app/db_password"
-		// rather than "/appdb_password".
-		return strings.TrimSuffix(s.prefix, "/") + "/" + name
-	}
-	return name
+
+	// SSM parameter names are '/'-delimited hierarchies; join with exactly one
+	// separator so Prefix="/app" + "db_password" resolves to "/app/db_password"
+	// rather than "/appdb_password".
+	return strings.TrimSuffix(s.prefix, "/") + "/" + name, nil
 }
 
 // Ensure SecretSource implements secrets.SecretSource.

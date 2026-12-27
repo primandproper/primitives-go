@@ -9,11 +9,14 @@ client this package opened.
 
 # Always the latest version
 
-A short name is resolved to projects/{project}/secrets/{name}/versions/latest;
-a name that already begins with "projects/" is used verbatim, which is the only
-way to reach a pinned version or a secret in another project. So by default a
-rotation in Secret Manager is picked up by the next lookup, and there is no
-Config field that pins a version.
+A name is resolved to projects/{project}/secrets/{name}/versions/latest, so a
+rotation in Secret Manager is picked up by the next lookup. There is no way to
+pin a version.
+
+A name that begins with "projects/" is rejected with secrets.ErrNameOutsideScope
+rather than used verbatim, because it would reach past the configured project. A
+secret in another project takes a second source, bound to that project. IAM is
+still what decides which secrets the process can read.
 
 "The next lookup" is doing real work in that sentence. This source is
 fetch-per-call and caches nothing, which pushes callers toward resolving
@@ -39,7 +42,7 @@ mapping:
 		if err != nil {
 			return nil, err
 		}
-		if resp.GetPayload().GetData() == nil {
+		if resp.GetPayload() == nil {
 			return nil, secrets.ErrSecretNotFound
 		}
 		return resp.GetPayload().GetData(), nil
@@ -49,8 +52,9 @@ mapping:
 
 # Errors
 
-A NOT_FOUND from Secret Manager, and a version that comes back with no payload,
-are both reported as secrets.ErrSecretNotFound. Everything else — permission
+A NOT_FOUND from Secret Manager, and a response that carries no payload, are both
+reported as secrets.ErrSecretNotFound. A payload of zero bytes is a secret whose
+value is empty, and comes back as "" with a nil error. Everything else — permission
 denied, unreachable, quota — passes through as itself. That mapping is the point
 of the sentinel: a caller can tell "no such secret" from "could not reach the
 provider" without knowing which provider it was handed.
