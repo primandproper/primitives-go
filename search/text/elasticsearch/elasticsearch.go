@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -99,7 +100,7 @@ func NewIndexManager[T any](ctx context.Context, cfg *Config, indexName string, 
 		instruments:           instruments,
 		indexOperationTimeout: cfg.IndexOperationTimeout.Duration(),
 		indexName:             normalizedIndex,
-		circuitBreaker:        circuitBreaker,
+		circuitBreaker:        circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(logger)),
 	}
 
 	if indexErr := im.ensureIndices(ctx); indexErr != nil {

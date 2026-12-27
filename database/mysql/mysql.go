@@ -10,6 +10,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
@@ -26,10 +27,11 @@ const (
 // Client is the primary database querying client.
 type Client struct {
 	o11y     observability.Observer
-	timeFunc func() time.Time
 	config   database.ClientConfig
+	timeFunc func() time.Time
 	readDB   *sql.DB
 	writeDB  *sql.DB
+	closing  teardown.Once
 }
 
 var (
@@ -204,7 +206,16 @@ func isRetryableConflict(err error) bool {
 
 // Close closes the database connection.
 func (q *Client) Close() error {
-	return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, func() error {
+		return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	})
 }
 
 // IsReady returns whether the database is ready for the querier.

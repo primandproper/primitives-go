@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
@@ -76,11 +77,12 @@ var _ messagequeue.PublisherProvider = (*PublisherProvider)(nil)
 // broker shares.
 type PublisherProvider struct {
 	logger            logging.Logger
-	publisherCache    map[string]messagequeue.Publisher
-	pubsubClient      *pubsub.Client
 	tracerProvider    tracing.Provider
 	metricsProvider   metrics.Provider
+	publisherCache    map[string]messagequeue.Publisher
+	pubsubClient      *pubsub.Client
 	projectID         string
+	closing           teardown.Once
 	publisherCacheHat sync.RWMutex
 }
 
@@ -113,9 +115,15 @@ func (p *PublisherProvider) Ping(context.Context) error { return nil }
 // returned publishes through that client, so none of them can publish
 // afterwards.
 func (p *PublisherProvider) Close() {
-	if err := p.pubsubClient.Close(); err != nil {
+	if err := p.Shutdown(context.Background()); err != nil {
 		p.logger.Error("closing pubsub connection", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *PublisherProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, p.pubsubClient.Close)
 }
 
 // qualifyTopicName ensures the topic name is fully qualified (projects/{project}/topics/{topic}).

@@ -254,6 +254,13 @@ func NewKafkaConsumerProvider(cfg Config, opts ...Option) *ConsumerProvider {
 // closed or its Consume returns, so the provider holds no resource of its own.
 func (p *ConsumerProvider) Close() {}
 
+// Shutdown is Close under the name a do container calls.
+func (p *ConsumerProvider) Shutdown(context.Context) error {
+	p.Close()
+
+	return nil
+}
+
 // NewConsumer returns a Consumer for the given topic.
 func (p *ConsumerProvider) NewConsumer(_ context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	if topic == "" {

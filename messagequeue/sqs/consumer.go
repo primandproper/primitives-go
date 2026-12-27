@@ -342,6 +342,13 @@ func NewSQSConsumerProvider(ctx context.Context, queueCfg Config, opts ...Option
 // release.
 func (p *ConsumerProvider) Close() {}
 
+// Shutdown is Close under the name a do container calls.
+func (p *ConsumerProvider) Shutdown(context.Context) error {
+	p.Close()
+
+	return nil
+}
+
 // NewConsumer returns a Consumer for the given topic (queue URL).
 func (p *ConsumerProvider) NewConsumer(ctx context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	_, op := p.o11y.Begin(ctx)

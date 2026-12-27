@@ -41,5 +41,10 @@ func TestRegisterUploadManager(T *testing.T) {
 		uploadManager, err := do.Invoke[uploads.UploadManager](i)
 		must.NoError(t, err)
 		test.NotNil(t, uploadManager)
+
+		// Both registrations hold the one Uploader, so it is shut down twice.
+		report := i.ShutdownWithContext(t.Context())
+		test.True(t, report.Succeed, test.Sprint(report.Error()))
+		test.Error(t, uploader.Delete(t.Context(), "after"))
 	})
 }

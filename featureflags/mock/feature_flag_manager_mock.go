@@ -23,9 +23,6 @@ var _ featureflags.FeatureFlagManager = &FeatureFlagManagerMock{}
 //			CanUseFeatureFunc: func(ctx context.Context, feature string, evalCtx featureflags.EvaluationContext) (bool, error) {
 //				panic("mock out the CanUseFeature method")
 //			},
-//			CloseFunc: func() error {
-//				panic("mock out the Close method")
-//			},
 //			GetFloat64ValueFunc: func(ctx context.Context, feature string, defaultValue float64, evalCtx featureflags.EvaluationContext) (float64, error) {
 //				panic("mock out the GetFloat64Value method")
 //			},
@@ -38,6 +35,9 @@ var _ featureflags.FeatureFlagManager = &FeatureFlagManagerMock{}
 //			GetStringValueFunc: func(ctx context.Context, feature string, defaultValue string, evalCtx featureflags.EvaluationContext) (string, error) {
 //				panic("mock out the GetStringValue method")
 //			},
+//			ShutdownFunc: func(ctx context.Context) error {
+//				panic("mock out the Shutdown method")
+//			},
 //		}
 //
 //		// use mockedFeatureFlagManager in code that requires featureflags.FeatureFlagManager
@@ -47,9 +47,6 @@ var _ featureflags.FeatureFlagManager = &FeatureFlagManagerMock{}
 type FeatureFlagManagerMock struct {
 	// CanUseFeatureFunc mocks the CanUseFeature method.
 	CanUseFeatureFunc func(ctx context.Context, feature string, evalCtx featureflags.EvaluationContext) (bool, error)
-
-	// CloseFunc mocks the Close method.
-	CloseFunc func() error
 
 	// GetFloat64ValueFunc mocks the GetFloat64Value method.
 	GetFloat64ValueFunc func(ctx context.Context, feature string, defaultValue float64, evalCtx featureflags.EvaluationContext) (float64, error)
@@ -63,6 +60,9 @@ type FeatureFlagManagerMock struct {
 	// GetStringValueFunc mocks the GetStringValue method.
 	GetStringValueFunc func(ctx context.Context, feature string, defaultValue string, evalCtx featureflags.EvaluationContext) (string, error)
 
+	// ShutdownFunc mocks the Shutdown method.
+	ShutdownFunc func(ctx context.Context) error
+
 	// calls tracks calls to the methods.
 	calls struct {
 		// CanUseFeature holds details about calls to the CanUseFeature method.
@@ -73,9 +73,6 @@ type FeatureFlagManagerMock struct {
 			Feature string
 			// EvalCtx is the evalCtx argument value.
 			EvalCtx featureflags.EvaluationContext
-		}
-		// Close holds details about calls to the Close method.
-		Close []struct {
 		}
 		// GetFloat64Value holds details about calls to the GetFloat64Value method.
 		GetFloat64Value []struct {
@@ -121,13 +118,18 @@ type FeatureFlagManagerMock struct {
 			// EvalCtx is the evalCtx argument value.
 			EvalCtx featureflags.EvaluationContext
 		}
+		// Shutdown holds details about calls to the Shutdown method.
+		Shutdown []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+		}
 	}
 	lockCanUseFeature   sync.RWMutex
-	lockClose           sync.RWMutex
 	lockGetFloat64Value sync.RWMutex
 	lockGetInt64Value   sync.RWMutex
 	lockGetObjectValue  sync.RWMutex
 	lockGetStringValue  sync.RWMutex
+	lockShutdown        sync.RWMutex
 }
 
 // CanUseFeature calls CanUseFeatureFunc.
@@ -167,33 +169,6 @@ func (mock *FeatureFlagManagerMock) CanUseFeatureCalls() []struct {
 	mock.lockCanUseFeature.RLock()
 	calls = mock.calls.CanUseFeature
 	mock.lockCanUseFeature.RUnlock()
-	return calls
-}
-
-// Close calls CloseFunc.
-func (mock *FeatureFlagManagerMock) Close() error {
-	if mock.CloseFunc == nil {
-		panic("FeatureFlagManagerMock.CloseFunc: method is nil but FeatureFlagManager.Close was just called")
-	}
-	callInfo := struct {
-	}{}
-	mock.lockClose.Lock()
-	mock.calls.Close = append(mock.calls.Close, callInfo)
-	mock.lockClose.Unlock()
-	return mock.CloseFunc()
-}
-
-// CloseCalls gets all the calls that were made to Close.
-// Check the length with:
-//
-//	len(mockedFeatureFlagManager.CloseCalls())
-func (mock *FeatureFlagManagerMock) CloseCalls() []struct {
-} {
-	var calls []struct {
-	}
-	mock.lockClose.RLock()
-	calls = mock.calls.Close
-	mock.lockClose.RUnlock()
 	return calls
 }
 
@@ -370,5 +345,37 @@ func (mock *FeatureFlagManagerMock) GetStringValueCalls() []struct {
 	mock.lockGetStringValue.RLock()
 	calls = mock.calls.GetStringValue
 	mock.lockGetStringValue.RUnlock()
+	return calls
+}
+
+// Shutdown calls ShutdownFunc.
+func (mock *FeatureFlagManagerMock) Shutdown(ctx context.Context) error {
+	if mock.ShutdownFunc == nil {
+		panic("FeatureFlagManagerMock.ShutdownFunc: method is nil but FeatureFlagManager.Shutdown was just called")
+	}
+	callInfo := struct {
+		Ctx context.Context
+	}{
+		Ctx: ctx,
+	}
+	mock.lockShutdown.Lock()
+	mock.calls.Shutdown = append(mock.calls.Shutdown, callInfo)
+	mock.lockShutdown.Unlock()
+	return mock.ShutdownFunc(ctx)
+}
+
+// ShutdownCalls gets all the calls that were made to Shutdown.
+// Check the length with:
+//
+//	len(mockedFeatureFlagManager.ShutdownCalls())
+func (mock *FeatureFlagManagerMock) ShutdownCalls() []struct {
+	Ctx context.Context
+} {
+	var calls []struct {
+		Ctx context.Context
+	}
+	mock.lockShutdown.RLock()
+	calls = mock.calls.Shutdown
+	mock.lockShutdown.RUnlock()
 	return calls
 }

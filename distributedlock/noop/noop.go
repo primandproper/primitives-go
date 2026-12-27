@@ -60,6 +60,11 @@ func (*Locker) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (l *Locker) Shutdown(context.Context) error {
+	return l.Close()
+}
+
 // lock is a trivial Lock implementation paired with the noop Locker.
 type lock struct {
 	key string

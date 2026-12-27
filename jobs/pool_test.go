@@ -718,6 +718,37 @@ func TestPool_Close(T *testing.T) {
 	})
 }
 
+func TestPool_BeforeRun(T *testing.T) {
+	T.Parallel()
+
+	T.Run("Shutdown returns at once and a later Run does nothing", func(t *testing.T) {
+		t.Parallel()
+
+		q := newFakeQueue()
+		pool, err := jobs.NewPool(t.Context(), poolConfig(1, 1), q.provider, func(context.Context, []byte) error { return nil })
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+		defer cancel()
+
+		must.NoError(t, pool.Shutdown(ctx))
+		must.NoError(t, pool.Shutdown(ctx))
+		must.NoError(t, pool.Err())
+
+		ran := make(chan struct{})
+		go func() {
+			defer close(ran)
+			pool.Run()
+		}()
+
+		select {
+		case <-ran:
+		case <-ctx.Done():
+			must.Unreachable(t, must.Sprint("Run did not return on a closed pool"))
+		}
+	})
+}
+
 func TestPool_ConsumerStops(T *testing.T) {
 	T.Parallel()
 

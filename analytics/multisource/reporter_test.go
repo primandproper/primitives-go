@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/analytics"
 	analyticsmock "github.com/primandproper/primitives-go/v3/analytics/mock"
@@ -60,8 +61,8 @@ func TestMultiSourceEventReporter_Close(T *testing.T) {
 	T.Run("closes every underlying reporter", func(t *testing.T) {
 		t.Parallel()
 
-		ios := &analyticsmock.EventReporterMock{CloseFunc: func(context.Context) error { return nil }}
-		web := &analyticsmock.EventReporterMock{CloseFunc: func(context.Context) error { return nil }}
+		ios := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error { return nil }}
+		web := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error { return nil }}
 
 		m := NewMultiSourceEventReporter(map[string]analytics.EventReporter{
 			"ios": ios,
@@ -70,14 +71,14 @@ func TestMultiSourceEventReporter_Close(T *testing.T) {
 
 		_ = m.Close(t.Context())
 
-		test.SliceLen(t, 1, ios.CloseCalls())
-		test.SliceLen(t, 1, web.CloseCalls())
+		test.SliceLen(t, 1, ios.ShutdownCalls())
+		test.SliceLen(t, 1, web.ShutdownCalls())
 	})
 
 	T.Run("closes a shared reporter exactly once", func(t *testing.T) {
 		t.Parallel()
 
-		shared := &analyticsmock.EventReporterMock{CloseFunc: func(context.Context) error { return nil }}
+		shared := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error { return nil }}
 
 		m := NewMultiSourceEventReporter(map[string]analytics.EventReporter{
 			"ios": shared,
@@ -86,13 +87,44 @@ func TestMultiSourceEventReporter_Close(T *testing.T) {
 
 		_ = m.Close(t.Context())
 
-		test.SliceLen(t, 1, shared.CloseCalls())
+		test.SliceLen(t, 1, shared.ShutdownCalls())
 	})
 
-	T.Run("Shutdown delegates to Close", func(t *testing.T) {
+	T.Run("a slow reporter does not hold up the others", func(t *testing.T) {
 		t.Parallel()
 
-		ios := &analyticsmock.EventReporterMock{CloseFunc: func(context.Context) error { return nil }}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// The slow reporter returns only once the other has been flushed, so
+		// closing them one after another could not finish.
+		flushed := make(chan struct{})
+		slow := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error {
+			select {
+			case <-flushed:
+				return errors.New("slow")
+			case <-time.After(10 * time.Second):
+				return errors.New("the other reporter was never flushed")
+			}
+		}}
+		quick := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error {
+			close(flushed)
+			return errors.New("quick")
+		}}
+
+		err := NewMultiSourceEventReporter(map[string]analytics.EventReporter{
+			"a": slow,
+			"b": quick,
+		}).Shutdown(ctx)
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), `"a": slow`)
+		test.StrContains(t, err.Error(), `"b": quick`)
+	})
+
+	T.Run("Shutdown closes the reporters too", func(t *testing.T) {
+		t.Parallel()
+
+		ios := &analyticsmock.EventReporterMock{ShutdownFunc: func(context.Context) error { return nil }}
 
 		m := NewMultiSourceEventReporter(map[string]analytics.EventReporter{
 			"ios": ios,
@@ -100,7 +132,7 @@ func TestMultiSourceEventReporter_Close(T *testing.T) {
 
 		_ = m.Shutdown(t.Context())
 
-		test.SliceLen(t, 1, ios.CloseCalls())
+		test.SliceLen(t, 1, ios.ShutdownCalls())
 	})
 }
 

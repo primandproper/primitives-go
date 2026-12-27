@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
 	"github.com/primandproper/primitives-go/v3/database/postgres/pgretry"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
@@ -65,12 +66,13 @@ type PgxAccess interface {
 // Client is the primary database querying client.
 type Client struct {
 	o11y      observability.Observer
-	timeFunc  func() time.Time
 	config    database.ClientConfig
+	timeFunc  func() time.Time
 	readPool  *pgxpool.Pool
 	writePool *pgxpool.Pool
 	readDB    *sql.DB
 	writeDB   *sql.DB
+	closing   teardown.Once
 }
 
 var (
@@ -342,6 +344,17 @@ func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) er
 // connection is returned, so a connection leaked by a caller (an unclosed Rows,
 // an unreleased native Acquire) will hang Close rather than be abandoned.
 func (q *Client) Close() error {
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, q.close)
+}
+
+func (q *Client) close() error {
 	errs := sqlclient.Close(q.o11y, q.readDB, q.writeDB)
 
 	// Pools are nil on clients constructed directly around a plain *sql.DB (tests);

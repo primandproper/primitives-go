@@ -15,15 +15,19 @@ counter and the log line this package records from the client's Failure
 callback. That line names the event and its UUID and deliberately omits its
 properties, which are the caller's data rather than this service's.
 
-Two things follow. Close is the final flush and its error is the last chance
+Two things follow. Shutdown is the final flush and its error is the last chance
 anyone has to learn that buffered events did not arrive, so a process that exits
 without calling it drops whatever was still in the buffer, silently. And the
 circuit breaker is driven from those delivery callbacks rather than from the
 enqueue, so it tracks whether PostHog is accepting events rather than whether
 the buffer accepted them.
 
-The breaker is a required constructor argument rather than an option: while it
-is open, every call returns circuitbreaking.ErrCircuitBroken without enqueueing.
+A do container calls Shutdown itself, and Close is the same call. It waits no
+longer than its context allows, and an error matching the context's means events
+may still have been in the buffer.
+
+The breaker is a constructor argument rather than an option, and a nil one never
+opens. While it is open, every call returns circuitbreaking.ErrCircuitBroken without enqueueing.
 Nothing here retries.
 
 # Delivery settings

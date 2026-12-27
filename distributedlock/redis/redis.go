@@ -13,6 +13,7 @@ import (
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -102,6 +103,7 @@ type Locker struct {
 	errCounter     metrics.Int64Counter
 	latencyHist    metrics.Float64Histogram
 	keyPrefix      string
+	closing        teardown.Once
 	isCluster      bool
 }
 
@@ -248,7 +250,14 @@ func (l *Locker) Ping(ctx context.Context) error {
 
 // Close implements distributedlock.Locker.
 func (l *Locker) Close() error {
-	return l.client.Close()
+	return l.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (l *Locker) Shutdown(ctx context.Context) error {
+	return l.closing.Do(ctx, l.client.Close)
 }
 
 // release runs the compare-and-delete release script and translates the result.

@@ -18,8 +18,7 @@ import (
 // webauthnsessionscfg.RegisterSessionStore instead — the two provide the same key, so
 // exactly one of them belongs in any given injector.
 //
-// The store owns its cache and the container does not close it, so whoever shuts
-// the container down closes the store, as NewSessionStore describes.
+// The store owns its cache, and shutting the container down closes it.
 //
 // Prerequisites: context.Context and *Config must be registered.
 func RegisterSessionStore(i do.Injector) {

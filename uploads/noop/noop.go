@@ -91,3 +91,8 @@ func (*UploadManager) SignedURL(context.Context, string, *uploads.SignedURLOptio
 func (u *UploadManager) Close() error {
 	return nil
 }
+
+// Shutdown is Close under the name a do container calls.
+func (u *UploadManager) Shutdown(context.Context) error {
+	return u.Close()
+}

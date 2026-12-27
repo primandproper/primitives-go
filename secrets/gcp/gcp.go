@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -52,6 +53,7 @@ type SecretSource struct {
 	latencyHist   metrics.Float64Histogram
 	client        SecretVersionAccessor
 	projectID     string
+	closing       teardown.Once
 }
 
 // NewSecretSource creates a SecretSource backed by GCP Secret Manager.
@@ -136,8 +138,16 @@ func (g *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 	return string(data), nil
 }
 
+// Close closes the Secret Manager client.
 func (g *SecretSource) Close() error {
-	return g.client.Close()
+	return g.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (g *SecretSource) Shutdown(ctx context.Context) error {
+	return g.closing.Do(ctx, g.client.Close)
 }
 
 func (g *SecretSource) resolveName(name string) string {

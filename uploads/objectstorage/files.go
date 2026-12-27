@@ -343,12 +343,21 @@ func (u *Uploader) SignedURL(ctx context.Context, path string, opts *uploads.Sig
 // Close releases the underlying gocloud bucket, and with it whatever client
 // the provider opened. It does not delete anything.
 //
-// It is safe to call more than once; gocloud's Close reports an error only on
-// the first call that actually closes.
+// It is safe to call more than once: the bucket is closed by the first call, and
+// the rest report the same result.
 func (u *Uploader) Close() error {
-	if u.bucket == nil {
-		return nil
-	}
+	return u.Shutdown(context.Background())
+}
 
-	return u.bucket.Close()
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (u *Uploader) Shutdown(ctx context.Context) error {
+	return u.closing.Do(ctx, func() error {
+		if u.bucket == nil {
+			return nil
+		}
+
+		return u.bucket.Close()
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
@@ -120,6 +121,7 @@ type RateLimiter struct {
 	rejectedCounter metrics.Int64Counter
 	errorCounter    metrics.Int64Counter
 	name            string
+	closing         teardown.Once
 	requestsPerSec  float64
 	burstSize       int
 }
@@ -257,5 +259,12 @@ func (r *RateLimiter) redisKey(key string) string {
 
 // Close closes the underlying Redis client.
 func (r *RateLimiter) Close() error {
-	return r.client.Close()
+	return r.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (r *RateLimiter) Shutdown(ctx context.Context) error {
+	return r.closing.Do(ctx, r.client.Close)
 }

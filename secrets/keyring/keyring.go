@@ -183,6 +183,11 @@ func (s *SecretSource) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (s *SecretSource) Shutdown(context.Context) error {
+	return s.Close()
+}
+
 // precheck refuses a call the credential store should never see: one with no
 // name, or one whose caller has already given up. go-keyring takes no context,
 // so a done context is honored here, before the call, or not at all.

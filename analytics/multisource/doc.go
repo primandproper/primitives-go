@@ -28,9 +28,11 @@ the only thing that tells their events apart downstream. Sources naming
 different keys get their own client, and with it their own credentials and
 breaker.
 
-Close flushes every distinct reporter exactly once — the deduplication means two
-sources can be the same reporter — closes the rest even after one fails, and
-joins the errors. Shutdown is the same call under do.Shutdowner, so a container
-teardown flushes buffered events rather than dropping them.
+Shutdown flushes every distinct reporter exactly once — the deduplication means
+two sources can be the same reporter — closes the rest even after one fails, and
+joins the errors. They are flushed at the same time, so one slow source does not
+use up the others' share of the context. A do container calls it on shutdown, so
+a teardown flushes buffered events rather than dropping them. Close is the same
+call.
 */
 package multisource
