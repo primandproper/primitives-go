@@ -126,7 +126,7 @@ var configTypes = []conformanceCase{
 	{zero: capitalismstripepkg.Config{}, operatorRequired: "the API key and webhook secret are credentials"},
 	{zero: circuitbreakingconfigpkg.Config{}},
 	{zero: circuitbreakingpartitionedconfigpkg.Config{}},
-	{zero: cookiespkg.Config{}, operatorRequired: "the cookie keys are secrets"},
+	{zero: cookiespkg.Config{}, operatorRequired: "how long a cookie lasts is the deployment's own choice"},
 	{zero: cryptographyencryptionconfigpkg.Config{}, operatorRequired: "the provider and key are the deployment's own"},
 	{zero: cryptographyencryptionkmsawspkg.Config{}, operatorRequired: "the key and region are the deployment's own"},
 	{zero: cryptographyencryptionkmsgcppkg.Config{}, operatorRequired: "the key is the deployment's own"},
