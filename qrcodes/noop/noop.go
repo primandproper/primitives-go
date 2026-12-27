@@ -1,6 +1,6 @@
 // Package noop is the qrcodes.Builder that draws nothing. BuildQRCode returns
 // an empty string and a nil error, where the real builder returns a
-// "data:image/png;base64," URI.
+// "data:image/png;base64," URI, and OTPAuthURI returns an empty string too.
 //
 // That empty string is what to plan for. It is a perfectly valid Go value and a
 // useless image source, so a TOTP enrollment page templated with it renders a
@@ -32,4 +32,9 @@ func NewBuilder() *Builder {
 // BuildQRCode is a no-op.
 func (*Builder) BuildQRCode(context.Context, string, string) (string, error) {
 	return "", nil
+}
+
+// OTPAuthURI is a no-op.
+func (*Builder) OTPAuthURI(string, string) string {
+	return ""
 }

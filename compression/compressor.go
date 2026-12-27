@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stderrors "errors"
 	"io"
+	"math"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 
@@ -22,6 +23,10 @@ const (
 	// to gigabytes). It matches zstd's own default decoder memory limit. Override per-Compressor
 	// with WithMaxDecompressedBytes.
 	DefaultMaxDecompressedBytes uint64 = 64 << 20 // 64 MiB
+
+	// maxDecompressedBytesCeiling is the largest limit NewCompressor accepts.
+	// copyBounded reads one byte past the limit, and that sum has to fit in an int64.
+	maxDecompressedBytesCeiling uint64 = math.MaxInt64 - 1
 )
 
 var (
@@ -55,7 +60,7 @@ type Option func(*StandardCompressor)
 
 // WithMaxDecompressedBytes overrides the maximum number of bytes DecompressBytes will
 // produce for a single input. A value of 0 leaves the default (DefaultMaxDecompressedBytes)
-// in place.
+// in place. NewCompressor rejects a value above math.MaxInt64 - 1.
 func WithMaxDecompressedBytes(n uint64) Option {
 	return func(c *StandardCompressor) {
 		if n > 0 {
@@ -75,7 +80,8 @@ type StandardCompressor struct {
 }
 
 // NewCompressor returns a new Compressor for the given Algorithm. An unknown or
-// empty Algorithm yields ErrInvalidAlgorithm.
+// empty Algorithm yields ErrInvalidAlgorithm, and a decompression limit above math.MaxInt64 - 1
+// is an error.
 func NewCompressor(a Algorithm, opts ...Option) (*StandardCompressor, error) {
 	switch a {
 	case AlgorithmZstd, AlgorithmS2:
@@ -83,6 +89,14 @@ func NewCompressor(a Algorithm, opts ...Option) (*StandardCompressor, error) {
 		for _, opt := range opts {
 			opt(c)
 		}
+
+		if c.maxDecompressedBytes > maxDecompressedBytesCeiling {
+			return nil, errors.Newf(
+				"maximum decompressed bytes %d is above the largest supported limit, %d",
+				c.maxDecompressedBytes, maxDecompressedBytesCeiling,
+			)
+		}
+
 		return c, nil
 	default:
 		return nil, errors.Wrapf(ErrInvalidAlgorithm, "compression algorithm %q", a)

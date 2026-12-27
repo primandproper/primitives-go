@@ -225,6 +225,13 @@ func TestBitmask_Has(T *testing.T) {
 		test.True(t, mask.Has(permRead))
 	})
 
+	T.Run("is callable on an unaddressable value", func(t *testing.T) {
+		t.Parallel()
+
+		test.True(t, New[uint8](1).Has(1))
+		test.EqOp(t, 2, New(permRead).Set(permWrite).Union(New(permRead)).Count())
+	})
+
 	T.Run("returns false for unset flag", func(t *testing.T) {
 		t.Parallel()
 
@@ -590,6 +597,28 @@ func TestBitmask_UnmarshalJSON(T *testing.T) {
 
 		must.NoError(t, err)
 		test.True(t, mask.IsEmpty())
+	})
+
+	T.Run("unmarshals null as empty", func(t *testing.T) {
+		t.Parallel()
+
+		mask := New(permRead)
+		err := json.Unmarshal([]byte("null"), &mask)
+
+		must.NoError(t, err)
+		test.True(t, mask.IsEmpty())
+	})
+
+	T.Run("unmarshals null in struct", func(t *testing.T) {
+		t.Parallel()
+
+		w := struct {
+			Perms Bitmask[testPerm] `json:"perms"`
+		}{Perms: New(permRead)}
+		err := json.Unmarshal([]byte(`{"perms":null}`), &w)
+
+		must.NoError(t, err)
+		test.True(t, w.Perms.IsEmpty())
 	})
 
 	T.Run("returns error for invalid input", func(t *testing.T) {
