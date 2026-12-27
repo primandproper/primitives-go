@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image/png"
 	"net/url"
+	"strings"
 
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -23,7 +24,12 @@ const (
 type (
 	// Builder generates QR codes for TOTP two-factor authentication.
 	Builder interface {
+		// BuildQRCode returns a PNG data URI of the QR code that encodes what
+		// OTPAuthURI returns for the same arguments.
 		BuildQRCode(ctx context.Context, username, twoFactorSecret string) (string, error)
+		// OTPAuthURI returns the otpauth:// URI, for a caller offering manual entry
+		// beside the QR code. It contains the secret, so keep it out of logs.
+		OTPAuthURI(username, twoFactorSecret string) string
 	}
 
 	// Issuer identifies the service that issued the TOTP secret.
@@ -58,11 +64,9 @@ func NewBuilder(issuer Issuer, opts ...Option) *StandardBuilder {
 	}
 }
 
-// BuildQRCode builds a QR code for a given username and secret.
-func (s *StandardBuilder) BuildQRCode(ctx context.Context, username, twoFactorSecret string) (string, error) {
-	_, op := s.o11y.Begin(ctx)
-	defer op.End()
-
+// OTPAuthURI returns the otpauth:// URI that BuildQRCode encodes for the same
+// username and secret. It contains the secret, so keep it out of logs.
+func (s *StandardBuilder) OTPAuthURI(username, twoFactorSecret string) string {
 	// otpauth://totp/{{ .Issuer }}:{{ .Username }}?secret={{ .Secret }}&issuer={{ .Issuer }}
 	// The issuer, username, and secret are escaped so values containing spaces or reserved
 	// characters (&, #, ?, ...) produce a valid, correctly-parsed URI.
@@ -70,11 +74,21 @@ func (s *StandardBuilder) BuildQRCode(ctx context.Context, username, twoFactorSe
 	query.Set("secret", twoFactorSecret)
 	query.Set("issuer", string(s.totpIssuer))
 
-	otpString := fmt.Sprintf(
+	// Encode writes a space as "+", which some authenticator apps display literally.
+	// It writes a literal plus as "%2B", so every "+" in its output is a space.
+	return fmt.Sprintf(
 		"otpauth://totp/%s?%s",
 		url.PathEscape(fmt.Sprintf("%s:%s", s.totpIssuer, username)),
-		query.Encode(),
+		strings.ReplaceAll(query.Encode(), "+", "%20"),
 	)
+}
+
+// BuildQRCode builds a QR code for a given username and secret.
+func (s *StandardBuilder) BuildQRCode(ctx context.Context, username, twoFactorSecret string) (string, error) {
+	_, op := s.o11y.Begin(ctx)
+	defer op.End()
+
+	otpString := s.OTPAuthURI(username, twoFactorSecret)
 
 	op.Set(keys.UsernameKey, username).Set(keys.LengthKey, len(otpString))
 

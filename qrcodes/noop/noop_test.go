@@ -31,3 +31,13 @@ func TestBuilder_BuildQRCode(T *testing.T) {
 		test.EqOp(t, "", result)
 	})
 }
+
+func TestBuilder_OTPAuthURI(T *testing.T) {
+	T.Parallel()
+
+	T.Run("returns empty string", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, "", NewBuilder().OTPAuthURI("user@example.com", "JBSWY3DPEHPK3PXP"))
+	})
+}

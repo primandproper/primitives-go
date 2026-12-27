@@ -121,7 +121,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `batching`        | Batched work with size and time triggers | —                       |
 
 ### Utilities
-`errors` (and `errors/http`, `errors/grpc`), `tenancy`, `pointer`, `numbers`, `bitmask`, `charset`, `reflection`, `panicking`, `qrcodes`, `testutils`, `fake`.
+`errors` (and `errors/http`, `errors/grpc`), `tenancy`, `pointer`, `bitmask`, `charset`, `reflection`, `panicking`, `qrcodes`, `testutils`, `fake`.
 
 ## Development
 
