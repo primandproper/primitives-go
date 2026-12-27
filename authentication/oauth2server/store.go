@@ -72,6 +72,13 @@ import (
 // invisible in a map that dies with the process and is the difference between
 // a leaked database backup and a leaked database backup that authorizes people.
 //
+// # What is not here
+//
+// Every method below is one Server calls. The two things a deployment does to a
+// store that the server does not are on interfaces of their own: removing dead
+// records is Sweeper, and releasing what the store holds is io.Closer. The
+// server never closes the store it was given; whatever built the store does.
+//
 // # Conformance
 //
 // authentication/oauth2server/oauth2servertest holds the behavior every
@@ -95,8 +102,8 @@ type Store interface {
 	// The revocation is not optional. Ending a registration has to reach what
 	// it issued, or a deleted client's sessions keep working until their
 	// tokens expire, held by a client nobody can authenticate as any more. Its
-	// unredeemed authorization codes go the same way. Sweep owes the same to a
-	// registration that lapsed.
+	// unredeemed authorization codes go the same way. Sweeper.Sweep owes the
+	// same to a registration that lapsed.
 	DeleteClient(ctx context.Context, clientID string) error
 
 	// CreateAuthorizationCode records an issued code. A code naming a family
@@ -187,7 +194,7 @@ type Store interface {
 	// computes from its lifetimes: the family's start plus the maximum session
 	// lifetime when one is set, otherwise the refresh token lifetime measured
 	// from the revocation. Until then every create naming the family is
-	// ErrFamilyRevoked; after it, Sweep may reclaim the record, because
+	// ErrFamilyRevoked; after it, a Sweeper may reclaim the record, because
 	// nothing the family could still hold is live. Revoking a family already
 	// recorded keeps the later of the two instants. A zero until is
 	// ErrZeroDeadline.
@@ -195,28 +202,37 @@ type Store interface {
 	// The count is for the caller's metric, not its control flow — a family
 	// whose tokens have all expired legitimately revokes nothing.
 	RevokeFamily(ctx context.Context, familyID string, until time.Time) (int64, error)
+}
 
+// Sweeper is a store that can remove the records nothing will read again.
+//
+// It is separate from Store because the server never calls it: sweeping is the
+// deployment's concern, run by a goroutine the implementation starts or by a
+// scheduler outside it. A backend that expires records by itself has nothing to
+// sweep and does not implement this.
+//
+// An implementation asserts it with `var _ oauth2server.Sweeper = (*T)(nil)`.
+// The conformance suite finds a Sweeper by type assertion, so without that line
+// a Sweep with the wrong signature is skipped rather than reported.
+type Sweeper interface {
 	// Sweep removes records whose deadlines have passed, reporting how many it
 	// removed. A registration past its ExpiresAt is removed the way
-	// DeleteClient removes one, revoking what it issued.
+	// Store.DeleteClient removes one, revoking what it issued.
 	//
-	// It is a garbage collector, not a security control: every read above
+	// It is a garbage collector, not a security control: every Store read
 	// already refuses an expired record, so a row this has not reached yet is
 	// unusable. What it stops is the table growing with every code ever
 	// issued, which under dynamic registration is a table an anonymous caller
 	// can add to.
 	//
 	// The horizon is the implementation's own clock rather than the caller's
-	// instant, because that is the clock every deadline above was stamped from
-	// and the one every read above refuses against. A caller-supplied horizon
-	// made that a third opinion: an implementation could be asked to reclaim a
-	// record it would still answer with, or to keep one it would already
-	// refuse, and neither is a garbage collector's decision to take. Both
-	// implementations take WithClock, which is where a test moves it.
+	// instant, because that is the clock every Store read refuses against. A
+	// caller-supplied horizon would be a second opinion: an implementation
+	// could be asked to reclaim a record it would still answer with, or to keep
+	// one it would already refuse, and neither is a garbage collector's
+	// decision to take. A test moves the horizon by moving the
+	// implementation's clock.
 	Sweep(ctx context.Context) (int64, error)
-
-	// Close releases whatever the implementation holds.
-	Close() error
 }
 
 // SweepInterval bounds are shared by the store implementations that run their

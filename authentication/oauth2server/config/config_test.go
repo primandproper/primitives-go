@@ -3,6 +3,7 @@ package oauth2servercfg
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -287,6 +288,23 @@ func TestConfig_SweepInterval(T *testing.T) {
 			_, err = store.RedeemAuthorizationCode(t.Context(), oauth2server.Hash("abandoned"), refuseIssue)
 			test.ErrorIs(t, err, oauth2server.ErrExpired)
 		})
+	})
+
+	T.Run("a scheduler can reach Sweep on what NewStore returns", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewStore(t.Context(), &Config{SweepInterval: pointer.To(config.Duration(0))})
+		must.NoError(t, err)
+
+		sweeper, ok := store.(oauth2server.Sweeper)
+		must.True(t, ok)
+
+		_, err = sweeper.Sweep(t.Context())
+		test.NoError(t, err)
+
+		closer, ok := store.(io.Closer)
+		must.True(t, ok)
+		test.NoError(t, closer.Close())
 	})
 
 	T.Run("an unset interval sweeps", func(t *testing.T) {

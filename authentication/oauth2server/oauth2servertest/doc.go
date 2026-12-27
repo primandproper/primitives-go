@@ -36,6 +36,12 @@
 // something nobody notices. A declared deviation still runs as a skipped
 // subtest naming the reason, so `go test -v` shows what was not proven.
 //
+// Sweeping is not a deviation, because Store does not ask for it. The suite runs
+// the sweep cases against a store that implements oauth2server.Sweeper and skips
+// them, saying so, for one that does not. A store that means to be swept should
+// carry `var _ oauth2server.Sweeper = (*T)(nil)`, so that a Sweep with the wrong
+// signature fails to compile rather than being skipped here.
+//
 // # Expiry is data, not a timer
 //
 // Every record here carries its own ExpiresAt, so the suite reaches expired

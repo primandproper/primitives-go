@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	stderrors "errors"
+	"io"
 	"maps"
 	"sync"
 	"time"
@@ -15,7 +16,11 @@ import (
 // serviceName names the loggers and spans this store emits.
 const serviceName = "oauth2server_memory"
 
-var _ oauth2server.Store = (*Store)(nil)
+var (
+	_ oauth2server.Store   = (*Store)(nil)
+	_ oauth2server.Sweeper = (*Store)(nil)
+	_ io.Closer            = (*Store)(nil)
+)
 
 // Store keeps every authorization server record in maps behind one mutex.
 //
