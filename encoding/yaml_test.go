@@ -2,6 +2,7 @@ package encoding_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 
@@ -183,4 +184,140 @@ aliased:
 			}
 		})
 	}
+}
+
+// TestEncode_YAMLKeepsCommentedNodes checks documents whose comments yaml.v3
+// writes correctly in block style and wrongly in flow style.
+func TestEncode_YAMLKeepsCommentedNodes(T *testing.T) {
+	T.Parallel()
+
+	for name, source := range map[string]string{
+		"key of a sequence":        "steps: # shell\n    - cat <<EOF\n",
+		"quoted key of a sequence": "\"a: b\": # shell\n    - cat <<EOF\n",
+		"key of a tagged mapping":  "steps: !shell # shell\n    a: cat <<EOF\n",
+		"key above a merge key":    "base: &b\n    a: x\nsvc: # comment\n    !!merge <<: *b\n",
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var document yaml.Node
+			must.NoError(t, yaml.Unmarshal([]byte(source), &document))
+
+			want, err := yaml.Marshal(document.Content[0])
+			must.NoError(t, err)
+
+			got, err := encoding.Encode(document.Content[0], encoding.ContentTypeYAML)
+			must.NoError(t, err)
+			test.EqOp(t, string(want), string(got))
+
+			type holder struct {
+				Node yaml.Node `yaml:"node"`
+			}
+
+			want, err = yaml.Marshal(holder{Node: *document.Content[0]})
+			must.NoError(t, err)
+
+			got, err = encoding.Encode(holder{Node: *document.Content[0]}, encoding.ContentTypeYAML)
+			must.NoError(t, err)
+			test.EqOp(t, string(want), string(got))
+		})
+	}
+}
+
+func TestEncode_YAMLRoundTripsFoldedNodes(T *testing.T) {
+	T.Parallel()
+
+	for _, value := range []string{"\ta\nb\n", " a\nb\n", "\na\n"} {
+		T.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			for _, comment := range []string{"", "# beside"} {
+				in := map[string]*yaml.Node{
+					"s": {Kind: yaml.ScalarNode, Value: value, Style: yaml.FoldedStyle, LineComment: comment},
+				}
+
+				encoded, err := encoding.Encode(in, encoding.ContentTypeYAML)
+				must.NoError(t, err)
+
+				var got map[string]string
+				must.NoError(t, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("decoding %q", encoded))
+				test.Eq(t, map[string]string{"s": value}, got)
+			}
+		})
+	}
+}
+
+// TestEncode_YAMLKeepsTimes checks that a time is not turned into a string by
+// something else in its document being quoted.
+func TestEncode_YAMLKeepsTimes(T *testing.T) {
+	T.Parallel()
+
+	at := time.Date(2026, time.December, 27, 13, 31, 6, 0, time.UTC)
+
+	for name, beside := range map[string]string{
+		"harmless":                "1 << 2",
+		"misread":                 "\n",
+		"misread as another key":  "\ta\nb: c",
+		"misread, indented value": " a: b\nc",
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			roundTripYAML(t, map[string]any{"at": at, "looks like one": at.Format(time.RFC3339), "s": beside})
+			roundTripYAML(t, []any{[]any{map[string]any{"at": at, "s": beside}}})
+		})
+	}
+}
+
+func TestEncode_YAMLQuotesFieldNamedLikeAMergeKey(T *testing.T) {
+	T.Parallel()
+
+	in := struct {
+		Field map[string]string `yaml:"<<"`
+	}{Field: map[string]string{"a": "b"}}
+
+	encoded, err := encoding.Encode(in, encoding.ContentTypeYAML)
+	must.NoError(T, err)
+	test.EqOp(T, "\"<<\":\n    a: b\n", string(encoded))
+}
+
+// TestEncode_YAMLNodeRegressions pins the shrunk cases the properties found.
+func TestEncode_YAMLNodeRegressions(T *testing.T) {
+	T.Parallel()
+
+	str := func(value string, style yaml.Style) *yaml.Node {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value, Style: style}
+	}
+
+	T.Run("single-quoted beside a misread string", func(t *testing.T) {
+		t.Parallel()
+
+		encoded, err := encoding.Encode([]*yaml.Node{
+			str(" a\nb", yaml.SingleQuotedStyle),
+			str(" a\nb", yaml.LiteralStyle),
+		}, encoding.ContentTypeYAML)
+		must.NoError(t, err)
+
+		var got []string
+		must.NoError(t, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("decoding %q", encoded))
+		test.Eq(t, []string{" a\nb", " a\nb"}, got)
+	})
+
+	T.Run("single-quoted after a foot comment", func(t *testing.T) {
+		t.Parallel()
+
+		for _, comment := range []yaml.Node{{FootComment: "# <<"}, {LineComment: "# <<"}, {HeadComment: "# <<"}} {
+			first := str("x", 0)
+			first.HeadComment, first.LineComment, first.FootComment = comment.HeadComment, comment.LineComment, comment.FootComment
+
+			in := []any{map[string]*yaml.Node{"a": first}, str("a\nb", yaml.SingleQuotedStyle)}
+
+			want, err := yaml.Marshal(in)
+			must.NoError(t, err)
+
+			got, err := encoding.Encode(in, encoding.ContentTypeYAML)
+			must.NoError(t, err)
+			test.EqOp(t, string(want), string(got))
+		}
+	})
 }

@@ -54,7 +54,8 @@ add one, and this package deliberately does not use them for that reason.
 YAML has one exception. yaml.v3 writes a multi-line string that starts with
 whitespace, and a map key of "<<", as something that does not read back as the
 same value, so a document holding either is written again with those strings
-quoted. Every other document is what yaml.Marshal returns.
+quoted. That includes the key of a struct field tagged `yaml:"<<"`: only a
+yaml.Node writes a merge key. Every other document is what yaml.Marshal returns.
 
 That is the whole of the claim: nothing is added, removed, or reordered on the
 way out. It is not a promise that a value has one canonical encoding. Some
