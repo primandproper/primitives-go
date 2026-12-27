@@ -358,3 +358,32 @@ func TestEncode_YAMLKeepsPlainAndQuotedNodesApart(T *testing.T) {
 	must.NoError(T, err)
 	test.EqOp(T, `script: "\techo\nexit: 1\n"`+"\n"+extra, string(encoded))
 }
+
+// TestEncode_YAMLKeysThatLookLikeHeaders checks keys holding what would be a block
+// scalar's header, with a comment, were it not quoted.
+func TestEncode_YAMLKeysThatLookLikeHeaders(T *testing.T) {
+	T.Parallel()
+
+	for _, key := range []string{"a | # b", "a > # b", "|- # b", "it's | # b", `say "x" | # b`, "\t| # b", "a|#b", "a |"} {
+		T.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			roundTripYAML(t, map[string]string{key: "\ta\n"})
+			roundTripYAML(t, map[string]string{key: "\n\ta"})
+			roundTripYAML(t, []map[string]map[string]string{{key: {key: "\ta\n", "s": "\n"}}})
+
+			in := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!t", Style: yaml.TaggedStyle, Anchor: "k", Value: key},
+				{Kind: yaml.ScalarNode, Tag: "!t", Style: yaml.TaggedStyle, Anchor: "v", Value: "\ta\n", LineComment: "# x | # y"},
+			}}
+
+			encoded, err := encoding.Encode(in, encoding.ContentTypeYAML)
+			must.NoError(t, err)
+			test.StrContains(t, string(encoded), "# x | # y")
+
+			var got map[string]string
+			must.NoError(t, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("decoding %q", encoded))
+			test.Eq(t, map[string]string{key: "\ta\n"}, got)
+		})
+	}
+}

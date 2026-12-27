@@ -25,9 +25,21 @@ const (
 var maybeMisreadYAML = regexp.MustCompile(`<<|\|4|\|[-+]?(?: *#[^\n]*)?\n *\t|>4|>[-+]?(?: *#[^\n]*)?\n`)
 
 // unhintedYAML matches the header of a block scalar whose content starts with a
-// tab, split where its indentation hint belongs. It also matches text inside a
-// string that looks like one.
-var unhintedYAML = regexp.MustCompile(`([|>])([-+]?(?: *#[^\n]*)?\n *\t)`)
+// tab, split where its indentation hint belongs. It also matches a line of text
+// inside a block scalar that looks like one.
+//
+// It reads the header's line from the start, because a quoted key on it can hold
+// something that looks like a header too, as can the header's own comment. A " #"
+// that is not in quotes starts a comment. No part of the pattern matches the start
+// of what another is for, so a quoted key is never read as an unquoted one.
+var unhintedYAML = regexp.MustCompile(`(?m)` +
+	`^((?:[-?:] | )*` + // indentation, and the indicators of any collections opened here
+	`(?:[&!][^ \n]* )*` + // an anchor and tag, of the key or of a value without one
+	`(?:(?:"(?:[^"\\\n]|\\.)*":|'(?:[^'\n]|'')*':` + // a quoted key
+	`|[^-?: \n"'#&!]|[-?:][^ \n])` + // or the start of an unquoted one
+	`(?: +[^ #\n]|[^ \n])*?)?` + // the rest of the key, and the value's anchor and tag
+	` *[|>])` +
+	`([-+]?(?: +#[^\n]*)?\n *\t)`)
 
 // indentedLine matches a string with a line, after its first, that starts with
 // whitespace.

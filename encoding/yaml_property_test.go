@@ -17,7 +17,7 @@ import (
 func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 	comments := rapid.Just("")
 	if commented {
-		comments = rapid.SampledFrom([]string{"", "", "", "# c", "# c: d\n# e", "# <<"})
+		comments = rapid.SampledFrom([]string{"", "", "", "# c", "# c: d\n# e", "# <<", "# x | # y"})
 	}
 
 	return rapid.Custom(func(t *rapid.T) *yaml.Node {
@@ -36,7 +36,7 @@ func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 		case yaml.SequenceNode:
 			node.Content = rapid.SliceOfN(yamlNodes(depth-1, commented), 0, 3).Draw(t, "items")
 		case yaml.MappingNode:
-			for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom([]string{"a", "b", "c: d", "", "e f"}), 0, 3, rapid.ID).Draw(t, "names") {
+			for _, name := range rapid.SliceOfNDistinct(rapid.SampledFrom([]string{"a", "b", "c: d", "", "e f", "a | # b", "it's > # b", "a|#b"}), 0, 3, rapid.ID).Draw(t, "names") {
 				key := yamlNodes(0, commented).Draw(t, "key")
 				key.Value, key.Tag, key.Style = name, "!!str", 0
 				node.Content = append(node.Content, key, yamlNodes(depth-1, commented).Draw(t, "value"))
@@ -63,6 +63,29 @@ func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 		}
 
 		return node
+	})
+}
+
+// TestProperty_Encode_YAMLPunctuationRoundTrip draws strings made of little but
+// what YAML gives a meaning to, which are the ones a misread string's correction
+// could take for part of the document.
+func TestProperty_Encode_YAMLPunctuationRoundTrip(T *testing.T) {
+	T.Parallel()
+
+	text := rapid.StringOfN(rapid.SampledFrom([]rune("|>#\"'\\ \t\n:-+?&!<2a")), 0, 8, -1)
+
+	rapid.Check(T, func(rt *rapid.T) {
+		want := map[string][]map[string]string{}
+		for _, key := range rapid.SliceOfNDistinct(text, 1, 3, rapid.ID).Draw(rt, "keys") {
+			want[key] = rapid.SliceOfN(rapid.MapOfN(text, text, 1, 3), 1, 2).Draw(rt, "value")
+		}
+
+		encoded, err := encoding.Encode(want, encoding.ContentTypeYAML)
+		must.NoError(rt, err)
+
+		var got map[string][]map[string]string
+		must.NoError(rt, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("encoded as:\n%s", encoded))
+		must.Eq(rt, want, got, must.Sprintf("encoded as:\n%s", encoded))
 	})
 }
 
