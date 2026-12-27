@@ -3,6 +3,7 @@ package sqs
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -31,11 +32,25 @@ type mockMessageReceiver struct {
 	failures chan error
 	inputs   []*sqs.ReceiveMessageInput
 	deleted  []string
-	mu       sync.Mutex
+	// changes are the visibility changes asked for, and fail is what each
+	// request is answered with, by receipt handle.
+	changes []visibilityChange
+	fail    map[string]types.BatchResultErrorEntry
+	// queueTimeout answers GetQueueAttributes, which fails while lookupErrs is
+	// not empty.
+	queueTimeout string
+	lookupErrs   []error
+	lookups      int
+	mu           sync.Mutex
+}
+
+type visibilityChange struct {
+	handles []string
+	seconds int32
 }
 
 func newMockMessageReceiver(batches ...[]types.Message) *mockMessageReceiver {
-	m := &mockMessageReceiver{batches: make(chan []types.Message, len(batches)), failures: make(chan error, 8)}
+	m := &mockMessageReceiver{batches: make(chan []types.Message, len(batches)), failures: make(chan error, 8), queueTimeout: "30"}
 	for _, batch := range batches {
 		m.batches <- batch
 	}
@@ -75,6 +90,51 @@ func (m *mockMessageReceiver) DeleteMessage(ctx context.Context, input *sqs.Dele
 	return &sqs.DeleteMessageOutput{}, nil
 }
 
+func (m *mockMessageReceiver) ChangeMessageVisibilityBatch(ctx context.Context, input *sqs.ChangeMessageVisibilityBatchInput, _ ...func(*sqs.Options)) (*sqs.ChangeMessageVisibilityBatchOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	output := &sqs.ChangeMessageVisibilityBatchOutput{}
+	change := visibilityChange{seconds: input.Entries[0].VisibilityTimeout}
+
+	for _, entry := range input.Entries {
+		handle := aws.ToString(entry.ReceiptHandle)
+		change.handles = append(change.handles, handle)
+
+		if failure, ok := m.fail[handle]; ok {
+			failure.Id = entry.Id
+			output.Failed = append(output.Failed, failure)
+		}
+	}
+
+	slices.Sort(change.handles)
+	m.changes = append(m.changes, change)
+
+	return output, nil
+}
+
+func (m *mockMessageReceiver) GetQueueAttributes(context.Context, *sqs.GetQueueAttributesInput, ...func(*sqs.Options)) (*sqs.GetQueueAttributesOutput, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.lookups++
+
+	if len(m.lookupErrs) > 0 {
+		err := m.lookupErrs[0]
+		m.lookupErrs = m.lookupErrs[1:]
+
+		return nil, err
+	}
+
+	return &sqs.GetQueueAttributesOutput{Attributes: map[string]string{
+		string(types.QueueAttributeNameVisibilityTimeout): m.queueTimeout,
+	}}, nil
+}
+
 // sqsMessage is a message whose body doubles as its receipt handle.
 func sqsMessage(body, group string) types.Message {
 	msg := types.Message{Body: aws.String(body), ReceiptHandle: aws.String(body), Attributes: map[string]string{}}
@@ -88,10 +148,16 @@ func sqsMessage(body, group string) types.Message {
 func buildTestConsumer(t *testing.T, receiver messageReceiver, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) *sqsConsumer {
 	t.Helper()
 
+	return buildTestConsumerWithConfig(t, receiver, Config{}, handler, opts...)
+}
+
+func buildTestConsumerWithConfig(t *testing.T, receiver messageReceiver, cfg Config, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) *sqsConsumer {
+	t.Helper()
+
 	o, err := messagequeue.NewConsumerOptions(opts...)
 	must.NoError(t, err)
 
-	c, err := provideSQSConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), nil, receiver, testQueueURL, handler, o, nil)
+	c, err := provideSQSConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), nil, receiver, testQueueURL, cfg.WithDefaults(), handler, o, nil)
 	must.NoError(t, err)
 
 	return c
@@ -135,7 +201,7 @@ func Test_sqsConsumer_Consume(T *testing.T) {
 
 		input := receiver.inputs[0]
 		test.EqOp(t, testQueueURL, aws.ToString(input.QueueUrl))
-		test.EqOp(t, int32(maxNumberOfMessages), input.MaxNumberOfMessages)
+		test.EqOp(t, int32(DefaultMaxMessages), input.MaxNumberOfMessages)
 		test.EqOp(t, int32(longPollWaitSeconds), input.WaitTimeSeconds)
 		test.Eq(t, []string{"All"}, input.MessageAttributeNames)
 	})
@@ -263,6 +329,14 @@ func TestNewSQSConsumerProvider(T *testing.T) {
 		test.NotNil(t, actual)
 	})
 
+	T.Run("with an invalid config", func(t *testing.T) {
+		t.Parallel()
+
+		actual, err := NewSQSConsumerProvider(t.Context(), Config{MaxMessages: 11})
+		test.Error(t, err)
+		test.Nil(t, actual)
+	})
+
 	T.Run("with custom QueueAddress endpoint override", func(t *testing.T) {
 		t.Parallel()
 
@@ -370,7 +444,7 @@ func Test_provideSQSConsumer(T *testing.T) {
 			},
 		}
 
-		actual, err := provideSQSConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil, &messagequeue.ConsumerOptions{}, nil)
+		actual, err := provideSQSConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", Config{}, nil, &messagequeue.ConsumerOptions{}, nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())

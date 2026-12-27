@@ -40,10 +40,12 @@ type PoolConfig struct {
 
 var _ validation.ValidatableWithContext = (*PoolConfig)(nil)
 
-// WithDefaults returns a copy of cfg with the worker pool's defaults applied.
+// WithDefaults returns a copy of cfg with the worker pool's and the queue's
+// defaults applied.
 // It never modifies cfg.
 func (cfg PoolConfig) WithDefaults() PoolConfig {
 	cfg.Pool = cfg.Pool.WithDefaults()
+	cfg.Queue = cfg.Queue.WithDefaults()
 
 	return cfg
 }
