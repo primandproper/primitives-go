@@ -26,8 +26,9 @@ import (
 // each request's body and answers with status. For SES, whose HTTP client would
 // need AWS credentials, it stands in for the SES client instead.
 type recorder struct {
-	bodies []string
-	status int
+	response string
+	bodies   []string
+	status   int
 }
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -38,48 +39,53 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	r.bodies = append(r.bodies, string(body))
 
+	response := r.response
+	if response == "" {
+		response = "{}"
+	}
+
 	return &http.Response{
 		StatusCode: r.status,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader("{}")),
+		Header:     http.Header{"Content-Type": []string{"application/json"}, "X-Message-Id": []string{"sendgrid-id"}},
+		Body:       io.NopCloser(strings.NewReader(response)),
 		Request:    req,
 	}, nil
 }
 
 func (r *recorder) SendEmail(_ context.Context, msg *ses.Message) (string, error) {
-	body := msg.From + strings.Join(msg.To, "")
+	body := msg.From + strings.Join(msg.To, "") + msg.HTMLBody + msg.TextBody
 	if len(msg.ReplyTo) > 0 {
 		body += "ReplyTo" + strings.Join(msg.ReplyTo, "")
 	}
 
 	r.bodies = append(r.bodies, body)
 
-	return "", nil
+	return "ses-id", nil
 }
 
 // providers builds each vendor's Emailer over a recorder.
 var providers = map[string]func(*testing.T, *recorder, circuitbreaking.CircuitBreaker) (email.Emailer, error){
 	"mailgun": func(_ *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
-		return mailgun.NewMailgunEmailer(&mailgun.Config{Domain: "example.com", PrivateAPIKey: "key"}, &http.Client{Transport: r}, cb)
+		return mailgun.NewMailgunEmailer(&mailgun.Config{Domain: "example.com", PrivateAPIKey: "key"}, &http.Client{Transport: r}, mailgun.WithCircuitBreaker(cb))
 	},
 	"mailjet": func(_ *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
-		return mailjet.NewMailjetEmailer(&mailjet.Config{APIKey: "key", SecretKey: "secret"}, &http.Client{Transport: r}, cb)
+		return mailjet.NewMailjetEmailer(&mailjet.Config{APIKey: "key", SecretKey: "secret"}, &http.Client{Transport: r}, mailjet.WithCircuitBreaker(cb))
 	},
 	"postmark": func(_ *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
-		return postmark.NewPostmarkEmailer(&postmark.Config{ServerToken: "token"}, &http.Client{Transport: r}, cb)
+		return postmark.NewPostmarkEmailer(&postmark.Config{ServerToken: "token"}, &http.Client{Transport: r}, postmark.WithCircuitBreaker(cb))
 	},
 	"resend": func(_ *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
-		return resend.NewResendEmailer(&resend.Config{APIToken: "token"}, &http.Client{Transport: r}, cb)
+		return resend.NewResendEmailer(&resend.Config{APIToken: "token"}, &http.Client{Transport: r}, resend.WithCircuitBreaker(cb))
 	},
 	"sendgrid": func(_ *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
 		r.status = http.StatusAccepted
 
-		return sendgrid.NewSendGridEmailer(&sendgrid.Config{APIToken: "token"}, &http.Client{Transport: r}, cb)
+		return sendgrid.NewSendGridEmailer(&sendgrid.Config{APIToken: "token"}, &http.Client{Transport: r}, sendgrid.WithCircuitBreaker(cb))
 	},
 	"ses": func(t *testing.T, r *recorder, cb circuitbreaking.CircuitBreaker) (email.Emailer, error) {
 		t.Helper()
 
-		return ses.NewSESEmailer(t.Context(), &ses.Config{Region: "us-east-1"}, nil, cb, r)
+		return ses.NewSESEmailer(t.Context(), &ses.Config{Region: "us-east-1"}, nil, ses.WithCircuitBreaker(cb), ses.WithClient(r))
 	},
 }
 
@@ -131,7 +137,7 @@ func TestProviders_RejectInvalidMessages(T *testing.T) {
 				e, err := build(t, r, &circuitbreakingmock.CircuitBreakerMock{})
 				must.NoError(t, err)
 
-				must.ErrorIs(t, e.SendEmail(t.Context(), message), email.ErrInvalidMessage)
+				must.ErrorIs(t, sendError(e.SendEmail(t.Context(), message)), email.ErrInvalidMessage)
 				test.SliceEmpty(t, r.bodies)
 			})
 		}
@@ -154,7 +160,7 @@ func TestProviders_ReplyTo(T *testing.T) {
 			for _, address := range []string{"owner@example.com", " \t"} {
 				m := validMessage()
 				m.ReplyToAddress = address
-				must.NoError(t, e.SendEmail(t.Context(), m))
+				must.NoError(t, sendError(e.SendEmail(t.Context(), m)))
 			}
 
 			must.SliceLen(t, 2, r.bodies)
@@ -164,8 +170,83 @@ func TestProviders_ReplyTo(T *testing.T) {
 	}
 }
 
+func TestProviders_Receipt(T *testing.T) {
+	T.Parallel()
+
+	for providerName, tc := range map[string]struct{ response, want string }{
+		// Mailgun brackets the ID here and not in its webhooks, which is where it
+		// has to match.
+		"mailgun":  {response: `{"message":"Queued. Thank you.","id":"<mailgun-id@example.com>"}`, want: "mailgun-id@example.com"},
+		"mailjet":  {response: `{"Messages":[{"Status":"success","To":[{"MessageID":1152921511742440156}]}]}`, want: "1152921511742440156"},
+		"postmark": {response: `{"MessageID":"postmark-id"}`, want: "postmark-id"},
+		"resend":   {response: `{"id":"resend-id"}`, want: "resend-id"},
+		"sendgrid": {want: "sendgrid-id"},
+		"ses":      {want: "ses-id"},
+	} {
+		T.Run(providerName, func(t *testing.T) {
+			t.Parallel()
+
+			// Built with no breaker at all, which must neither fail nor panic.
+			e, err := providers[providerName](t, &recorder{status: http.StatusOK, response: tc.response}, nil)
+			must.NoError(t, err)
+
+			receipt, err := e.SendEmail(t.Context(), validMessage())
+			must.NoError(t, err)
+			must.NotNil(t, receipt)
+			test.EqOp(t, tc.want, receipt.ProviderMessageID)
+		})
+	}
+
+	// An accepted message is not failed for arriving unnamed.
+	for _, providerName := range []string{"mailgun", "mailjet", "postmark", "resend"} {
+		T.Run(providerName+" without an ID", func(t *testing.T) {
+			t.Parallel()
+
+			e, err := providers[providerName](t, &recorder{status: http.StatusOK}, nil)
+			must.NoError(t, err)
+
+			receipt, err := e.SendEmail(t.Context(), validMessage())
+			must.NoError(t, err)
+			must.NotNil(t, receipt)
+			test.EqOp(t, "", receipt.ProviderMessageID)
+		})
+	}
+}
+
+func TestProviders_TextContent(T *testing.T) {
+	T.Parallel()
+
+	const htmlContent, textContent = "the-html-part", "the-text-part"
+
+	for providerName, build := range providers {
+		T.Run(providerName, func(t *testing.T) {
+			t.Parallel()
+
+			r := &recorder{status: http.StatusOK}
+			e, err := build(t, r, nil)
+			must.NoError(t, err)
+
+			m := validMessage()
+			m.HTMLContent = htmlContent
+			must.NoError(t, sendError(e.SendEmail(t.Context(), m)))
+
+			m.TextContent = textContent
+			must.NoError(t, sendError(e.SendEmail(t.Context(), m)))
+
+			must.SliceLen(t, 2, r.bodies)
+			test.StrContains(t, r.bodies[0], htmlContent)
+			test.StrNotContains(t, r.bodies[0], textContent)
+			test.StrContains(t, r.bodies[1], htmlContent)
+			test.StrContains(t, r.bodies[1], textContent)
+		})
+	}
+}
+
 // namesReplyTo reports whether a request body carries a Reply-To field, under
 // whichever spelling the vendor gives it: ReplyTo, reply_to, or h:Reply-To.
 func namesReplyTo(body string) bool {
 	return strings.Contains(strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(body)), "replyto")
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

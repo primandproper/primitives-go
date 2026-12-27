@@ -13,6 +13,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
 	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
@@ -147,14 +148,15 @@ func TestStripePaymentManager_CreateCustomer(T *testing.T) {
 			return http.StatusOK, `{"id":"cus_test","object":"customer"}`
 		})
 
-		id, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{
+		customer, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{
 			Email:          "buyer@example.com",
 			Name:           "Buyer Person",
 			Metadata:       map[string]string{"tier": "gold"},
 			IdempotencyKey: "idem-cus-1",
 		})
 		must.NoError(t, err)
-		test.EqOp(t, "cus_test", id)
+		must.NotNil(t, customer)
+		test.EqOp(t, "cus_test", customer.ID)
 
 		reqs := *captured
 		must.SliceLen(t, 1, reqs)
@@ -173,9 +175,9 @@ func TestStripePaymentManager_CreateCustomer(T *testing.T) {
 		pm, err := NewPaymentManager(&Config{WebhookSecret: "whsec"})
 		must.NoError(t, err)
 
-		id, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "x@y.z"})
+		customer, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "x@y.z"})
 		test.Error(t, err)
-		test.EqOp(t, "", id)
+		test.Nil(t, customer)
 	})
 
 	T.Run("errors on nil input", func(t *testing.T) {
@@ -183,9 +185,9 @@ func TestStripePaymentManager_CreateCustomer(T *testing.T) {
 
 		pm, _ := newTestManager(t, func(string) (int, string) { return http.StatusOK, `{}` })
 
-		id, err := pm.CreateCustomer(t.Context(), nil)
+		customer, err := pm.CreateCustomer(t.Context(), nil)
 		test.Error(t, err)
-		test.EqOp(t, "", id)
+		test.Nil(t, customer)
 	})
 
 	T.Run("errors when the Stripe API rejects the request", func(t *testing.T) {
@@ -195,9 +197,9 @@ func TestStripePaymentManager_CreateCustomer(T *testing.T) {
 			return http.StatusBadRequest, `{"error":{"message":"boom","type":"invalid_request_error"}}`
 		})
 
-		id, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
+		customer, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
 		test.Error(t, err)
-		test.EqOp(t, "", id)
+		test.Nil(t, customer)
 	})
 }
 
@@ -211,13 +213,14 @@ func TestStripePaymentManager_CreateSubscription(T *testing.T) {
 			return http.StatusOK, `{"id":"sub_test","object":"subscription"}`
 		})
 
-		id, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{
+		subscription, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{
 			CustomerID:     "cus_abc",
 			PriceID:        "price_xyz",
 			IdempotencyKey: "idem-sub-1",
 		})
 		must.NoError(t, err)
-		test.EqOp(t, "sub_test", id)
+		must.NotNil(t, subscription)
+		test.EqOp(t, "sub_test", subscription.ID)
 
 		reqs := *captured
 		must.SliceLen(t, 1, reqs)
@@ -227,6 +230,66 @@ func TestStripePaymentManager_CreateSubscription(T *testing.T) {
 		test.EqOp(t, "cus_abc", got.form.Get("customer"))
 		test.EqOp(t, "price_xyz", got.form.Get("items[0][price]"))
 		test.EqOp(t, "idem-sub-1", got.idempotencyKey)
+		// Stripe omits the client secret unless it is asked for.
+		test.EqOp(t, "latest_invoice.confirmation_secret", got.form.Get("expand[0]"))
+	})
+
+	T.Run("reports an incomplete subscription and the secret that finishes it", func(t *testing.T) {
+		t.Parallel()
+
+		start := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+		end := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+
+		pm, _ := newTestManager(t, func(string) (int, string) {
+			return http.StatusOK, fmt.Sprintf(`{
+				"id": "sub_test",
+				"object": "subscription",
+				"status": "incomplete",
+				"items": {"object": "list", "data": [{"id": "si_1", "current_period_start": %d, "current_period_end": %d}]},
+				"latest_invoice": {"id": "in_1", "object": "invoice", "confirmation_secret": {"client_secret": "pi_1_secret_2", "type": "payment_intent"}}
+			}`, start.Unix(), end.Unix())
+		})
+		obs := observability.NewRecordingObserver()
+		pm.o11y = obs
+
+		subscription, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{CustomerID: "cus_abc", PriceID: "price_xyz"})
+		must.NoError(t, err)
+		test.Eq(t, &capitalism.Subscription{
+			ID:                 "sub_test",
+			Status:             capitalism.SubscriptionStatusIncomplete,
+			ProviderStatus:     "incomplete",
+			ClientSecret:       "pi_1_secret_2",
+			CurrentPeriodStart: &start,
+			CurrentPeriodEnd:   &end,
+		}, subscription)
+
+		obs.ObservedOperationWithData(t, map[string]any{
+			"stripe.subscription_id":         "sub_test",
+			"capitalism.subscription_status": "incomplete",
+		})
+	})
+
+	T.Run("carries no secret when the invoice was not expanded", func(t *testing.T) {
+		t.Parallel()
+
+		pm, _ := newTestManager(t, func(string) (int, string) {
+			return http.StatusOK, `{"id":"sub_test","object":"subscription","status":"active","latest_invoice":"in_1"}`
+		})
+
+		subscription, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{CustomerID: "cus_abc", PriceID: "price_xyz"})
+		must.NoError(t, err)
+		test.EqOp(t, capitalism.SubscriptionStatusActive, subscription.Status)
+		test.EqOp(t, "", subscription.ClientSecret)
+	})
+
+	T.Run("errors on nil input", func(t *testing.T) {
+		t.Parallel()
+
+		pm, _ := newTestManager(t, func(string) (int, string) { return http.StatusOK, `{}` })
+
+		subscription, err := pm.CreateSubscription(t.Context(), nil)
+		test.Error(t, err)
+		test.Nil(t, subscription)
 	})
 
 	T.Run("errors without an API key", func(t *testing.T) {
@@ -235,9 +298,104 @@ func TestStripePaymentManager_CreateSubscription(T *testing.T) {
 		pm, err := NewPaymentManager(&Config{WebhookSecret: "whsec"})
 		must.NoError(t, err)
 
-		id, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{CustomerID: "cus_abc", PriceID: "price_xyz"})
+		subscription, err := pm.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{CustomerID: "cus_abc", PriceID: "price_xyz"})
 		test.Error(t, err)
-		test.EqOp(t, "", id)
+		test.Nil(t, subscription)
+	})
+}
+
+func TestStripePaymentManager_CancelSubscription(T *testing.T) {
+	T.Parallel()
+
+	for name, opts := range map[string]*capitalism.SubscriptionCancellationOptions{
+		"nil options":  nil,
+		"zero options": {},
+	} {
+		T.Run("cancels immediately with "+name, func(t *testing.T) {
+			t.Parallel()
+
+			pm, captured := newTestManager(t, func(string) (int, string) {
+				return http.StatusOK, `{"id":"sub_test","object":"subscription","status":"canceled"}`
+			})
+
+			subscription, err := pm.CancelSubscription(t.Context(), "sub_test", opts)
+			must.NoError(t, err)
+			must.NotNil(t, subscription)
+			test.EqOp(t, "sub_test", subscription.ID)
+			test.EqOp(t, capitalism.SubscriptionStatusCanceled, subscription.Status)
+
+			reqs := *captured
+			must.SliceLen(t, 1, reqs)
+			test.EqOp(t, http.MethodDelete, reqs[0].method)
+			test.EqOp(t, "/v1/subscriptions/sub_test", reqs[0].path)
+		})
+	}
+
+	T.Run("cancels at period end", func(t *testing.T) {
+		t.Parallel()
+
+		end := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+
+		pm, captured := newTestManager(t, func(string) (int, string) {
+			return http.StatusOK, fmt.Sprintf(`{
+				"id": "sub_test",
+				"object": "subscription",
+				"status": "active",
+				"cancel_at_period_end": true,
+				"items": {"object": "list", "data": [{"id": "si_1", "current_period_end": %d}]}
+			}`, end.Unix())
+		})
+
+		subscription, err := pm.CancelSubscription(t.Context(), "sub_test", &capitalism.SubscriptionCancellationOptions{AtPeriodEnd: true})
+		must.NoError(t, err)
+		must.NotNil(t, subscription)
+
+		// Still active, because it is: the period end is when that changes.
+		test.EqOp(t, capitalism.SubscriptionStatusActive, subscription.Status)
+		must.NotNil(t, subscription.CurrentPeriodEnd)
+		test.True(t, end.Equal(*subscription.CurrentPeriodEnd))
+
+		reqs := *captured
+		must.SliceLen(t, 1, reqs)
+		test.EqOp(t, http.MethodPost, reqs[0].method)
+		test.EqOp(t, "/v1/subscriptions/sub_test", reqs[0].path)
+		test.EqOp(t, "true", reqs[0].form.Get("cancel_at_period_end"))
+	})
+
+	T.Run("errors on an empty ID", func(t *testing.T) {
+		t.Parallel()
+
+		pm, captured := newTestManager(t, func(string) (int, string) { return http.StatusOK, `{}` })
+
+		subscription, err := pm.CancelSubscription(t.Context(), "", nil)
+		test.ErrorIs(t, err, platformerrors.ErrEmptyInputParameter)
+		test.Nil(t, subscription)
+		test.SliceEmpty(t, *captured)
+	})
+
+	T.Run("errors without an API key", func(t *testing.T) {
+		t.Parallel()
+
+		pm, err := NewPaymentManager(&Config{WebhookSecret: "whsec"})
+		must.NoError(t, err)
+
+		subscription, err := pm.CancelSubscription(t.Context(), "sub_test", nil)
+		test.ErrorIs(t, err, ErrAPIKeyNotConfigured)
+		test.Nil(t, subscription)
+	})
+
+	T.Run("errors when the Stripe API rejects the request", func(t *testing.T) {
+		t.Parallel()
+
+		pm, _ := newTestManager(t, func(string) (int, string) {
+			return http.StatusNotFound, `{"error":{"message":"No such subscription","type":"invalid_request_error"}}`
+		})
+
+		for _, atPeriodEnd := range []bool{false, true} {
+			subscription, err := pm.CancelSubscription(t.Context(), "sub_test", &capitalism.SubscriptionCancellationOptions{AtPeriodEnd: atPeriodEnd})
+			test.Error(t, err)
+			test.Nil(t, subscription)
+		}
 	})
 }
 

@@ -53,9 +53,10 @@ func TestWithHTTPClient(T *testing.T) {
 		pm, err := NewPaymentManager(&Config{APIKey: "sk_test_123"}, WithHTTPClient(&http.Client{Transport: transport}))
 		must.NoError(t, err)
 
-		id, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
+		customer, err := pm.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
 		must.NoError(t, err)
-		test.EqOp(t, "cus_test", id)
+		must.NotNil(t, customer)
+		test.EqOp(t, "cus_test", customer.ID)
 
 		// Through the injected transport, and so through whatever timeout, tracing and
 		// circuit breaking the caller put on it, rather than stripe-go's package global.

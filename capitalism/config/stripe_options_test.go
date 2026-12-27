@@ -80,9 +80,10 @@ func TestWithStripeOptions(T *testing.T) {
 		}, WithStripeOptions(stripe.WithHTTPClient(&http.Client{Transport: transport})))
 		must.NoError(t, err)
 
-		id, err := manager.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
+		customer, err := manager.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Email: "buyer@example.com"})
 		must.NoError(t, err)
-		test.EqOp(t, "cus_test", id)
+		must.NotNil(t, customer)
+		test.EqOp(t, "cus_test", customer.ID)
 
 		test.Eq(t, []string{"/v1/customers"}, transport.recorded())
 	})

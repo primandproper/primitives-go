@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -35,7 +34,7 @@ func (m *mockSESClient) SendEmail(_ context.Context, msg *Message) (string, erro
 func newRecordingEmailer(t *testing.T, cfg *Config, sesClient SendEmailAPI) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	e, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), sesClient)
+	e, err := NewSESEmailer(t.Context(), cfg, nil, WithClient(sesClient))
 	must.NoError(t, err)
 	must.NotNil(t, e)
 
@@ -54,7 +53,7 @@ func TestNewSESEmailer(T *testing.T) {
 		cfg := &Config{Region: "us-east-1"}
 		mock := &mockSESClient{}
 
-		client, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), mock)
+		client, err := NewSESEmailer(t.Context(), cfg, nil, WithClient(mock))
 		must.NoError(t, err)
 		must.NotNil(t, client)
 	})
@@ -62,7 +61,7 @@ func TestNewSESEmailer(T *testing.T) {
 	T.Run("with nil config", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewSESEmailer(t.Context(), nil, nil, cbnoop.NewCircuitBreaker(), &mockSESClient{})
+		client, err := NewSESEmailer(t.Context(), nil, nil, WithClient(&mockSESClient{}))
 		must.Error(t, err)
 		test.Nil(t, client)
 		test.ErrorIs(t, err, ErrNilConfig)
@@ -73,7 +72,7 @@ func TestNewSESEmailer(T *testing.T) {
 
 		cfg := &Config{}
 
-		client, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), &mockSESClient{})
+		client, err := NewSESEmailer(t.Context(), cfg, nil, WithClient(&mockSESClient{}))
 		must.Error(t, err)
 		test.Nil(t, client)
 		test.ErrorIs(t, err, ErrEmptyRegion)
@@ -84,7 +83,7 @@ func TestNewSESEmailer(T *testing.T) {
 
 		cfg := &Config{Region: "us-east-1"}
 
-		client, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), nil)
+		client, err := NewSESEmailer(t.Context(), cfg, nil)
 		must.Error(t, err)
 		test.Nil(t, client)
 		test.ErrorIs(t, err, ErrNilHTTPClient)
@@ -95,7 +94,7 @@ func TestNewSESEmailer(T *testing.T) {
 
 		cfg := &Config{Region: "us-east-1"}
 
-		client, err := NewSESEmailer(t.Context(), cfg, &http.Client{}, cbnoop.NewCircuitBreaker(), nil)
+		client, err := NewSESEmailer(t.Context(), cfg, &http.Client{})
 		must.NoError(t, err)
 		must.NotNil(t, client)
 
@@ -124,7 +123,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 			HTMLContent: t.Name(),
 		}
 
-		must.NoError(t, e.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(e.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -150,8 +149,9 @@ func TestEmailer_SendEmail(T *testing.T) {
 			FromName:    "Sender Name",
 			Subject:     "the subject line",
 			HTMLContent: "<p>the html body</p>",
+			TextContent: "the text body",
 		}
-		must.NoError(t, e.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(e.SendEmail(t.Context(), details)))
 
 		must.NotNil(t, mock.input)
 		test.EqOp(t, `"Sender Name" <sender@example.com>`, mock.input.From)
@@ -161,6 +161,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 
 		test.EqOp(t, details.Subject, mock.input.Subject)
 		test.EqOp(t, details.HTMLContent, mock.input.HTMLBody)
+		test.EqOp(t, details.TextContent, mock.input.TextBody)
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
@@ -177,12 +178,12 @@ func TestEmailer_SendEmail(T *testing.T) {
 			Subject:        "the subject line",
 			HTMLContent:    "<p>the html body</p>",
 		}
-		must.NoError(t, e.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(e.SendEmail(t.Context(), details)))
 		must.SliceLen(t, 1, mock.input.ReplyTo)
 		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, mock.input.ReplyTo[0])
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
-		must.NoError(t, e.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(e.SendEmail(t.Context(), details)))
 		test.SliceEmpty(t, mock.input.ReplyTo)
 	})
 
@@ -192,7 +193,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 		mock := &mockSESClient{}
 		cfg := &Config{Region: "us-east-1"}
 
-		e, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), mock)
+		e, err := NewSESEmailer(t.Context(), cfg, nil, WithClient(mock))
 		must.NoError(t, err)
 
 		details := &email.OutboundEmailMessage{
@@ -202,7 +203,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 			HTMLContent: t.Name(),
 		}
 
-		must.NoError(t, e.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(e.SendEmail(t.Context(), details)))
 	})
 
 	T.Run("with error from SES", func(t *testing.T) {
@@ -222,7 +223,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 			HTMLContent: t.Name(),
 		}
 
-		must.Error(t, e.SendEmail(t.Context(), details))
+		must.Error(t, sendError(e.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
@@ -239,7 +240,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 		mock := &mockSESClient{}
 		cfg := &Config{Region: "us-east-1"}
 
-		e, err := NewSESEmailer(t.Context(), cfg, nil, cbnoop.NewCircuitBreaker(), mock)
+		e, err := NewSESEmailer(t.Context(), cfg, nil, WithClient(mock))
 		must.NoError(t, err)
 
 		e.circuitBreaker = &brokenCircuitBreaker{}
@@ -253,7 +254,7 @@ func TestEmailer_SendEmail(T *testing.T) {
 			HTMLContent: t.Name(),
 		}
 
-		err = e.SendEmail(t.Context(), details)
+		err = sendError(e.SendEmail(t.Context(), details))
 		must.Error(t, err)
 	})
 }
@@ -264,3 +265,6 @@ func (*brokenCircuitBreaker) Failed()             {}
 func (*brokenCircuitBreaker) Succeeded()          {}
 func (*brokenCircuitBreaker) CanProceed() bool    { return false }
 func (*brokenCircuitBreaker) CannotProceed() bool { return true }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

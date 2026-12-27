@@ -32,6 +32,7 @@ const (
 
 var (
 	_ capitalism.PaymentManager = (*PaymentManager)(nil)
+	_ capitalism.WebhookHandler = (*PaymentManager)(nil)
 
 	// ErrNilConfig indicates a nil config was provided.
 	ErrNilConfig = platformerrors.New("stripe config is nil")
@@ -51,8 +52,8 @@ var (
 )
 
 type (
-	// PaymentManager is the Stripe capitalism.PaymentManager implementation. It is
-	// exported, and returned by NewPaymentManager, so a caller who has chosen
+	// PaymentManager is the Stripe implementation of both capitalism.PaymentManager
+	// and capitalism.WebhookHandler. It is exported, and returned by NewPaymentManager, so a caller who has chosen
 	// Stripe can depend on that choice rather than on the interface every payment
 	// processor shares.
 	PaymentManager struct {
@@ -391,7 +392,7 @@ func epochSeconds(seconds int64) *time.Time {
 }
 
 // CreateCustomer creates a Stripe customer.
-func (s *PaymentManager) CreateCustomer(ctx context.Context, input *capitalism.CustomerCreationInput) (_ string, err error) {
+func (s *PaymentManager) CreateCustomer(ctx context.Context, input *capitalism.CustomerCreationInput) (_ *capitalism.Customer, err error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
 
@@ -399,10 +400,10 @@ func (s *PaymentManager) CreateCustomer(ctx context.Context, input *capitalism.C
 	defer func() { s.instruments.record(ctx, opCreateCustomer, startedAt, err) }()
 
 	if input == nil {
-		return "", op.Error(platformerrors.ErrNilInputParameter, "creating customer")
+		return nil, op.Error(platformerrors.ErrNilInputParameter, "creating customer")
 	}
 	if s.client == nil {
-		return "", op.Error(ErrAPIKeyNotConfigured, "creating customer")
+		return nil, op.Error(ErrAPIKeyNotConfigured, "creating customer")
 	}
 
 	params := &stripe.CustomerCreateParams{Metadata: input.Metadata}
@@ -416,12 +417,12 @@ func (s *PaymentManager) CreateCustomer(ctx context.Context, input *capitalism.C
 
 	customer, err := s.client.V1Customers.Create(ctx, params)
 	if err != nil {
-		return "", op.Error(err, "creating customer")
+		return nil, op.Error(err, "creating customer")
 	}
 
 	op.Set("stripe.customer_id", customer.ID)
 
-	return customer.ID, nil
+	return &capitalism.Customer{ID: customer.ID}, nil
 }
 
 // CreatePaymentIntent creates a Stripe payment intent.
@@ -462,8 +463,16 @@ func (s *PaymentManager) CreatePaymentIntent(ctx context.Context, input *capital
 	return &capitalism.PaymentIntent{ID: intent.ID, ClientSecret: intent.ClientSecret}, nil
 }
 
+// clientSecretExpansion is the path to the first invoice's client secret, which Stripe
+// leaves out of a subscription unless the request asks for it.
+const clientSecretExpansion = "latest_invoice.confirmation_secret"
+
 // CreateSubscription creates a Stripe subscription for a customer on a single price.
-func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitalism.SubscriptionCreationInput) (_ string, err error) {
+//
+// The request leaves payment_behavior at Stripe's default, allow_incomplete: Stripe tries to
+// collect the first invoice at once, and a payment that fails or needs the customer to
+// authenticate leaves the subscription incomplete, with the ClientSecret to finish it.
+func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitalism.SubscriptionCreationInput) (_ *capitalism.Subscription, err error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
 
@@ -471,10 +480,10 @@ func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitali
 	defer func() { s.instruments.record(ctx, opCreateSubscription, startedAt, err) }()
 
 	if input == nil {
-		return "", op.Error(platformerrors.ErrNilInputParameter, "creating subscription")
+		return nil, op.Error(platformerrors.ErrNilInputParameter, "creating subscription")
 	}
 	if s.client == nil {
-		return "", op.Error(ErrAPIKeyNotConfigured, "creating subscription")
+		return nil, op.Error(ErrAPIKeyNotConfigured, "creating subscription")
 	}
 
 	params := &stripe.SubscriptionCreateParams{
@@ -484,16 +493,79 @@ func (s *PaymentManager) CreateSubscription(ctx context.Context, input *capitali
 		},
 		Metadata: input.Metadata,
 	}
+	params.AddExpand(clientSecretExpansion)
 	applyRequestParams(&params.Params, input.IdempotencyKey)
 
 	subscription, err := s.client.V1Subscriptions.Create(ctx, params)
 	if err != nil {
-		return "", op.Error(err, "creating subscription")
+		return nil, op.Error(err, "creating subscription")
 	}
 
-	op.Set("stripe.subscription_id", subscription.ID)
+	return observeSubscription(op, subscription), nil
+}
 
-	return subscription.ID, nil
+// CancelSubscription cancels a Stripe subscription, immediately or at the end of the period
+// it is paid through.
+//
+// An immediate cancellation neither prorates nor refunds the unused time: both are Stripe's
+// defaults, and this sends neither parameter.
+func (s *PaymentManager) CancelSubscription(ctx context.Context, subscriptionID string, opts *capitalism.SubscriptionCancellationOptions) (_ *capitalism.Subscription, err error) {
+	ctx, op := s.o11y.Begin(ctx)
+	defer op.End()
+
+	startedAt := time.Now()
+	defer func() { s.instruments.record(ctx, opCancelSubscription, startedAt, err) }()
+
+	if subscriptionID == "" {
+		return nil, op.Error(platformerrors.ErrEmptyInputParameter, "canceling subscription")
+	}
+	if s.client == nil {
+		return nil, op.Error(ErrAPIKeyNotConfigured, "canceling subscription")
+	}
+
+	atPeriodEnd := opts != nil && opts.AtPeriodEnd
+
+	op.Set("stripe.subscription_id", subscriptionID).Set("stripe.cancel_at_period_end", atPeriodEnd)
+
+	// Stripe has no cancel call for the end of the period; it is a flag on the subscription.
+	var subscription *stripe.Subscription
+	if atPeriodEnd {
+		subscription, err = s.client.V1Subscriptions.Update(ctx, subscriptionID, &stripe.SubscriptionUpdateParams{CancelAtPeriodEnd: new(true)})
+	} else {
+		subscription, err = s.client.V1Subscriptions.Cancel(ctx, subscriptionID, nil)
+	}
+	if err != nil {
+		return nil, op.Error(err, "canceling subscription")
+	}
+
+	return observeSubscription(op, subscription), nil
+}
+
+// observeSubscription projects a subscription Stripe's API answered with onto
+// capitalism.Subscription, recording on op everything but the client secret.
+//
+// The period is read from the items alone: unlike a webhook, a response is rendered in the
+// API version stripe-go pins, which has no top-level one.
+func observeSubscription(op observability.Operation, subscription *stripe.Subscription) *capitalism.Subscription {
+	state := subscriptionState(subscription, subscriptionPeriod{})
+
+	op.Set("stripe.subscription_id", state.ID).
+		Set("stripe.subscription_status", state.ProviderStatus).
+		Set("capitalism.subscription_status", state.Status.String())
+
+	out := &capitalism.Subscription{
+		ID:                 state.ID,
+		Status:             state.Status,
+		ProviderStatus:     state.ProviderStatus,
+		CurrentPeriodStart: state.CurrentPeriodStart,
+		CurrentPeriodEnd:   state.CurrentPeriodEnd,
+	}
+
+	if invoice := subscription.LatestInvoice; invoice != nil && invoice.ConfirmationSecret != nil {
+		out.ClientSecret = invoice.ConfirmationSecret.ClientSecret
+	}
+
+	return out
 }
 
 // applyRequestParams attaches an idempotency key, when provided, to a Stripe request so a

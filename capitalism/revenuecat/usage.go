@@ -30,10 +30,10 @@ import (
 //
 // It is a sentinel of its own rather than a second use of
 // ErrOutboundUnsupported because the two refusals have different reasons, and a
-// caller reading one of them deserves the reason that applies. The outbound
-// PaymentManager methods have no server-side equivalent because the store owns
-// the purchase; usage reporting has none because the model does not meter — a
-// server-side purchase API would not give RevenueCat a meter.
+// caller reading one of them deserves the reason that applies. A payment manager
+// has no server-side equivalent because the store owns the purchase; usage
+// reporting has none because the model does not meter — a server-side purchase
+// API would not give RevenueCat a meter.
 //
 // capitalismcfg.NewUsageReporter reports it when RevenueCat is the selected
 // provider, which is the seam that has to answer at runtime: it picks a

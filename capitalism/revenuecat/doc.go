@@ -2,7 +2,7 @@
 Package revenuecat translates RevenueCat's mobile subscription webhooks into
 capitalism's vocabulary.
 
-It is the second adapter behind capitalism.PaymentManager, and it is a sibling
+It is the second adapter behind capitalism.WebhookHandler, and it is a sibling
 of capitalism/stripe rather than a variation on it: the two are near-identical
 in shape because each is a translation between one vendor's words and this
 module's, and the lines that differ are the ones a reader opened the file for.
@@ -13,15 +13,14 @@ See llm/doc.go for the long form of why that duplication is kept.
 RevenueCat has no server-side purchase API to call. A mobile subscription is
 created by a purchase the store completes on the device, and RevenueCat's
 customers come into existence when its SDK first identifies one; there is no
-payment intent at all, because the money moves through Apple and Google. The
-three outbound PaymentManager methods therefore report ErrOutboundUnsupported
-rather than a zero value and a nil error, for the same reason the noop manager
-reports capitalism.ErrPaymentsDisabled: an empty customer or subscription ID is
-something a caller will happily persist, and the first sign of trouble is a
-record pointing at nothing.
+payment intent at all, because the money moves through Apple and Google. This
+package therefore implements capitalism.WebhookHandler and has no
+capitalism.PaymentManager, so an outbound call to RevenueCat does not compile.
+capitalismcfg, which picks a provider at runtime, refuses to build one with
+ErrOutboundUnsupported.
 
 A deployment that charges on the web and on mobile runs both adapters, one per
-endpoint, and that is the shape to reach for — not a merged manager, which
+endpoint, and that is the shape to reach for — not a merged adapter, which
 would have to pretend one provider could answer for the other.
 
 There is likewise no UsageReporter here, and the absence is named rather than
@@ -29,8 +28,8 @@ merely true. RevenueCat prices whole subscriptions, not metered consumption, so
 there is no meter to post to; usage.go carries that reason and
 ErrUsageReportingUnsupported, which capitalismcfg's usage reporter constructor
 refuses with when RevenueCat is the selected provider. It is a second sentinel
-because it is a second reason: the outbound methods above refuse because the
-store owns the purchase, and a usage report is refused because there is nothing
+because it is a second reason: a payment manager is refused because the store
+owns the purchase, and a usage report is refused because there is nothing
 to meter.
 
 # What the events say, and what they do not

@@ -11,7 +11,7 @@ import (
 func ExampleNewEmailer() {
 	emailer := noop.NewEmailer()
 
-	err := emailer.SendEmail(context.Background(), &email.OutboundEmailMessage{
+	_, err := emailer.SendEmail(context.Background(), &email.OutboundEmailMessage{
 		ToAddress:   "user@example.com",
 		ToName:      "User",
 		FromAddress: "noreply@example.com",

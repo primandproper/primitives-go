@@ -26,14 +26,14 @@ func TestMailjetEmailer_SendEmail_CallerCancellationIsNotAFailure(t *testing.T) 
 		FailedFunc:        func() {},
 	}
 
-	e, err := NewMailjetEmailer(&Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}, ts.Client(), cb)
+	e, err := NewMailjetEmailer(&Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}, ts.Client(), WithCircuitBreaker(cb))
 	must.NoError(t, err)
 	e.client.(*mailjet.Client).SetBaseURL(ts.URL + "/")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	must.Error(t, e.SendEmail(ctx, testEmailMessage(t)))
+	must.Error(t, sendError(e.SendEmail(ctx, testEmailMessage(t))))
 	test.SliceLen(t, 1, cb.SucceededCalls())
 	test.SliceLen(t, 0, cb.FailedCalls())
 }

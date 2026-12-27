@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -19,6 +20,10 @@ import (
 
 const (
 	name = "sendgrid_emailer"
+
+	// messageIDHeader carries the ID SendGrid assigned an accepted send, whose
+	// 202 has no body to put it in.
+	messageIDHeader = "X-Message-Id"
 )
 
 var (
@@ -45,7 +50,7 @@ type (
 )
 
 // NewSendGridEmailer returns a new SendGrid-backed Emailer.
-func NewSendGridEmailer(cfg *Config, client *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*Emailer, error) {
+func NewSendGridEmailer(cfg *Config, client *http.Client, opts ...Option) (*Emailer, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
@@ -84,7 +89,7 @@ func NewSendGridEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		latencyHist:    latencyHist,
 		client:         sendgrid.NewSendClient(cfg.APIToken.Reveal()),
 		restClient:     &rest.Client{HTTPClient: client},
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(o.circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 	}
 
 	return e, nil
@@ -94,12 +99,12 @@ func NewSendGridEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 var ErrSendgridAPIResponse = platformerrors.New("sendgrid request error")
 
 // SendEmail sends an email.
-func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
 	if err := details.Validate(); err != nil {
-		return op.Error(err, "validating email")
+		return nil, op.Error(err, "validating email")
 	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
@@ -107,12 +112,12 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	op.Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress).Set(keys.EmailSubjectKey, details.Subject)
 
 	if e.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
+		return nil, circuitbreaking.ErrCircuitBroken
 	}
 
 	to := mail.NewEmail(details.ToName, details.ToAddress)
 	from := mail.NewEmail(details.FromName, details.FromAddress)
-	message := mail.NewSingleEmail(from, details.Subject, to, "", details.HTMLContent)
+	message := mail.NewSingleEmail(from, details.Subject, to, details.TextContent, details.HTMLContent)
 	if details.HasReplyTo() {
 		message.SetReplyTo(mail.NewEmail(details.ReplyToName, details.ReplyToAddress))
 	}
@@ -123,7 +128,7 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	if err != nil {
 		e.errorCounter.Add(ctx, 1)
 		circuitbreaking.Report(e.circuitBreaker, err)
-		return observability.PrepareError(err, op.Span(), "sending email")
+		return nil, observability.PrepareError(err, op.Span(), "sending email")
 	}
 
 	// Fun fact: if your account is limited and not able to send an email, there is
@@ -132,10 +137,14 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 		op.Logger().Info("sending email yielded an invalid response")
 		e.circuitBreaker.Failed()
 		e.errorCounter.Add(ctx, 1)
-		return observability.PrepareError(ErrSendgridAPIResponse, op.Span(), "sending email yielded a %d response", res.StatusCode)
+		return nil, observability.PrepareError(ErrSendgridAPIResponse, op.Span(), "sending email yielded a %d response", res.StatusCode)
 	}
+
+	messageID := http.Header(res.Headers).Get(messageIDHeader)
+
+	op.Set("email.message_id", messageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)
-	return nil
+	return &email.Receipt{ProviderMessageID: messageID}, nil
 }
