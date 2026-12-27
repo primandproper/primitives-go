@@ -117,6 +117,40 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 		test.EqOp(t, ConnectionDetails{}, *d)
 	})
 
+	T.Run("with a Unix socket directory for a host", func(t *testing.T) {
+		t.Parallel()
+
+		for uri, expected := range map[string]string{
+			"postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/app":               "/var/run/postgresql",
+			"postgres://u:p@%2Fvar%2Frun%2Fpostgresql/app":                    "/var/run/postgresql",
+			"postgres://u:p@[%2Fcloudsql%2Fproject:region:instance]:5432/app": "/cloudsql/project:region:instance",
+		} {
+			d := &ConnectionDetails{}
+			must.NoError(t, d.LoadFromURL(uri), must.Sprint(uri))
+			test.EqOp(t, expected, d.Host)
+			test.EqOp(t, 5432, d.Port)
+			test.EqOp(t, "app", d.Database)
+
+			fromURI := &ConnectionDetails{}
+			must.NoError(t, fromURI.LoadFromURL(d.URI()))
+			test.EqOp(t, d.WithDefaults(), *fromURI)
+		}
+	})
+
+	T.Run("with a host that is not validly encoded", func(t *testing.T) {
+		t.Parallel()
+
+		for _, uri := range []string{
+			"postgres://u:p@%2Fvar%zz:5432/app",
+			"postgres://u:p@[%2Fvar]run:5432/app",
+			"postgres://u:p@[my%20db]:5432/app",
+		} {
+			d := &ConnectionDetails{}
+			test.Error(t, d.LoadFromURL(uri), test.Sprint(uri))
+			test.EqOp(t, ConnectionDetails{}, *d)
+		}
+	})
+
 	T.Run("keeps sslmode and sslrootcert", func(t *testing.T) {
 		t.Parallel()
 
