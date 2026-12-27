@@ -50,6 +50,9 @@ exactly what the bucket it left behind would have refilled to. Eviction is
 therefore invisible to callers, and Close is not optional — an unclosed limiter
 keeps its sweeper, and itself, alive for the life of the process.
 
+A rate of zero never refills a bucket, so its keys are never idle long enough to
+drop, and only the bound below reclaims them.
+
 The TTL cannot cover one case: a flood of distinct keys inside a single window,
 where nothing has been idle long enough to reclaim. That is what
 DefaultMaxLimiters bounds, evicting the least recently seen — the buckets
