@@ -49,7 +49,8 @@ func (*ignoredValue) UnmarshalCBOR([]byte) error { return nil }
 func (*ignoredValue) UnmarshalText([]byte) error { return nil }
 
 // selfDecoders are the interfaces through which a type takes over its own
-// decoding, in any format the encoding package decodes.
+// decoding, in any format the encoding package decodes. The one encoding/json/v2
+// adds is in body_shape_jsonv2.go.
 var selfDecoders = []reflect.Type{
 	reflect.TypeFor[json.Unmarshaler](),
 	reflect.TypeFor[xml.Unmarshaler](),
