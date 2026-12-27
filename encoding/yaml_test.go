@@ -227,7 +227,7 @@ func TestEncode_YAMLKeepsCommentedNodes(T *testing.T) {
 func TestEncode_YAMLRoundTripsFoldedNodes(T *testing.T) {
 	T.Parallel()
 
-	for _, value := range []string{"\ta\nb\n", " a\nb\n", "\na\n", "a\n\tb\n", "a\n b\n"} {
+	for _, value := range []string{"\ta\nb\n", " a\nb\n", "\na\n", "a\n\tb\n", "a\n b\n", "\u2028a\n", "\u2029a\n"} {
 		T.Run(value, func(t *testing.T) {
 			t.Parallel()
 

@@ -45,7 +45,7 @@ func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 			node.Tag = "!!str"
 			node.Value = rapid.SampledFrom([]string{
 				"<<", "cat <<EOF", "x", "", "a: b", "a # b", "1", "a\nb", "2026-01-01", "2026-01-01T00:00:00Z",
-				"\n", "\ta\nb: c\n", " a\nb", "\n a\nb", "\n\ta\n", "a |\n\tb\n", "\ta |\n\tb |2\n\tc",
+				"\n", "\ta\nb: c\n", " a\nb", "\n a\nb", "\u2028a\n", "\u2029a\nb", "\n\ta\n", "a |\n\tb\n", "\ta |\n\tb |2\n\tc",
 			}).Draw(t, "scalar")
 			node.Style = rapid.SampledFrom([]yaml.Style{0, yaml.DoubleQuotedStyle, yaml.SingleQuotedStyle, yaml.LiteralStyle, yaml.FoldedStyle}).Draw(t, "style")
 

@@ -22,7 +22,7 @@ const (
 // such a scalar an indentation hint, always 4, unless the whitespace is a tab. A
 // yaml.Node can put a comment beside the header, or make the scalar a folded one,
 // which is misread if any of its lines starts with whitespace.
-var maybeMisreadYAML = regexp.MustCompile(`<<|\|4|\|[-+]?(?: *#[^\n]*)?\n *\t|>4?[-+]?(?: *#[^\n]*)?\n`)
+var maybeMisreadYAML = regexp.MustCompile(`<<|\|4|\|[-+]?(?: *#[^\n]*)?\n *\t|>4|>[-+]?(?: *#[^\n]*)?\n`)
 
 // unhintedYAML matches the header of a block scalar whose content starts with a
 // tab, split where its indentation hint belongs. It also matches text inside a
