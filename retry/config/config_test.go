@@ -23,6 +23,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 		test.EqOp(t, 100*time.Millisecond, cfg.InitialDelay.Duration())
 		test.EqOp(t, 5*time.Second, cfg.MaxDelay.Duration())
 		test.EqOp(t, 2.0, cfg.Multiplier)
+		test.EqOp(t, JitterEqual, cfg.Jitter)
 	})
 
 	T.Run("preserves non-zero values", func(t *testing.T) {
@@ -33,12 +34,14 @@ func TestConfig_WithDefaults(T *testing.T) {
 			InitialDelay: config.Duration(1 * time.Second),
 			MaxDelay:     config.Duration(10 * time.Second),
 			Multiplier:   3.0,
+			Jitter:       JitterNone,
 		}.WithDefaults()
 
 		test.EqOp(t, uint(7), cfg.MaxAttempts)
 		test.EqOp(t, 1*time.Second, cfg.InitialDelay.Duration())
 		test.EqOp(t, 10*time.Second, cfg.MaxDelay.Duration())
 		test.EqOp(t, 3.0, cfg.Multiplier)
+		test.EqOp(t, JitterNone, cfg.Jitter)
 	})
 
 	T.Run("leaves invalid values for validation to refuse", func(t *testing.T) {
@@ -49,6 +52,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 			InitialDelay: config.Duration(-1 * time.Second),
 			MaxDelay:     config.Duration(-1 * time.Second),
 			Multiplier:   0.5,
+			Jitter:       "fulll",
 		}
 
 		test.EqOp(t, invalid, invalid.WithDefaults())
@@ -111,6 +115,16 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{MaxDelay: config.Duration(-time.Second)}
 
 		must.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("every named jitter is valid and a misspelled one is not", func(t *testing.T) {
+		t.Parallel()
+
+		for _, jitter := range []string{JitterEqual, JitterFull, JitterNone} {
+			must.NoError(t, (&Config{Jitter: jitter}).ValidateWithContext(t.Context()))
+		}
+
+		must.Error(t, (&Config{Jitter: "nome"}).ValidateWithContext(t.Context()))
 	})
 
 	T.Run("invalid Multiplier", func(t *testing.T) {

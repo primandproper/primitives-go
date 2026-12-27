@@ -71,8 +71,8 @@ func Exhausted(attempts uint, err error) error {
 // of error that knows.
 //
 // Only an exhausted loop knows. An operation that failed unretryably, or one
-// whose context was canceled mid-loop, returns the error it got — the loop
-// stopped for a reason of its own rather than for want of attempts.
+// whose context was canceled mid-loop, stopped for a reason of its own rather
+// than for want of attempts.
 func Attempts(err error) (uint, bool) {
 	if exhausted, ok := errors.AsType[*ExhaustedError](err); ok {
 		return exhausted.Attempts, true

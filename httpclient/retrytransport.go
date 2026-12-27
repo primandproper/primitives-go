@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -339,6 +340,12 @@ func retryAfterDelay(resp *http.Response) (time.Duration, bool) {
 	if seconds, err := strconv.Atoi(value); err == nil {
 		if seconds <= 0 {
 			return 0, true
+		}
+
+		// Saturate, so that an absurd header asks for a very long wait rather than
+		// overflowing into a short or negative one.
+		if int64(seconds) > int64(math.MaxInt64/time.Second) {
+			return math.MaxInt64, true
 		}
 
 		return time.Duration(seconds) * time.Second, true

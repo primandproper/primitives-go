@@ -101,7 +101,8 @@ What the error does carry is the classification those transports already use. A
 retry.ErrUnretryable under errors.Is, so a caller wrapping a whole operation in
 a retry.Policy of its own stops on a 400 and keeps trying a 429 — the same rule,
 read from an error instead of from a response, rather than a second copy of it
-free to drift.
+free to drift. It carries the response's Retry-After too, which such a policy
+waits out up to its MaxDelay.
 
 # Resilience
 

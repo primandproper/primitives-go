@@ -37,7 +37,6 @@ var schedule = retrycfg.Config{
 	MaxDelay:     config.Duration(30 * time.Second),
 	Multiplier:   2,
 	MaxAttempts:  1, // unused: this grows a wait rather than bounding a loop
-	UseJitter:    true,
 }
 
 // Backoff is one consumer's receive-loop pacing. It is not safe for concurrent

@@ -29,7 +29,6 @@ func ExampleNewHTTPClient_resilience() {
 		MaxAttempts:  4,
 		InitialDelay: config.Duration(100 * time.Millisecond),
 		MaxDelay:     config.Duration(2 * time.Second),
-		UseJitter:    true,
 	}, retrycfg.WithName("payments"))
 	if err != nil {
 		panic(err)

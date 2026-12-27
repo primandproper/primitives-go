@@ -108,6 +108,13 @@ neither the encoded detail nor the decoding interceptor.
 
 This discloses nothing new: anything that can read a reason can already read the
 message saying the same thing in prose. It only narrows what a client depends on.
+
+# When to come back
+
+A status that already carries a google.rpc.RetryInfo, as ratelimiting/grpc's
+refusal does, keeps it through the encoding interceptors. On the client,
+UnaryErrorDecodingInterceptor exposes the delay to a retry.Policy, which waits at
+least that long, and RetryAfterFromStatus reads it from any status.
 */
 package grpc
 
