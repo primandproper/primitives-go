@@ -37,7 +37,7 @@ func newObservedPool(t *testing.T, handler Handler) (*Pool, *observability.Recor
 	t.Helper()
 
 	provider := &messagequeuemock.ConsumerProviderMock{
-		NewConsumerFunc: func(context.Context, string, messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+		NewConsumerFunc: func(context.Context, string, messagequeue.Handler, ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 			return &messagequeuemock.ConsumerMock{}, nil
 		},
 	}

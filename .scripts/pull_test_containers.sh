@@ -36,6 +36,8 @@ IMAGES=(
 	"pgvector/pgvector:pg17"
 	"qdrant/qdrant:v1.13.0"
 	"gcr.io/google.com/cloudsdktool/cloud-sdk:emulators"
+	"apache/kafka-native:4.0.0"
+	"softwaremill/elasticmq-native:1.6.11"
 )
 
 # elasticsearch:8.x crashes with SIGILL inside its bundled JDK on linux/arm64

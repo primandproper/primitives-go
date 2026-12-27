@@ -14,12 +14,18 @@ here.
 At-least-once. A handler that succeeds acks; one that returns an error nacks,
 and what happens next belongs to the subscription rather than to this code —
 its retry policy, its backoff, its dead-letter topic. Handlers must be
-idempotent; see the idempotency package. The delivery attempt count, when
-Pub/Sub supplies one, goes on the span.
+idempotent; see the idempotency package. Pub/Sub supplies a delivery attempt
+count only for a subscription with a dead-letter policy, and Message.Attempt is
+zero otherwise.
+
+One handler runs at a time unless messagequeue.WithConcurrency says otherwise. It
+sets the client's MaxOutstandingMessages, which left alone is 1000.
 
 Publish is synchronous despite the client batching underneath: it blocks until
-the server has assigned a message ID, and returns that failure to the caller
-rather than deferring it to a background flush. Nothing here retries beyond what
+the server has assigned a message ID, and returns a failure to the caller
+rather than deferring it to a background flush. It also returns when the caller's
+context ends, rather than after the 60 seconds the client allows itself, and the
+message may then still be sent. Nothing here retries beyond what
 the client does internally.
 
 # Ordering
@@ -57,9 +63,10 @@ pubsub.topics.get.
 
 The consumer derives its subscription from the topic by substitution:
 projects/{project}/subscriptions/{name}. The subscription must already exist and
-must be named after its topic. Nothing here creates one, and a mismatch surfaces
-at Consume time as a GetSubscription failure on the error channel rather than at
-construction. Topic and subscription are provisioned by whatever manages the
+must be named after its topic. Nothing here creates one, and a mismatch is what
+Consume returns, rather than an error at construction. The subscription is used
+without being looked up first, so roles/pubsub.subscriber is all a consumer needs;
+pubsub.subscriptions.get is not in it. Topic and subscription are provisioned by whatever manages the
 project's infrastructure.
 
 # Lifecycle
@@ -68,8 +75,14 @@ Ping is a no-op — Pub/Sub is a managed service and there is no endpoint worth
 probing. Each provider owns the client it built, the one resource it holds, and
 Close closes it; every publisher or consumer the provider returned goes with it.
 
-The consumer provider caches by topic and returns the cached consumer for a
-repeat NewConsumer, rather than the ErrConsumerAlreadyRegistered its kafka,
-redis, and sqs siblings return.
+One consumer per topic per provider: a second NewConsumer for the same topic, in
+its short or its qualified form, returns
+messagequeue.ErrConsumerAlreadyRegistered until the first is closed. Stopping a
+publisher releases its topic likewise.
+
+A consumer told to stop waits for its handlers, and then briefly for the client to
+send its last acknowledgements. The client does not give up on an unreachable
+backend, so the wait is bounded here, and closing the provider is what ends the
+client's own retries.
 */
 package pubsub

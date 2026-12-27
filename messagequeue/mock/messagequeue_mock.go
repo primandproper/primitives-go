@@ -344,7 +344,10 @@ var _ messagequeue.Consumer = &ConsumerMock{}
 //
 //		// make and configure a mocked messagequeue.Consumer
 //		mockedConsumer := &ConsumerMock{
-//			ConsumeFunc: func(ctx context.Context, errs chan<- error)  {
+//			CloseFunc: func(ctx context.Context) error {
+//				panic("mock out the Close method")
+//			},
+//			ConsumeFunc: func(ctx context.Context) error {
 //				panic("mock out the Consume method")
 //			},
 //		}
@@ -354,38 +357,75 @@ var _ messagequeue.Consumer = &ConsumerMock{}
 //
 //	}
 type ConsumerMock struct {
+	// CloseFunc mocks the Close method.
+	CloseFunc func(ctx context.Context) error
+
 	// ConsumeFunc mocks the Consume method.
-	ConsumeFunc func(ctx context.Context, errs chan<- error)
+	ConsumeFunc func(ctx context.Context) error
 
 	// calls tracks calls to the methods.
 	calls struct {
+		// Close holds details about calls to the Close method.
+		Close []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+		}
 		// Consume holds details about calls to the Consume method.
 		Consume []struct {
 			// Ctx is the ctx argument value.
 			Ctx context.Context
-			// Errs is the errs argument value.
-			Errs chan<- error
 		}
 	}
+	lockClose   sync.RWMutex
 	lockConsume sync.RWMutex
 }
 
+// Close calls CloseFunc.
+func (mock *ConsumerMock) Close(ctx context.Context) error {
+	if mock.CloseFunc == nil {
+		panic("ConsumerMock.CloseFunc: method is nil but Consumer.Close was just called")
+	}
+	callInfo := struct {
+		Ctx context.Context
+	}{
+		Ctx: ctx,
+	}
+	mock.lockClose.Lock()
+	mock.calls.Close = append(mock.calls.Close, callInfo)
+	mock.lockClose.Unlock()
+	return mock.CloseFunc(ctx)
+}
+
+// CloseCalls gets all the calls that were made to Close.
+// Check the length with:
+//
+//	len(mockedConsumer.CloseCalls())
+func (mock *ConsumerMock) CloseCalls() []struct {
+	Ctx context.Context
+} {
+	var calls []struct {
+		Ctx context.Context
+	}
+	mock.lockClose.RLock()
+	calls = mock.calls.Close
+	mock.lockClose.RUnlock()
+	return calls
+}
+
 // Consume calls ConsumeFunc.
-func (mock *ConsumerMock) Consume(ctx context.Context, errs chan<- error) {
+func (mock *ConsumerMock) Consume(ctx context.Context) error {
 	if mock.ConsumeFunc == nil {
 		panic("ConsumerMock.ConsumeFunc: method is nil but Consumer.Consume was just called")
 	}
 	callInfo := struct {
-		Ctx  context.Context
-		Errs chan<- error
+		Ctx context.Context
 	}{
-		Ctx:  ctx,
-		Errs: errs,
+		Ctx: ctx,
 	}
 	mock.lockConsume.Lock()
 	mock.calls.Consume = append(mock.calls.Consume, callInfo)
 	mock.lockConsume.Unlock()
-	mock.ConsumeFunc(ctx, errs)
+	return mock.ConsumeFunc(ctx)
 }
 
 // ConsumeCalls gets all the calls that were made to Consume.
@@ -393,12 +433,10 @@ func (mock *ConsumerMock) Consume(ctx context.Context, errs chan<- error) {
 //
 //	len(mockedConsumer.ConsumeCalls())
 func (mock *ConsumerMock) ConsumeCalls() []struct {
-	Ctx  context.Context
-	Errs chan<- error
+	Ctx context.Context
 } {
 	var calls []struct {
-		Ctx  context.Context
-		Errs chan<- error
+		Ctx context.Context
 	}
 	mock.lockConsume.RLock()
 	calls = mock.calls.Consume
@@ -419,7 +457,7 @@ var _ messagequeue.ConsumerProvider = &ConsumerProviderMock{}
 //			CloseFunc: func()  {
 //				panic("mock out the Close method")
 //			},
-//			NewConsumerFunc: func(ctx context.Context, topic string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+//			NewConsumerFunc: func(ctx context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 //				panic("mock out the NewConsumer method")
 //			},
 //		}
@@ -433,7 +471,7 @@ type ConsumerProviderMock struct {
 	CloseFunc func()
 
 	// NewConsumerFunc mocks the NewConsumer method.
-	NewConsumerFunc func(ctx context.Context, topic string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error)
+	NewConsumerFunc func(ctx context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -446,8 +484,10 @@ type ConsumerProviderMock struct {
 			Ctx context.Context
 			// Topic is the topic argument value.
 			Topic string
-			// HandlerFunc is the handlerFunc argument value.
-			HandlerFunc messagequeue.ConsumerFunc
+			// Handler is the handler argument value.
+			Handler messagequeue.Handler
+			// Opts is the opts argument value.
+			Opts []messagequeue.ConsumerOption
 		}
 	}
 	lockClose       sync.RWMutex
@@ -482,23 +522,25 @@ func (mock *ConsumerProviderMock) CloseCalls() []struct {
 }
 
 // NewConsumer calls NewConsumerFunc.
-func (mock *ConsumerProviderMock) NewConsumer(ctx context.Context, topic string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+func (mock *ConsumerProviderMock) NewConsumer(ctx context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	if mock.NewConsumerFunc == nil {
 		panic("ConsumerProviderMock.NewConsumerFunc: method is nil but ConsumerProvider.NewConsumer was just called")
 	}
 	callInfo := struct {
-		Ctx         context.Context
-		Topic       string
-		HandlerFunc messagequeue.ConsumerFunc
+		Ctx     context.Context
+		Topic   string
+		Handler messagequeue.Handler
+		Opts    []messagequeue.ConsumerOption
 	}{
-		Ctx:         ctx,
-		Topic:       topic,
-		HandlerFunc: handlerFunc,
+		Ctx:     ctx,
+		Topic:   topic,
+		Handler: handler,
+		Opts:    opts,
 	}
 	mock.lockNewConsumer.Lock()
 	mock.calls.NewConsumer = append(mock.calls.NewConsumer, callInfo)
 	mock.lockNewConsumer.Unlock()
-	return mock.NewConsumerFunc(ctx, topic, handlerFunc)
+	return mock.NewConsumerFunc(ctx, topic, handler, opts...)
 }
 
 // NewConsumerCalls gets all the calls that were made to NewConsumer.
@@ -506,14 +548,16 @@ func (mock *ConsumerProviderMock) NewConsumer(ctx context.Context, topic string,
 //
 //	len(mockedConsumerProvider.NewConsumerCalls())
 func (mock *ConsumerProviderMock) NewConsumerCalls() []struct {
-	Ctx         context.Context
-	Topic       string
-	HandlerFunc messagequeue.ConsumerFunc
+	Ctx     context.Context
+	Topic   string
+	Handler messagequeue.Handler
+	Opts    []messagequeue.ConsumerOption
 } {
 	var calls []struct {
-		Ctx         context.Context
-		Topic       string
-		HandlerFunc messagequeue.ConsumerFunc
+		Ctx     context.Context
+		Topic   string
+		Handler messagequeue.Handler
+		Opts    []messagequeue.ConsumerOption
 	}
 	mock.lockNewConsumer.RLock()
 	calls = mock.calls.NewConsumer

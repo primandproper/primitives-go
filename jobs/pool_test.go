@@ -145,7 +145,7 @@ func TestNewPool(T *testing.T) {
 
 		expected := errors.New("no broker")
 		provider := &messagequeuemock.ConsumerProviderMock{
-			NewConsumerFunc: func(context.Context, string, messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+			NewConsumerFunc: func(context.Context, string, messagequeue.Handler, ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 				return nil, expected
 			},
 		}
@@ -468,7 +468,7 @@ func TestPool_Run(T *testing.T) {
 			return nil
 		}, jobs.WithPoolMetricsProvider(spy.provider()))
 
-		q.reportTransportError(errors.New("broker hiccup"))
+		q.reportUnsettled(errors.New("broker hiccup"))
 		awaitCount(t, spy, "jobs_pool_consumer_errors", 1)
 
 		// A transport failure is not terminal — the consumer is still attached,
@@ -681,54 +681,6 @@ func TestPool_Close(T *testing.T) {
 		test.ErrorIs(t, recv(t, observed, "the handler's context being canceled"), context.Canceled)
 	})
 
-	T.Run("reports the consumer errors still buffered when Consume returns", func(t *testing.T) {
-		t.Parallel()
-
-		// The Pool sizes the consumer's error channel by Concurrency, so this is
-		// how many errors can be sitting in it when Consume gives up.
-		const buffered = 16
-
-		spy := newCounterSpy()
-		logger := newGatedLogger()
-		q := newFakeQueue()
-
-		staged := make([]error, buffered)
-		for i := range staged {
-			staged[i] = errors.New("broker went away")
-		}
-		q.stageErrorsAtStop(staged...)
-
-		pool, _ := startPoolOn(t, q, poolConfig(buffered, 1), func(context.Context, []byte) error {
-			return nil
-		},
-			jobs.WithPoolMetricsProvider(spy.provider()),
-			jobs.WithPoolLogger(logger),
-		)
-
-		closed := make(chan error, 1)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), waitFor)
-			defer cancel()
-
-			closed <- pool.Close(ctx)
-		}()
-
-		// Hold the drain inside its first report until the consumer has
-		// finished, so the rest of the errors are still buffered when the Pool
-		// goes looking for what Consume left behind.
-		recv(t, logger.entered, "the drain reporting a consumer error")
-		<-q.stopped
-		close(logger.gate)
-
-		must.NoError(t, recv(t, closed, "Close returning"))
-
-		// Close waits out the drain, so every staged error has been reported by
-		// the time it returns — a shutdown does not swallow the errors that
-		// explain it.
-		test.EqOp(t, int64(buffered), spy.count("jobs_pool_consumer_errors"))
-		test.SliceLen(t, buffered, logger.errors())
-	})
-
 	T.Run("is safe to call more than once", func(t *testing.T) {
 		t.Parallel()
 
@@ -761,9 +713,114 @@ func TestPool_Close(T *testing.T) {
 		// closed channel panics from inside a select that offers a ready
 		// alternative. Repeated because that failure was a coin flip.
 		for range 100 {
-			test.Error(t, q.handlerFunc()(t.Context(), []byte("too late")))
+			test.Error(t, q.handlerFunc()(t.Context(), messagequeue.Message{Body: []byte("too late")}))
 		}
 	})
+}
+
+func TestPool_ConsumerStops(T *testing.T) {
+	T.Parallel()
+
+	errRefused := errors.New("subscription not found")
+
+	T.Run("ends the pool and says why", func(t *testing.T) {
+		t.Parallel()
+
+		spy := newCounterSpy()
+		q := newFakeQueue()
+		q.failure <- errRefused
+
+		pool, _ := startPoolOn(t, q, poolConfig(2, 1), func(context.Context, []byte) error { return nil },
+			jobs.WithPoolMetricsProvider(spy.provider()))
+
+		recv(t, pool.Done(), "the pool stopping")
+
+		test.ErrorIs(t, pool.Err(), jobs.ErrConsumerStopped)
+		test.ErrorIs(t, pool.Err(), errRefused)
+		test.EqOp(t, int64(1), spy.count("jobs_pool_consumer_errors"))
+
+		// The topic is released, so a replacement can be built for it.
+		test.SliceLen(t, 1, q.consumer.CloseCalls())
+
+		// There is nothing left to drain, and the reason outlives the Close.
+		test.NoError(t, pool.Close(t.Context()))
+		test.ErrorIs(t, pool.Err(), errRefused)
+
+		// A consumer that misbehaves and calls its handler again is refused
+		// rather than left waiting for a worker that is gone.
+		test.Error(t, q.handlerFunc()(t.Context(), messagequeue.Message{Body: []byte("too late")}))
+	})
+
+	T.Run("is reported even when the consumer gives no reason", func(t *testing.T) {
+		t.Parallel()
+
+		q := newFakeQueue()
+		q.failure <- nil
+
+		pool, _ := startPoolOn(t, q, poolConfig(1, 1), func(context.Context, []byte) error { return nil })
+
+		recv(t, pool.Done(), "the pool stopping")
+		test.ErrorIs(t, pool.Err(), jobs.ErrConsumerStopped)
+	})
+
+	T.Run("finishes the message already in hand first", func(t *testing.T) {
+		t.Parallel()
+
+		entered, release := make(chan struct{}, 1), make(chan struct{})
+
+		pool, q := startPool(t, poolConfig(1, 1), func(ctx context.Context, _ []byte) error {
+			entered <- struct{}{}
+			<-release
+
+			return ctx.Err()
+		})
+
+		q.publish("slow")
+		recv(t, entered, "handler entry")
+		q.failure <- errRefused
+
+		notYet(t, pool.Done(), "the pool stopping")
+		test.NoError(t, pool.Err())
+
+		close(release)
+		recv(t, pool.Done(), "the pool stopping")
+	})
+
+	T.Run("a closed pool has no error", func(t *testing.T) {
+		t.Parallel()
+
+		pool, q := startPool(t, poolConfig(1, 1), func(context.Context, []byte) error { return nil })
+
+		test.NoError(t, pool.Err())
+		must.NoError(t, pool.Close(t.Context()))
+
+		recv(t, pool.Done(), "the pool stopping")
+		test.NoError(t, pool.Err())
+		test.SliceLen(t, 1, q.consumer.CloseCalls())
+	})
+}
+
+func TestWithPoolOwnedProvider(T *testing.T) {
+	T.Parallel()
+
+	for name, tc := range map[string]struct {
+		opts   []jobs.PoolOption
+		closes int
+	}{
+		"closes the provider it owns":         {opts: []jobs.PoolOption{jobs.WithPoolOwnedProvider()}, closes: 1},
+		"leaves a provider it was lent alone": {closes: 0},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pool, q := startPool(t, poolConfig(1, 1), func(context.Context, []byte) error { return nil }, tc.opts...)
+			must.NoError(t, pool.Close(t.Context()))
+
+			provider, ok := q.provider.(*messagequeuemock.ConsumerProviderMock)
+			must.True(t, ok)
+			test.SliceLen(t, tc.closes, provider.CloseCalls())
+		})
+	}
 }
 
 func TestNewTopicDeadLetter(T *testing.T) {
