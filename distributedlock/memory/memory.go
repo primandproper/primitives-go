@@ -32,6 +32,13 @@ type held struct {
 	token   string
 }
 
+// expired reports whether the TTL has run out at now. The deadline itself is
+// already expired. Acquire, Release and Refresh all ask here, so that no instant
+// exists at which a key is free to take and its old holder can still extend it.
+func (h *held) expired(now time.Time) bool {
+	return !now.Before(h.expires)
+}
+
 // Locker is a single-process distributedlock.Locker. It uses a sync.Mutex over an
 // in-memory map and lazy expiration on each Acquire — there is no background
 // goroutine. It is intended for tests, single-replica deployments, and as a clear
@@ -125,12 +132,12 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 	// the number of live locks, which for this single-process backend is small.
 	now := l.clock.Now()
 	for k, h := range l.held {
-		if now.After(h.expires) {
+		if h.expired(now) {
 			delete(l.held, k)
 		}
 	}
 
-	if existing, ok := l.held[key]; ok && now.Before(existing.expires) {
+	if existing, ok := l.held[key]; ok && !existing.expired(now) {
 		l.contendCounter.Add(ctx, 1)
 		return nil, distributedlock.ErrLockNotAcquired
 	}
@@ -190,7 +197,7 @@ func (l *Locker) release(ctx context.Context, key, token string) error {
 	defer l.mu.Unlock()
 
 	current, ok := l.held[key]
-	if !ok || current.token != token || l.clock.Now().After(current.expires) {
+	if !ok || current.token != token || current.expired(l.clock.Now()) {
 		op.SpanOnly(lockHeldKey, false)
 
 		return distributedlock.ErrLockNotHeld
@@ -223,7 +230,7 @@ func (l *Locker) refresh(ctx context.Context, key, token string, ttl time.Durati
 	now := l.clock.Now()
 
 	current, ok := l.held[key]
-	if !ok || current.token != token || now.After(current.expires) {
+	if !ok || current.token != token || current.expired(now) {
 		return op.Error(distributedlock.ErrLockNotHeld, "refreshing lock")
 	}
 	current.expires = now.Add(ttl)
