@@ -150,8 +150,14 @@ both runtime binding and the generated parameter schema. Query, header, cookie,
 and body values are bound from struct tags on the typed input.
 
 A field with a path, query, header, or cookie tag is set from that parameter and
-nothing else. A body that names the field is ignored, so a field whose parameter
-is absent or empty holds its zero value.
+nothing else. What a body says for the field is ignored, whatever its type, so a
+field whose parameter is absent or empty holds its zero value. Naming the field
+is not an unknown-field error either. An input type with an unmarshal method of
+its own, or one promoted from an embedded type, is still given the whole body,
+and that method decides what it refuses; the parameter fields are zeroed after it.
+So is one that embeds a pointer to an unexported struct, or an unexported struct
+whose name, capitalized, is another field's: there a value for a parameter field
+has to fit the field, and is then discarded.
 
 A slice-typed query field takes every occurrence of its key, in order, skipping
 empty ones: "?tag=a&tag=b" binds []string{"a", "b"}. A parameter field of a type

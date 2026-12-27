@@ -258,23 +258,18 @@ func TestProperty_Binding_ParametersIgnoreTheBody(T *testing.T) {
 	for name, tc := range map[string]struct {
 		check  func(t *testing.T, nameOf func(*bodyField) string, mistyped bool)
 		nameOf func(*bodyField) string
-		// decodesBody is whether the input has a body field to decode into.
-		decodesBody bool
 	}{
 		"an embedded struct": {
-			check:       parametersIgnoreBody(func(in *propertyEmbeddedInput) *PropertyParams { return &in.PropertyParams }),
-			nameOf:      goName,
-			decodesBody: true,
+			check:  parametersIgnoreBody(func(in *propertyEmbeddedInput) *PropertyParams { return &in.PropertyParams }),
+			nameOf: goName,
 		},
 		"an embedded pointer": {
-			check:       parametersIgnoreBody(func(in *propertyPointerInput) *PropertyParams { return in.PropertyParams }),
-			nameOf:      goName,
-			decodesBody: true,
+			check:  parametersIgnoreBody(func(in *propertyPointerInput) *PropertyParams { return in.PropertyParams }),
+			nameOf: goName,
 		},
 		"fields with JSON names": {
-			check:       parametersIgnoreBody((*propertyJSONNamedInput).params),
-			nameOf:      jsonName,
-			decodesBody: true,
+			check:  parametersIgnoreBody((*propertyJSONNamedInput).params),
+			nameOf: jsonName,
 		},
 		"an input without a body field": {
 			check:  parametersIgnoreBody(func(in *propertyParamsOnlyInput) *PropertyParams { return &in.PropertyParams }),
@@ -289,10 +284,6 @@ func TestProperty_Binding_ParametersIgnoreTheBody(T *testing.T) {
 
 		T.Run(name+", given values of another type", func(t *testing.T) {
 			t.Parallel()
-
-			if tc.decodesBody {
-				t.Skip("blocked by #290")
-			}
 
 			tc.check(t, tc.nameOf, true)
 		})

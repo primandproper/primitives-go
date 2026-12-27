@@ -48,6 +48,9 @@ type paramField struct {
 // request. It is built once at registration and reused on every request.
 type bindPlan struct {
 	params []paramField
+	// body is what a body is decoded into in place of the input, or nil to
+	// decode into the input itself.
+	body *bodyShape
 	// rawBody is the field index of the input's RawBody field, or nil if it has
 	// none. rawBodies counts them, so a second one is a registration panic
 	// rather than a coin flip over which field receives the body.
@@ -97,6 +100,10 @@ func newBindPlan[In any](pathParams []ParamSpec, method string) *bindPlan {
 	}
 
 	checkRawBody(plan, t, method)
+
+	if plan.hasBody && plan.allowBody && len(plan.params) > 0 {
+		plan.body = newBodyShape(reflect.TypeFor[In]())
+	}
 
 	return plan
 }
@@ -329,11 +336,9 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 			req.Body = http.MaxBytesReader(res, req.Body, p.maxBody)
 		}
 
-		if err := r.enc.DecodeRequest(ctx, req, dest.Addr().Interface()); err != nil {
+		if err := p.decodeBody(dest, func(v any) error { return r.enc.DecodeRequest(ctx, req, v) }); err != nil {
 			return bodyError(err, p.maxBody, "could not decode request body")
 		}
-
-		p.zeroParams(dest)
 	}
 
 	for i := range p.params {
@@ -361,6 +366,22 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 			return &bindError{code: httpx.ErrValidatingRequestInput, msg: "invalid request input", err: err}
 		}
 	}
+
+	return nil
+}
+
+// decodeBody decodes a body into dest with decodeInto, leaving every parameter
+// field zero.
+func (p *bindPlan) decodeBody(dest reflect.Value, decodeInto func(any) error) error {
+	if p.body != nil {
+		return p.body.decode(dest, decodeInto)
+	}
+
+	if err := decodeInto(dest.Addr().Interface()); err != nil {
+		return err
+	}
+
+	p.zeroParams(dest)
 
 	return nil
 }
