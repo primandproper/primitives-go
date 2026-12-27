@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	stderrors "errors"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -86,16 +87,26 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	return cfg, nil
 }
 
-// LoadFromDotEnvFile loads the .env file at path into the process environment
-// and then builds a *T from the environment. godotenv does not override
-// variables already present in the process, so real environment values still
-// take precedence over values in the file.
+// LoadFromDotEnvFile builds a *T from the .env file at path and the process
+// environment together. A variable set in the process takes precedence over the
+// file, even when it is set to the empty string.
+//
+// The process environment is not modified: the file's values reach the returned
+// config and nothing else, neither os.Getenv nor a child process.
 func LoadFromDotEnvFile[T any](path string, opts ...Option) (*T, error) {
-	if err := godotenv.Load(path); err != nil {
+	environment, err := godotenv.Read(path)
+	if err != nil {
 		return nil, errors.Wrapf(err, "loading .env file %q", path)
 	}
 
-	return LoadFromEnvironment[T](opts...)
+	maps.Copy(environment, env.ToMap(os.Environ()))
+
+	cfg := new(T)
+	if err = applyEnvironment(cfg, newOptions(opts...), environment); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
 }
 
 // ResolveDotEnvPath joins baseDir and filename and returns the result if that
