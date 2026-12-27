@@ -23,6 +23,11 @@ keyring counts decryptions per key ID so that sweep has a finish line:
 decryptions still attributed to a retired key are exactly the rows that have
 not been reached.
 
+A ciphertext naming a key the ring does not hold is counted too, but without its
+key ID: that ID is read before anything is authenticated, so a label made from
+it would be chosen by whoever sent the ciphertext. The span and the returned
+error carry it, escaped.
+
 The dangerous operation is retiring a key, not adding one. A key dropped from
 the ring while ciphertexts still name it makes those rows unreadable, and
 permanently so once the material is gone.

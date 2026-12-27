@@ -14,9 +14,10 @@ import (
 // request thereafter, so Decode is the row that matters and Encode is the one it
 // is worth comparing against.
 //
-// The key ring does most of the work, and JSON the rest. The numbers are here so that the cost of carrying session state in a
-// cookie is a measured quantity rather than an assumption, and so the o11y
-// wrapper this package adds around it can be seen for what it is next to that.
+// The key ring does most of the work, and JSON the rest. The numbers are here so
+// that the cost of carrying session state in a cookie is a measured quantity
+// rather than an assumption, and so the o11y wrapper this package adds around it
+// can be seen for what it is next to that.
 
 // benchSessionValue is the shape a real session cookie carries, rather than a
 // bare string: whatever it is given is marshaled to JSON, so the value's
