@@ -1,6 +1,7 @@
 package profilingcfg
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -108,20 +109,17 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 		test.NotNil(t, p)
 	})
 
-	T.Run("pprof with nil config uses defaults", func(t *testing.T) {
-		t.Parallel()
-		c := &Config{Provider: ProviderPprof}
-		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
-		must.NoError(t, err)
-		test.NotNil(t, p)
-		must.NoError(t, p.Shutdown(t.Context()))
-	})
-
 	T.Run("pprof with config", func(t *testing.T) {
 		t.Parallel()
+
+		// Building the provider binds the port, so take one that is free.
+		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		must.NoError(t, err)
+		must.NoError(t, listener.Close())
+
 		c := &Config{
 			Provider: ProviderPprof,
-			Pprof:    &pprof.Config{Port: 16060},
+			Pprof:    &pprof.Config{Port: uint16(listener.Addr().(*net.TCPAddr).Port)},
 		}
 		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
 		must.NoError(t, err)
@@ -159,12 +157,13 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 		test.EqOp(t, time.Duration(0), c.Pyroscope.UploadRate.Duration())
 	})
 
-	T.Run("pprof with no block uses the default port and leaves the config alone", func(t *testing.T) {
+	T.Run("pprof with no block uses the default address and port and leaves the config alone", func(t *testing.T) {
 		t.Parallel()
 		c := &Config{Provider: ProviderPprof}
 
 		resolved := c.WithDefaults()
 		must.NotNil(t, resolved.Pprof)
+		test.EqOp(t, pprof.DefaultAddress, resolved.Pprof.Address)
 		test.EqOp(t, uint16(pprof.DefaultPort), resolved.Pprof.Port)
 
 		must.NoError(t, c.ValidateWithContext(t.Context()))

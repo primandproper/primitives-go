@@ -141,16 +141,11 @@ func (cfg *Config) NewPillars(ctx context.Context) (*Pillars, error) {
 }
 
 // Shutdown gracefully stops the observability pillars, flushing any buffered
-// telemetry so records are not dropped on exit. It is safe to call on a
+// telemetry so records are not dropped on exit. The logger is stopped last, so
+// what the others log on the way down is kept. It is safe to call on a
 // partially populated Pillars.
 func (p *Pillars) Shutdown(ctx context.Context) error {
 	var errs []error
-
-	if s, ok := p.Logger.(interface{ Shutdown(context.Context) error }); ok {
-		if err := s.Shutdown(ctx); err != nil {
-			errs = append(errs, errors.Wrap(err, "shutting down logger"))
-		}
-	}
 
 	if p.TracerProvider != nil {
 		// Flush first, then shut down: Shutdown stops the span processor and
@@ -174,6 +169,15 @@ func (p *Pillars) Shutdown(ctx context.Context) error {
 	if p.Profiler != nil {
 		if err := p.Profiler.Shutdown(ctx); err != nil {
 			errs = append(errs, errors.Wrap(err, "shutting down profiler"))
+		}
+	}
+
+	// Last, because the others report through it while they stop: the profiler
+	// logs that it did, and a failed final export reaches the error handler
+	// InstallGlobals sets.
+	if s, ok := p.Logger.(interface{ Shutdown(context.Context) error }); ok {
+		if err := s.Shutdown(ctx); err != nil {
+			errs = append(errs, errors.Wrap(err, "shutting down logger"))
 		}
 	}
 

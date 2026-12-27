@@ -1,9 +1,16 @@
 package observability
 
 import (
+	"context"
+	"net"
+	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingcfg "github.com/primandproper/primitives-go/v3/observability/logging/config"
+	profilingcfg "github.com/primandproper/primitives-go/v3/observability/profiling/config"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
 	tracingcfg "github.com/primandproper/primitives-go/v3/observability/tracing/config"
 	"github.com/primandproper/primitives-go/v3/observability/tracing/oteltrace"
 	"github.com/primandproper/primitives-go/v3/pointer"
@@ -58,6 +65,39 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
+// stoppableLogger records the lines it is given until it is shut down, and drops
+// them afterwards, as a logger whose exporter has stopped does.
+type stoppableLogger struct {
+	*recordingLogger
+	lines   []string
+	stopped bool
+}
+
+func (l *stoppableLogger) WithValue(string, any) logging.Logger { return l }
+
+func (l *stoppableLogger) Info(line string) {
+	if !l.stopped {
+		l.lines = append(l.lines, line)
+	}
+}
+
+func (l *stoppableLogger) Shutdown(context.Context) error {
+	l.stopped = true
+
+	return nil
+}
+
+// freePort returns a loopback port nothing was listening on a moment ago.
+func freePort(t *testing.T) uint16 {
+	t.Helper()
+
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	must.NoError(t, listener.Close())
+
+	return uint16(listener.Addr().(*net.TCPAddr).Port)
+}
+
 func TestPillars_Shutdown(T *testing.T) {
 	T.Parallel()
 
@@ -72,6 +112,20 @@ func TestPillars_Shutdown(T *testing.T) {
 		must.NotNil(t, pillars)
 
 		test.NoError(t, pillars.Shutdown(ctx))
+	})
+
+	T.Run("keeps what the profiler logs while stopping", func(t *testing.T) {
+		t.Parallel()
+
+		logger := &stoppableLogger{recordingLogger: newRecordingLogger()}
+
+		profiler, err := pprof.NewProfilingProvider(t.Context(), &pprof.Config{Port: freePort(t)}, pprof.WithLogger(logger))
+		must.NoError(t, err)
+
+		must.NoError(t, (&Pillars{Logger: logger, Profiler: profiler}).Shutdown(t.Context()))
+
+		test.True(t, slices.Contains(logger.lines, "stopped pprof server"), test.Sprintf("got %q", logger.lines))
+		test.True(t, logger.stopped)
 	})
 
 	T.Run("safe on empty Pillars", func(t *testing.T) {
@@ -97,5 +151,24 @@ func TestConfig_NewPillars(T *testing.T) {
 		test.NotNil(t, pillars.TracerProvider)
 		test.NotNil(t, pillars.MetricsProvider)
 		test.NotNil(t, pillars.Profiler)
+	})
+
+	T.Run("the pprof profiler is already listening", func(t *testing.T) {
+		t.Parallel()
+
+		port := freePort(t)
+		cfg := &Config{Profiling: profilingcfg.Config{
+			Provider: profilingcfg.ProviderPprof,
+			Pprof:    &pprof.Config{Port: port},
+		}}
+
+		pillars, err := cfg.NewPillars(t.Context())
+		must.NoError(t, err)
+
+		conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+		must.NoError(t, err)
+		must.NoError(t, conn.Close())
+
+		must.NoError(t, pillars.Shutdown(t.Context()))
 	})
 }
