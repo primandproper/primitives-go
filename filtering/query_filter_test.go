@@ -220,8 +220,6 @@ func (l *recordingLogger) Debug(string)        {}
 func (l *recordingLogger) Warn(string)         {}
 func (l *recordingLogger) Error(string, error) {}
 
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
-
 func (l *recordingLogger) Clone() logging.Logger                      { return l.with(nil) }
 func (l *recordingLogger) WithName(string) logging.Logger             { return l.with(nil) }
 func (l *recordingLogger) WithValues(v map[string]any) logging.Logger { return l.with(v) }

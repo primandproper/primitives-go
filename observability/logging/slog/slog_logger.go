@@ -71,7 +71,8 @@ func NewSlogLogger(lvl logging.Level, opts ...Option) *Logger {
 	}
 
 	return &Logger{
-		logger: slog.New(slog.NewJSONHandler(o.writer, handlerOptions)),
+		requestIDFunc: o.requestIDFunc,
+		logger:        slog.New(slog.NewJSONHandler(o.writer, handlerOptions)),
 	}
 }
 
@@ -80,13 +81,6 @@ func NewSlogLogger(lvl logging.Level, opts ...Option) *Logger {
 func (l *Logger) WithName(name string) logging.Logger {
 	l2 := l.logger.With(slog.String(logging.LoggerNameKey, name))
 	return &Logger{requestIDFunc: l.requestIDFunc, logger: l2}
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // logAt emits a record whose source PC points at the caller of the exported

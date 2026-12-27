@@ -93,12 +93,6 @@ func TestNoopLogger(T *testing.T) {
 		noopLoggerSingleton.Error("test", errors.New("blah"))
 	})
 
-	T.Run("SetRequestIDFunc", func(t *testing.T) {
-		t.Parallel()
-
-		noopLoggerSingleton.SetRequestIDFunc(func(*http.Request) string { return "" })
-	})
-
 	T.Run("WithName", func(t *testing.T) {
 		t.Parallel()
 

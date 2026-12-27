@@ -69,16 +69,6 @@ func TestLogger_Error(T *testing.T) {
 	})
 }
 
-func TestLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("does not panic", func(t *testing.T) {
-		t.Parallel()
-
-		test.NotPanic(t, func() { NewLogger().SetRequestIDFunc(func(*http.Request) string { return "" }) })
-	})
-}
-
 func TestLogger_Clone(T *testing.T) {
 	T.Parallel()
 

@@ -80,7 +80,7 @@ type Logger struct {
 // the collector receives is then one about having configured the collector, and
 // on an unreachable endpoint it is a record Shutdown has to block trying to
 // flush.
-func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName string, cfg *Config) (*Logger, error) {
+func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName string, cfg *Config, opts ...Option) (*Logger, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter
 	}
@@ -122,12 +122,12 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 		)
 	}
 
-	return newLogger(os.Stdout, lvl, serviceName, loggerProvider), nil
+	return newLogger(os.Stdout, lvl, serviceName, loggerProvider, opts...), nil
 }
 
 // newLogger builds the Logger that writes to out and, if loggerProvider is not nil,
 // exports through it. Both get the records at or above lvl.
-func newLogger(out io.Writer, lvl logging.Level, serviceName string, loggerProvider *log.LoggerProvider) *Logger {
+func newLogger(out io.Writer, lvl logging.Level, serviceName string, loggerProvider *log.LoggerProvider, opts ...Option) *Logger {
 	level := slogLevel(lvl)
 
 	logHandlers := []slog.Handler{
@@ -151,6 +151,7 @@ func newLogger(out io.Writer, lvl logging.Level, serviceName string, loggerProvi
 	}
 
 	return &Logger{
+		requestIDFunc:  newOptions(opts).requestIDFunc,
 		logger:         slog.New(slogmulti.Fanout(logHandlers...)),
 		loggerProvider: loggerProvider,
 	}
@@ -173,13 +174,6 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 func (l *Logger) WithName(name string) logging.Logger {
 	l2 := l.logger.With(slog.String(logging.LoggerNameKey, name))
 	return &Logger{requestIDFunc: l.requestIDFunc, logger: l2}
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // logAt emits a record whose source PC points at the caller of the exported

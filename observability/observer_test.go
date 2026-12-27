@@ -57,7 +57,6 @@ func (l *recordingLogger) Info(string)                                {}
 func (l *recordingLogger) Debug(string)                               {}
 func (l *recordingLogger) Warn(string)                                {}
 func (l *recordingLogger) Error(string, error)                        {}
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 
 // recordingExporter captures finished spans so tests can assert the span half of
 // the dual-write contract.

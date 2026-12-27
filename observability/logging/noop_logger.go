@@ -23,9 +23,6 @@ func (l *noopLogger) Warn(string) {}
 // Error satisfies our interface.
 func (l *noopLogger) Error(string, error) {}
 
-// SetRequestIDFunc satisfies our interface.
-func (l *noopLogger) SetRequestIDFunc(RequestIDFunc) {}
-
 // WithName satisfies our interface.
 func (l *noopLogger) WithName(string) Logger { return l }
 

@@ -183,7 +183,8 @@ or long-poll route outlives it:
 
 Every request has an ID, which a backend's RequestIDFunc returns. It is the
 client's X-Request-Id when that is at most 128 ASCII letters, digits and
-"-_.:;/+=@" characters, and a generated one otherwise.
+"-_.:;/+=@" characters, and a generated one otherwise. A logger
+from observability/logging records it for any request given to WithRequest.
 
 # Security headers
 
