@@ -7,29 +7,37 @@ import (
 	"sync"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
-	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consumererr"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consuming"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
-	"github.com/primandproper/primitives-go/v3/panicking"
 
 	"cloud.google.com/go/pubsub/v2"
-	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 )
 
 type (
 	pubSubConsumer struct {
-		o11y        observability.Observer
-		instruments *mqmetrics.Consumer
-		consumer    *pubsub.Client
-		handlerFunc func(context.Context, []byte) error
-		topic       string
+		o11y         observability.Observer
+		instruments  *mqmetrics.Consumer
+		deliverer    *consuming.Deliverer
+		lifecycle    *consuming.Lifecycle
+		client       *pubsub.Client
+		subscription string
+		concurrency  int
 	}
 )
+
+var _ messagequeue.Consumer = (*pubSubConsumer)(nil)
+
+// shutdownGrace is how long a stopping consumer waits, once its handlers have
+// returned, for the client to send what it still has to.
+const shutdownGrace = 5 * time.Second
 
 // buildPubSubConsumer provides a Pub/Sub-backed pubSubConsumer.
 func buildPubSubConsumer(
@@ -37,20 +45,31 @@ func buildPubSubConsumer(
 	tracerProvider tracing.Provider,
 	metricsProvider metrics.Provider,
 	pubsubClient *pubsub.Client,
-	topic string,
-	handlerFunc func(context.Context, []byte) error,
-) (messagequeue.Consumer, error) {
+	topic, subscription string,
+	handler messagequeue.Handler,
+	opts *messagequeue.ConsumerOptions,
+	evict func(),
+) (*pubSubConsumer, error) {
 	instruments, err := mqmetrics.NewConsumer(metricsProvider, topic)
 	if err != nil {
 		return nil, err
 	}
 
+	o11y := observability.NewObserverWithValues(fmt.Sprintf("%s_consumer", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic})
+
 	return &pubSubConsumer{
-		topic:       topic,
-		o11y:        observability.NewObserverWithValues(fmt.Sprintf("%s_consumer", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
-		consumer:    pubsubClient,
-		handlerFunc: handlerFunc,
-		instruments: instruments,
+		subscription: subscription,
+		o11y:         o11y,
+		client:       pubsubClient,
+		instruments:  instruments,
+		concurrency:  opts.Concurrency,
+		deliverer: &consuming.Deliverer{
+			O11y:         o11y,
+			Instruments:  instruments,
+			Handler:      handler,
+			ErrorHandler: opts.ErrorHandler,
+		},
+		lifecycle: consuming.NewLifecycle(nil, evict),
 	}, nil
 }
 
@@ -65,54 +84,106 @@ func subscriptionNameForTopic(projectID, topic string) string {
 	return fmt.Sprintf("projects/%s/subscriptions/%s", projectID, topic)
 }
 
-func (c *pubSubConsumer) Consume(ctx context.Context, errs chan<- error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// Consume receives from the subscription until ctx is done or Pub/Sub reports an
+// error its client will not retry, such as a subscription that does not exist.
+func (c *pubSubConsumer) Consume(ctx context.Context) error {
+	return c.lifecycle.Run(ctx, c.consume)
+}
 
-	subscriptionName := subscriptionNameForTopic(c.consumer.Project(), c.topic)
+// Close stops the consumer and releases the topic.
+func (c *pubSubConsumer) Close(ctx context.Context) error {
+	return c.lifecycle.Close(ctx)
+}
 
-	sub, err := c.consumer.SubscriptionAdminClient.GetSubscription(ctx, &pubsubpb.GetSubscriptionRequest{
-		Subscription: subscriptionName,
-	})
-	if err != nil {
-		c.o11y.Logger().Error(fmt.Sprintf("getting %s subscription", subscriptionName), err)
-		consumererr.Send(ctx, errs, err)
+func (c *pubSubConsumer) consume(ctx context.Context) error {
+	// Used by name, without looking it up first: GetSubscription needs
+	// pubsub.subscriptions.get, which roles/pubsub.subscriber does not include,
+	// so asking would fail a correctly least-privileged service account.
+	subscriber := c.client.Subscriber(c.subscription)
 
-		return
-	}
+	// Unset, this is 1000. The client counts a message as outstanding until its
+	// callback returns, so it is also the bound on concurrent handlers.
+	subscriber.ReceiveSettings.MaxOutstandingMessages = c.concurrency
 
-	subscriber := c.consumer.Subscriber(sub.GetName())
+	// Held for reading by every running handler. Taking it for writing waits for
+	// them, and stopped then turns away any the client starts afterwards.
+	var (
+		gate    sync.RWMutex
+		stopped bool
+	)
 
-	if err = subscriber.Receive(ctx, func(receivedContext context.Context, m *pubsub.Message) {
-		msgCtx, op := c.o11y.BeginCustom(receivedContext, "consume_message")
-		defer op.End()
+	received := make(chan error, 1)
 
-		op.Set(keys.LengthKey, len(m.Data))
-		op.SpanOnly("message_id", m.ID)
-		if m.DeliveryAttempt != nil {
-			op.SpanOnly("delivery_attempt", *m.DeliveryAttempt)
+	go func() {
+		received <- subscriber.Receive(ctx, func(ctx context.Context, m *pubsub.Message) {
+			gate.RLock()
+			defer gate.RUnlock()
+
+			if stopped {
+				m.Nack()
+
+				return
+			}
+
+			c.handle(ctx, m)
+		})
+	}()
+
+	select {
+	case err := <-received:
+		if err == nil || ctx.Err() != nil {
+			return ctx.Err()
 		}
 
-		startedAt := time.Now()
-		handleErr := panicking.Contain(func() error { return c.handlerFunc(msgCtx, m.Data) })
-		c.instruments.Handled(msgCtx, startedAt, handleErr)
+		c.instruments.ReceiveFailed(ctx)
+		c.o11y.Logger().Error("receiving pub/sub messages", err)
 
-		if handleErr != nil {
-			op.Acknowledge(handleErr, "handling pubsub message")
+		return errors.Wrapf(err, "receiving from %q", c.subscription)
+	case <-ctx.Done():
+	}
+
+	gate.Lock()
+	stopped = true
+	gate.Unlock()
+
+	// What is left is the client sending its last acknowledgements and closing
+	// its stream. With the backend unreachable it retries that forever, whatever
+	// ctx says, so past a point it is left to finish by itself; closing the
+	// provider ends it.
+	flushed := time.NewTimer(shutdownGrace)
+	defer flushed.Stop()
+
+	select {
+	case <-received:
+	case <-flushed.C:
+		c.o11y.Logger().Info("pub/sub client is still shutting down; no longer waiting for it")
+	}
+
+	return ctx.Err()
+}
+
+func (c *pubSubConsumer) handle(ctx context.Context, m *pubsub.Message) {
+	msg := messagequeue.Message{
+		ID:          m.ID,
+		Body:        m.Data,
+		Attributes:  m.Attributes,
+		OrderingKey: m.OrderingKey,
+	}
+	if m.DeliveryAttempt != nil {
+		msg.Attempt = *m.DeliveryAttempt
+	}
+
+	// The handler's error has been reported by the time Deliver returns it, and
+	// the nack is all the subscription needs to act on it.
+	_ = c.deliverer.Deliver(ctx, msg, func(_ context.Context, handlerErr error) error { //nolint:errcheck // see above
+		if handlerErr != nil {
 			m.Nack()
-			consumererr.Send(msgCtx, errs, handleErr)
 		} else {
 			m.Ack()
 		}
-	}); err != nil && ctx.Err() == nil {
-		// Receive only returns on a non-retryable failure, which means this
-		// consumer has stopped consuming. It used to be logged and dropped, so the
-		// owner of errs — the caller that asked to be told about consumer failures
-		// — went on waiting for messages from a subscription nothing was reading.
-		c.instruments.ReceiveFailed(ctx)
-		c.o11y.Logger().Error(fmt.Sprintf("receiving %s pub/sub data", c.topic), err)
-		consumererr.Send(ctx, errs, err)
-	}
+
+		return nil
+	})
 }
 
 var _ messagequeue.ConsumerProvider = (*ConsumerProvider)(nil)
@@ -159,25 +230,39 @@ func (p *ConsumerProvider) Close() {
 	}
 }
 
-// NewConsumer returns a pubSubConsumer for a given topic.
-func (p *ConsumerProvider) NewConsumer(_ context.Context, topic string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+// NewConsumer returns a Consumer for the subscription named after topic. It does
+// not check that the subscription exists; Consume reports one that does not.
+func (p *ConsumerProvider) NewConsumer(_ context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	if topic == "" {
 		return nil, messagequeue.ErrEmptyTopicName
 	}
 
-	logger := logging.EnsureLogger(p.logger.Clone())
-
-	p.consumerCacheMu.Lock()
-	defer p.consumerCacheMu.Unlock()
-	if cachedPub, ok := p.consumerCache[topic]; ok {
-		return cachedPub, nil
-	}
-
-	pub, err := buildPubSubConsumer(logger, p.tracerProvider, p.metricsProvider, p.pubsubClient, topic, handlerFunc)
+	o, err := messagequeue.NewConsumerOptions(opts...)
 	if err != nil {
 		return nil, err
 	}
-	p.consumerCache[topic] = pub
 
-	return pub, nil
+	logger := logging.EnsureLogger(p.logger.Clone())
+
+	// The cache is keyed on the subscription rather than on the topic as given,
+	// because a topic has two spellings and one subscription.
+	subscription := subscriptionNameForTopic(p.pubsubClient.Project(), topic)
+
+	p.consumerCacheMu.Lock()
+	defer p.consumerCacheMu.Unlock()
+	if _, ok := p.consumerCache[subscription]; ok {
+		return nil, errors.Wrapf(messagequeue.ErrConsumerAlreadyRegistered, "topic %q", topic)
+	}
+
+	var c *pubSubConsumer
+
+	c, err = buildPubSubConsumer(logger, p.tracerProvider, p.metricsProvider, p.pubsubClient, topic, subscription, handler, o, func() {
+		topics.Evict[messagequeue.Consumer](&p.consumerCacheMu, p.consumerCache, subscription, c)
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.consumerCache[subscription] = c
+
+	return c, nil
 }

@@ -1,15 +1,18 @@
 package kafka
 
 import (
-	"bytes"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -30,14 +33,18 @@ type (
 		encoder     encoding.ClientEncoder
 		writer      kafkaWriter
 		instruments *mqmetrics.Publisher
+		evict       func()
 		topic       string
 	}
 )
 
 var _ messagequeue.Publisher = (*kafkaPublisher)(nil)
 
-// Stop closes the underlying Kafka writer.
+// Stop closes the underlying Kafka writer and releases the topic.
 func (p *kafkaPublisher) Stop() {
+	// Evicted first, so nobody is handed a publisher whose writer is closing.
+	p.evict()
+
 	if err := p.writer.Close(); err != nil {
 		p.o11y.Logger().Error("closing kafka writer", err)
 	}
@@ -57,15 +64,19 @@ func (p *kafkaPublisher) Publish(ctx context.Context, data any, opts ...messageq
 
 	o := messagequeue.NewPublishOptions(opts...)
 
-	var b bytes.Buffer
-	if err := p.encoder.Encode(ctx, &b, data); err != nil {
+	body, err := publishing.Body(ctx, p.encoder, data)
+	if err != nil {
 		p.instruments.Failed(ctx)
 		return op.Error(err, "encoding topic message")
 	}
 
-	op.Set(keys.LengthKey, b.Len())
+	op.Set(keys.LengthKey, len(body))
 
-	msg := kafka.Message{Value: b.Bytes()}
+	msg := kafka.Message{Value: body}
+	for name, value := range publishing.Attributes(ctx, o.Attributes) {
+		msg.Headers = append(msg.Headers, kafka.Header{Key: name, Value: []byte(value)})
+	}
+
 	if o.OrderingKey != "" {
 		// Only a non-empty key becomes a Kafka key. An empty, non-nil key is a
 		// value as far as the balancer is concerned, and would hash every
@@ -74,7 +85,7 @@ func (p *kafkaPublisher) Publish(ctx context.Context, data any, opts ...messageq
 		op.SpanOnly(messagequeue.OrderingKeyAttribute, o.OrderingKey)
 	}
 
-	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+	if err = p.writer.WriteMessages(ctx, msg); err != nil {
 		p.instruments.Failed(ctx)
 		return op.Error(err, "publishing message")
 	}
@@ -91,7 +102,7 @@ func (p *kafkaPublisher) PublishAsync(ctx context.Context, data any, opts ...mes
 	}
 }
 
-func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, brokers []string, topic string) (*kafkaPublisher, error) {
+func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, brokers []string, topic string, evict func()) (*kafkaPublisher, error) {
 	instruments, err := mqmetrics.NewPublisher(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -123,6 +134,7 @@ func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provide
 		encoder:     encoding.NewClientEncoder(encoding.ContentTypeJSON, encoding.WithLogger(logger), encoding.WithTracerProvider(tracerProvider)),
 		o11y:        observability.NewObserverWithValues(fmt.Sprintf("%s_publisher", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
 		topic:       topic,
+		evict:       evict,
 		instruments: instruments,
 	}, nil
 }
@@ -169,7 +181,14 @@ func (p *PublisherProvider) NewPublisher(_ context.Context, topic string) (messa
 		return cached, nil
 	}
 
-	pub, err := provideKafkaPublisher(p.logger, p.tracerProvider, p.metricsProvider, p.brokers, topic)
+	var (
+		pub *kafkaPublisher
+		err error
+	)
+
+	pub, err = provideKafkaPublisher(p.logger, p.tracerProvider, p.metricsProvider, p.brokers, topic, func() {
+		topics.Evict[messagequeue.Publisher](&p.publisherCacheHat, p.publisherCache, topic, pub)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +213,12 @@ func (p *PublisherProvider) Ping(ctx context.Context) error {
 
 // Close closes all cached publishers.
 func (p *PublisherProvider) Close() {
-	p.publisherCacheHat.Lock()
-	defer p.publisherCacheHat.Unlock()
-	for _, pub := range p.publisherCache {
+	// Copied out because Stop takes the lock to evict itself.
+	p.publisherCacheHat.RLock()
+	publishers := slices.Collect(maps.Values(p.publisherCache))
+	p.publisherCacheHat.RUnlock()
+
+	for _, pub := range publishers {
 		pub.Stop()
 	}
 }

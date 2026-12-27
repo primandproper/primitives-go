@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/internal/redisclient"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
-	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consumererr"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consuming"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
-	"github.com/primandproper/primitives-go/v3/panicking"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -33,14 +32,16 @@ type (
 	}
 
 	redisConsumer struct {
-		o11y         observability.Observer
-		instruments  *mqmetrics.Consumer
-		handlerFunc  func(context.Context, []byte) error
+		deliverer    *consuming.Deliverer
+		lifecycle    *consuming.Lifecycle
 		subscription channelProvider
+		concurrency  int
 	}
 )
 
-func provideRedisConsumer(ctx context.Context, logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, redisClient subscriptionProvider, topic string, handlerFunc func(context.Context, []byte) error) (*redisConsumer, error) {
+var _ messagequeue.Consumer = (*redisConsumer)(nil)
+
+func provideRedisConsumer(ctx context.Context, logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, redisClient subscriptionProvider, topic string, handler messagequeue.Handler, opts *messagequeue.ConsumerOptions, evict func()) (*redisConsumer, error) {
 	instruments, err := mqmetrics.NewConsumer(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -53,54 +54,77 @@ func provideRedisConsumer(ctx context.Context, logger logging.Logger, tracerProv
 	// first message — Redis pub/sub does not buffer for late subscribers.
 	// See go-redis's own Subscribe doc comment for the rationale.
 	if _, err = subscription.Receive(ctx); err != nil {
+		if closeErr := subscription.Close(); closeErr != nil {
+			logger.Error("closing unconfirmed redis subscription", closeErr)
+		}
+
 		return nil, fmt.Errorf("confirming redis subscription to %q: %w", topic, err)
 	}
 
 	logger.Debug("subscribed to topic!")
 
-	return &redisConsumer{
-		handlerFunc:  handlerFunc,
-		subscription: subscription,
-		o11y:         observability.NewObserverWithValues(fmt.Sprintf("%s_consumer", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
-		instruments:  instruments,
-	}, nil
+	o11y := observability.NewObserverWithValues(fmt.Sprintf("%s_consumer", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic})
+
+	return newRedisConsumer(o11y, instruments, subscription, handler, opts, evict), nil
 }
 
-// Consume reads messages and applies the handler to their payloads.
-// Writes errors to the error chan if it isn't nil.
-func (r *redisConsumer) Consume(ctx context.Context, errs chan<- error) {
-	// Closing the subscription on exit unsubscribes from the topic and releases the
-	// server-side subscription rather than leaking it.
-	defer func() {
-		if err := r.subscription.Close(); err != nil {
-			r.o11y.Logger().Error("closing redis subscription", err)
-		}
-	}()
+func newRedisConsumer(o11y observability.Observer, instruments *mqmetrics.Consumer, subscription channelProvider, handler messagequeue.Handler, opts *messagequeue.ConsumerOptions, evict func()) *redisConsumer {
+	return &redisConsumer{
+		subscription: subscription,
+		concurrency:  opts.Concurrency,
+		deliverer: &consuming.Deliverer{
+			O11y:         o11y,
+			Instruments:  instruments,
+			Handler:      handler,
+			ErrorHandler: opts.ErrorHandler,
+		},
+		// The subscription is live from construction, so it is closed whether or
+		// not Consume ever ran, rather than leaked on the server.
+		lifecycle: consuming.NewLifecycle(func() {
+			if err := subscription.Close(); err != nil {
+				o11y.Logger().Error("closing redis subscription", err)
+			}
+		}, evict),
+	}
+}
+
+// Consume hands messages to the handler until ctx is done or the subscription
+// is closed underneath it.
+func (r *redisConsumer) Consume(ctx context.Context) error {
+	return r.lifecycle.Run(ctx, r.consume)
+}
+
+// Close unsubscribes and releases the topic.
+func (r *redisConsumer) Close(ctx context.Context) error {
+	return r.lifecycle.Close(ctx)
+}
+
+func (r *redisConsumer) consume(ctx context.Context) error {
+	handlers := consuming.NewLimiter(r.concurrency)
+	defer handlers.Wait()
 
 	subChan := r.subscription.Channel()
 
 	for {
+		if err := handlers.Acquire(ctx); err != nil {
+			return err
+		}
+
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case msg, ok := <-subChan:
 			if !ok {
 				// go-redis closes this channel when the PubSub is closed; a receive on a
-				// closed channel yields a nil *Message that would panic on msg.Channel.
-				return
+				// closed channel yields a nil *Message that would panic on msg.Payload.
+				return platformerrors.New("redis subscription was closed")
 			}
-			msgCtx, op := r.o11y.BeginCustom(ctx, "consume_message")
-			op.Set(keys.LengthKey, len(msg.Payload))
 
-			startedAt := time.Now()
-			err := panicking.Contain(func() error { return r.handlerFunc(msgCtx, []byte(msg.Payload)) })
-			r.instruments.Handled(msgCtx, startedAt, err)
-
-			if err != nil {
-				op.Acknowledge(err, "handling message")
-				consumererr.Send(msgCtx, errs, err)
-			}
-			op.End()
+			handlers.Go(func() {
+				// There is nobody to tell the outcome: pub/sub has no
+				// acknowledgement, and Deliver has already reported a failure.
+				_ = r.deliverer.Deliver(ctx, unframe(msg.Payload), func(context.Context, error) error { return nil }) //nolint:errcheck // see above
+			})
 		}
 	}
 }
@@ -156,8 +180,8 @@ func NewRedisConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (
 	}, nil
 }
 
-// Close closes the shared Redis client, mirroring the publisher provider. Cached
-// consumers close their own subscriptions when their Consume loops exit.
+// Close closes the shared Redis client, mirroring the publisher provider. Consumers
+// close their own subscriptions, when they are closed or their Consume returns.
 func (p *ConsumerProvider) Close() {
 	if closer, ok := p.redisClient.(io.Closer); ok {
 		if err := closer.Close(); err != nil {
@@ -167,11 +191,16 @@ func (p *ConsumerProvider) Close() {
 }
 
 // NewConsumer returns a Consumer for a given topic.
-func (p *ConsumerProvider) NewConsumer(ctx context.Context, topic string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+func (p *ConsumerProvider) NewConsumer(ctx context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	logger := p.o11y.Logger().WithValue(keys.TopicKey, topic)
 
 	if topic == "" {
 		return nil, messagequeue.ErrEmptyTopicName
+	}
+
+	o, err := messagequeue.NewConsumerOptions(opts...)
+	if err != nil {
+		return nil, err
 	}
 
 	p.consumerCacheMu.RLock()
@@ -185,7 +214,11 @@ func (p *ConsumerProvider) NewConsumer(ctx context.Context, topic string, handle
 	// Build the consumer outside the cache lock — provideRedisConsumer now
 	// does a network RTT waiting for SUBSCRIBE confirmation, and we don't
 	// want to serialize that behind the mutex.
-	c, err := provideRedisConsumer(ctx, logger, p.tracerProvider, p.metricsProvider, p.redisClient, topic, handlerFunc)
+	var c *redisConsumer
+
+	c, err = provideRedisConsumer(ctx, logger, p.tracerProvider, p.metricsProvider, p.redisClient, topic, handler, o, func() {
+		topics.Evict[messagequeue.Consumer](&p.consumerCacheMu, p.consumerCache, topic, c)
+	})
 	if err != nil {
 		return nil, err
 	}

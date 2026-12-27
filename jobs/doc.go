@@ -35,8 +35,9 @@ attempts is latency the healthy messages behind it spend waiting.
 
 # What the pool trades away
 
-A messagequeue.Consumer calls its handler serially, so concurrency is only
-possible if the handler returns before the work is done. Pool's handler hands
+A messagequeue.Consumer calls its handler serially by default, and raising that
+gains nothing on a one-partition Kafka topic, so concurrency that works on every
+transport needs the handler to return before the work is done. Pool's handler hands
 the payload to a worker and returns nil immediately.
 
 That moves ownership of the message from the transport to this package. For a
@@ -59,6 +60,25 @@ which is precisely the wrong moment.
 A message the consumer reads after that point is rejected rather than dropped,
 so the transport does not record it as handled.
 
+# When the consumer stops
+
+A consumer can stop by itself: the subscription does not exist, a permission is
+missing, the broker gave up. The Pool then drains and Run returns, rather than
+idling with live workers and nothing to give them. Done is closed and Err says
+why, wrapping ErrConsumerStopped:
+
+	select {
+	case <-ctx.Done():
+	case <-pool.Done():
+		return pool.Err()
+	}
+
+The Pool does not restart by itself, because the usual reasons do not go away by
+themselves and a process that exits is easier to notice than one that retries. It
+has closed its consumer, so an owner that does want to go on builds another Pool on
+the same provider, after a wait. One built by jobscfg.NewPool has closed its
+provider too, and is rebuilt the same way it was built.
+
 # Dead letters
 
 A message that exhausts its attempts is wrapped in a DeadLetter envelope — the
@@ -74,10 +94,9 @@ either way.
 
 The envelope is not wire-compatible with the source topic: replaying means
 reading a DeadLetter, decoding its Payload, and publishing those bytes back.
-Wrapping is unavoidable because messagequeue.Publisher carries no header
-channel — the same constraint the outbox package documents — and the failure is
-the only reason the record exists, so the alternative of republishing the bare
-payload discards the point of it.
+The failure is the only reason the record exists, so it travels with the payload in
+one body, rather than in message attributes that a broker limits in size and that a
+DeadLetterFunc writing to a table has no use for.
 
 # Draining several topics
 
@@ -110,6 +129,13 @@ is bounded by WithPoolGroupDrainTimeout rather than by the caller's context, and
 the bound is the point — Start is about to return an error and the process is
 about to exit, so it only has to be long enough for the handlers already in
 flight, not for a graceful stop.
+
+Running includes surviving the first moments. A broker may accept a consumer and
+refuse it only once it consumes, so Start watches the pools for
+WithPoolGroupStartupGrace, a second by default, and a consumer that stops in that
+time fails the start like a build failure does. PoolGroup.Done and PoolGroup.Err
+report one that stops later; the group's other pools keep running until its owner
+closes it.
 
 Most of what can go wrong is settled before any of it, though. NewPoolGroup
 copies, defaults, and validates every config, and rejects a duplicate topic —
@@ -338,6 +364,9 @@ jobs_pool_messages_dead_lettered and jobs_pool_messages_dropped — alert on
 both, each increment is a message nobody handled — jobs_pool_handler_panics,
 jobs_pool_dead_letter_failures, jobs_pool_consumer_errors, and the
 jobs_pool_in_flight up-down counter. Everything carries a topic attribute.
+jobs_pool_consumer_errors counts consumers that stopped and messages that could not
+be acknowledged; receives a consumer is retrying are the messagequeue package's
+messagequeue.receive_errors.
 
 Three distributions, and the difference between them is the point.
 jobs_pool_handler_latency_ms is one attempt, so it says how expensive the

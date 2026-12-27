@@ -48,17 +48,14 @@ func (m *mockMessagePublisher) Ping(ctx context.Context) *redis.StatusCmd {
 	return m.pingFunc(ctx)
 }
 
-func buildRedisBackedPublisher(t *testing.T, cfg *Config, topic string) messagequeue.Publisher {
+// publishedMessage reads back a recorded publish the way a consumer would.
+func publishedMessage(t *testing.T, call publishCall) messagequeue.Message {
 	t.Helper()
 
-	ctx := t.Context()
-	provider, err := NewRedisPublisherProvider(t.Context(), *cfg)
-	must.NoError(t, err)
+	framed, ok := call.message.([]byte)
+	must.True(t, ok)
 
-	publisher, err := provider.NewPublisher(ctx, topic)
-	must.NoError(t, err)
-
-	return publisher
+	return unframe(string(framed))
 }
 
 func Test_redisPublisher_Publish(T *testing.T) {
@@ -103,7 +100,7 @@ func Test_redisPublisher_Publish(T *testing.T) {
 
 		must.SliceLen(t, 1, mmp.publishArgs)
 		test.EqOp(t, actual.topic, mmp.publishArgs[0].channel)
-		test.Eq(t, any(fmt.Appendf(nil, `{"name":%q}`, t.Name())), mmp.publishArgs[0].message)
+		test.EqOp(t, fmt.Sprintf(`{"name":%q}`, t.Name()), string(publishedMessage(t, mmp.publishArgs[0]).Body))
 
 		// The publish opened and ended an observed operation with no recorded error.
 		op := obs.ObservedOperationWithKeys(t)
@@ -181,10 +178,10 @@ func Test_redisPublisher_Stop(T *testing.T) {
 	})
 }
 
-func Test_redisPublisher_Publish_ignoresPublishOptions(T *testing.T) {
+func Test_redisPublisher_Publish_options(T *testing.T) {
 	T.Parallel()
 
-	T.Run("publishes the same message with or without options", func(t *testing.T) {
+	T.Run("has no use for either key", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
@@ -213,14 +210,44 @@ func Test_redisPublisher_Publish_ignoresPublishOptions(T *testing.T) {
 		actual.PublishAsync(ctx, inputData, messagequeue.WithOrderingKey("account_123"))
 
 		// Redis pub/sub has nothing to carry either key on, so all three
-		// publishes reach it as the same channel and the same bytes. The options
+		// publishes reach it as the same channel and the same body. The options
 		// are accepted so a caller can pass one set to any backend, not because
 		// this one honors them.
 		must.SliceLen(t, 3, mmp.publishArgs)
 		for _, call := range mmp.publishArgs {
 			test.EqOp(t, actual.topic, call.channel)
-			test.Eq(t, mmp.publishArgs[0].message, call.message)
+
+			msg := publishedMessage(t, call)
+			test.Eq(t, publishedMessage(t, mmp.publishArgs[0]).Body, msg.Body)
+			test.EqOp(t, "", msg.OrderingKey)
 		}
+	})
+
+	T.Run("carries attributes, and an ID per publish", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewRedisPublisherProvider(t.Context(), Config{QueueAddresses: []string{t.Name()}})
+		must.NoError(t, err)
+
+		mmp := &mockMessagePublisher{
+			publishFunc: func(context.Context, string, any) *redis.IntCmd { return &redis.IntCmd{} },
+		}
+		provider.redisClient = mmp
+
+		publisher, err := provider.NewPublisher(t.Context(), t.Name())
+		must.NoError(t, err)
+
+		attributes := messagequeue.WithAttributes(map[string]string{"kind": "greeting"})
+		must.NoError(t, publisher.Publish(t.Context(), []byte("raw"), attributes))
+		publisher.PublishAsync(t.Context(), []byte("raw"), attributes)
+
+		must.SliceLen(t, 2, mmp.publishArgs)
+
+		first, second := publishedMessage(t, mmp.publishArgs[0]), publishedMessage(t, mmp.publishArgs[1])
+		test.EqOp(t, "raw", string(first.Body))
+		test.EqOp(t, "greeting", first.Attributes["kind"])
+		test.EqOp(t, "greeting", second.Attributes["kind"])
+		test.NotEqOp(t, first.ID, second.ID)
 	})
 }
 
@@ -262,7 +289,7 @@ func Test_redisPublisher_PublishAsync(T *testing.T) {
 
 		must.SliceLen(t, 1, mmp.publishArgs)
 		test.EqOp(t, actual.topic, mmp.publishArgs[0].channel)
-		test.Eq(t, any(fmt.Appendf(nil, `{"name":%q}`, t.Name())), mmp.publishArgs[0].message)
+		test.EqOp(t, fmt.Sprintf(`{"name":%q}`, t.Name()), string(publishedMessage(t, mmp.publishArgs[0]).Body))
 	})
 
 	T.Run("with error encoding value", func(t *testing.T) {
@@ -384,7 +411,7 @@ func Test_provideRedisPublisher(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		publisher, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), nil, nil, "test-topic")
+		publisher, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), nil, nil, "test-topic", nil)
 		must.NoError(t, err)
 		must.NotNil(t, publisher)
 	})
@@ -402,7 +429,7 @@ func Test_provideRedisPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t")
+		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
@@ -424,7 +451,7 @@ func Test_provideRedisPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t")
+		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
@@ -442,7 +469,7 @@ func Test_provideRedisPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t")
+		actual, err := provideRedisPublisher(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())

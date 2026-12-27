@@ -12,14 +12,15 @@ At-least-once. The consumer fetches a message, runs the handler, and only then
 commits the offset, so a crash between the two redelivers on restart. Handlers
 must be idempotent; see the idempotency package.
 
-A handler that returns an error halts the consume loop and returns, leaving the
-offset uncommitted. That is deliberate and it is specific to this provider:
+A handler that returns an error stops the consumer, and Consume returns that
+error, leaving the offset uncommitted. That is deliberate and it is specific to this provider:
 Kafka commits are cumulative by offset, so committing any later message would
 advance the group past the failed one and lose it. The redis, pubsub, and sqs
 consumers log the failure and continue with the next message; here, one bad
-message stops consumption of that topic until the process restarts or the group
-rebalances — at which point the same message is delivered again. A poison
-message will therefore loop unless the handler eventually decides to accept it.
+message stops consumption of that topic until the consumer is closed and another
+is built, or the group rebalances — at which point the same message is delivered
+again. A poison message will therefore loop unless the handler eventually decides
+to accept it.
 
 Publishes wait for acknowledgement from all in-sync replicas. The writer's batch
 timeout is lowered to 10ms because Publish is synchronous and typically carries
@@ -47,8 +48,11 @@ at random, so unkeyed traffic stays spread rather than piling onto whichever
 partition the empty key hashes to.
 
 Ordering survives to the consumer because Kafka assigns each partition to one
-member of a consumer group, and this package's consumer processes the messages
-it fetches one at a time. Two keys that hash to the same partition are ordered
+member of a consumer group, and this package's consumer never processes two
+messages of one partition at a time. messagequeue.WithConcurrency makes it work on
+that many partitions at once, so raising it past the number of partitions the
+consumer is assigned buys nothing. When a handler fails the messages other
+partitions have in hand are finished and committed first. Two keys that hash to the same partition are ordered
 against each other as well; that is a consequence of partitioning, not a
 guarantee, and a key that needs its own sequence needs nothing more than being
 its own key.
@@ -61,12 +65,16 @@ caller-supplied key.
 
 Constructing either provider does not touch the network; a bad broker list
 surfaces on the first publish or fetch. The publisher provider's Ping dials the
-first broker. Each consumer owns its reader and closes it when Consume exits, so
+first broker. Each consumer owns its reader, which joins the group as soon as the
+consumer is built, and closes it when Consume returns or the consumer is closed. So
 the consumer provider's Close has nothing to do.
 
+A message's attributes are its headers, and a repeated header keeps its last
+value. Its ID is "topic/partition/offset", because Kafka has none of its own.
+
 One consumer per topic per provider: a second NewConsumer for the same topic
-returns messagequeue.ErrConsumerAlreadyRegistered. Handing back the cached one
-would give this caller someone else's handler and, once a handler error has
-stopped that loop, a consumer that is permanently dead.
+returns messagequeue.ErrConsumerAlreadyRegistered until the first is closed.
+Handing back the cached one would give this caller someone else's handler.
+Stopping a publisher closes its writer and releases its topic likewise.
 */
 package kafka

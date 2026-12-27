@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
+	"net"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
-	"github.com/primandproper/primitives-go/v3/observability"
-	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqtest"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 	"github.com/primandproper/primitives-go/v3/random"
 	"github.com/primandproper/primitives-go/v3/testutils/containers"
@@ -28,7 +30,9 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 const pubsubEmulatorImage = "gcr.io/google.com/cloudsdktool/cloud-sdk:emulators"
@@ -77,10 +81,10 @@ func runWithContainerBackedPubSub(tb testing.TB, fn func(infra *pubsubTestInfra)
 
 // newPublisherProvider builds a PublisherProvider whose client talks to the
 // emulator, and closes it when the test ends.
-func (i *pubsubTestInfra) newPublisherProvider(t *testing.T) *PublisherProvider {
+func (i *pubsubTestInfra) newPublisherProvider(t *testing.T, opts ...Option) *PublisherProvider {
 	t.Helper()
 
-	provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: i.projectID}, emulatorClientOptions(i.endpoint))
+	provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: i.projectID}, append(opts, emulatorClientOptions(i.endpoint))...)
 	must.NoError(t, err)
 	must.NotNil(t, provider)
 	t.Cleanup(provider.Close)
@@ -90,10 +94,10 @@ func (i *pubsubTestInfra) newPublisherProvider(t *testing.T) *PublisherProvider 
 
 // newConsumerProvider builds a ConsumerProvider whose client talks to the
 // emulator, and closes it when the test ends.
-func (i *pubsubTestInfra) newConsumerProvider(t *testing.T) *ConsumerProvider {
+func (i *pubsubTestInfra) newConsumerProvider(t *testing.T, opts ...Option) *ConsumerProvider {
 	t.Helper()
 
-	provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: i.projectID}, emulatorClientOptions(i.endpoint))
+	provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: i.projectID}, append(opts, emulatorClientOptions(i.endpoint))...)
 	must.NoError(t, err)
 	must.NotNil(t, provider)
 	t.Cleanup(provider.Close)
@@ -119,6 +123,13 @@ func (i *pubsubTestInfra) newTopic(t *testing.T) string {
 	subscription, err := i.client.SubscriptionAdminClient.CreateSubscription(ctx, &pubsubpb.Subscription{
 		Name:  subscriptionNameForTopic(i.projectID, pubSubTopic.GetName()),
 		Topic: pubSubTopic.GetName(),
+		// Ordered delivery and the attempt count are both the subscription's to
+		// grant; the second comes with a dead-letter policy.
+		EnableMessageOrdering: true,
+		DeadLetterPolicy: &pubsubpb.DeadLetterPolicy{
+			DeadLetterTopic:     pubSubTopic.GetName(),
+			MaxDeliveryAttempts: 100,
+		},
 	})
 	must.NoError(t, err)
 	must.NotNil(t, subscription)
@@ -144,59 +155,104 @@ func TestSubscriptionNameForTopic(T *testing.T) {
 	})
 }
 
-func TestPubSubConsumer_Consume_nilErrorChannel(T *testing.T) {
+// recordingSubscriber is a Pub/Sub server that knows no subscriptions and records
+// which methods it was asked for.
+type recordingSubscriber struct {
+	pubsubpb.UnimplementedSubscriberServer
+
+	methods []string
+	mu      sync.Mutex
+}
+
+func (r *recordingSubscriber) record(method string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.methods = append(r.methods, method)
+}
+
+func (r *recordingSubscriber) called() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Clone(r.methods)
+}
+
+// start serves r and returns the options that point a provider at it.
+func (r *recordingSubscriber) start(t *testing.T) Option {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+
+	server := grpc.NewServer(
+		grpc.UnaryInterceptor(func(_ context.Context, _ any, info *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+			r.record(info.FullMethod)
+
+			return nil, status.Error(codes.PermissionDenied, "not allowed")
+		}),
+		grpc.StreamInterceptor(func(_ any, _ grpc.ServerStream, info *grpc.StreamServerInfo, _ grpc.StreamHandler) error {
+			r.record(info.FullMethod)
+
+			return status.Error(codes.NotFound, "no such subscription")
+		}),
+	)
+	pubsubpb.RegisterSubscriberServer(server, r)
+
+	go func() { _ = server.Serve(listener) }()
+
+	t.Cleanup(server.Stop)
+
+	return emulatorClientOptions(listener.Addr().String())
+}
+
+func TestPubSubConsumer_Consume(T *testing.T) {
 	T.Parallel()
 
-	T.Run("subscription lookup failure with nil errs channel does not hang", func(t *testing.T) {
+	T.Run("returns why the subscription cannot be consumed, without looking it up", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := t.Context()
+		server := &recordingSubscriber{}
 
-		// A lazy client pointed at an unroutable address; the cancelled context
-		// below makes GetSubscription fail before any dial occurs.
-		client, err := newClient(ctx, Config{ProjectID: "test-project"}, newOptions([]Option{offlineClientOptions()}))
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, server.start(t))
 		must.NoError(t, err)
-		t.Cleanup(func() { _ = client.Close() })
+		t.Cleanup(provider.Close)
 
-		consumer, err := buildPubSubConsumer(
-			loggingnoop.NewLogger(),
-			tracingnoop.NewTracerProvider(),
-			nil,
-			client,
-			"some-topic",
-			func(context.Context, []byte) error { return nil },
-		)
+		consumer, err := provider.NewConsumer(t.Context(), "mistyped", nil)
 		must.NoError(t, err)
 
-		cancelledCtx, cancel := context.WithCancel(ctx)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		err = consumer.Consume(ctx)
+		test.EqOp(t, codes.NotFound, status.Code(errors.Unwrap(err)))
+		test.ErrorContains(t, err, "projects/test-project/subscriptions/mistyped")
+
+		// GetSubscription needs a permission roles/pubsub.subscriber lacks.
+		must.SliceNotEmpty(t, server.called())
+		for _, method := range server.called() {
+			test.StrHasSuffix(t, "/StreamingPull", method)
+		}
+	})
+
+	T.Run("returns its context's error", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+		t.Cleanup(provider.Close)
+
+		consumer, err := provider.NewConsumer(t.Context(), "some-topic", nil)
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		done := make(chan struct{})
-		go func() {
-			consumer.Consume(cancelledCtx, nil)
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("Consume hung on subscription failure with a nil errs channel")
-		}
+		test.ErrorIs(t, consumer.Consume(ctx), context.Canceled)
 	})
 }
 
 func TestBuildPubSubConsumer(T *testing.T) {
 	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		handler := func(_ context.Context, _ []byte) error { return nil }
-
-		consumer, err := buildPubSubConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), nil, nil, "test-topic", handler)
-		must.NoError(t, err)
-		must.NotNil(t, consumer)
-	})
 
 	T.Run("returns error when NewInt64Counter fails", func(t *testing.T) {
 		t.Parallel()
@@ -207,7 +263,7 @@ func TestBuildPubSubConsumer(T *testing.T) {
 			},
 		}
 
-		actual, err := buildPubSubConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil)
+		actual, err := buildPubSubConsumer(loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", "s", nil, &messagequeue.ConsumerOptions{}, nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
@@ -255,6 +311,38 @@ func TestConsumerProvider_Close(T *testing.T) {
 func TestPubSubConsumerProvider_NewConsumer(T *testing.T) {
 	T.Parallel()
 
+	T.Run("rejects a second consumer for a topic, however it is spelled", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+		t.Cleanup(provider.Close)
+
+		first, err := provider.NewConsumer(t.Context(), "orders", nil)
+		must.NoError(t, err)
+
+		second, err := provider.NewConsumer(t.Context(), "projects/test-project/topics/orders", nil)
+		test.ErrorIs(t, err, messagequeue.ErrConsumerAlreadyRegistered)
+		test.Nil(t, second)
+
+		must.NoError(t, first.Close(t.Context()))
+
+		_, err = provider.NewConsumer(t.Context(), "orders", nil)
+		test.NoError(t, err)
+	})
+
+	T.Run("returns error for an invalid concurrency", func(t *testing.T) {
+		t.Parallel()
+
+		provider, err := NewPubSubConsumerProvider(t.Context(), Config{ProjectID: "test-project"}, offlineClientOptions())
+		must.NoError(t, err)
+		t.Cleanup(provider.Close)
+
+		consumer, err := provider.NewConsumer(t.Context(), "orders", nil, messagequeue.WithConcurrency(0))
+		test.Nil(t, consumer)
+		test.ErrorIs(t, err, messagequeue.ErrInvalidConcurrency)
+	})
+
 	T.Run("returns error for empty topic", func(t *testing.T) {
 		t.Parallel()
 
@@ -262,260 +350,35 @@ func TestPubSubConsumerProvider_NewConsumer(T *testing.T) {
 		must.NoError(t, err)
 		t.Cleanup(provider.Close)
 
-		consumer, err := provider.NewConsumer(t.Context(), "", func(_ context.Context, _ []byte) error { return nil })
+		consumer, err := provider.NewConsumer(t.Context(), "", func(context.Context, messagequeue.Message) error { return nil })
 		test.Nil(t, consumer)
 		test.ErrorIs(t, err, messagequeue.ErrEmptyTopicName)
 	})
 }
 
-// TestPubSub_Container holds every pubsub subtest that needs a real emulator
-// container. They all share one container so we pay the pull/start cost once
-// per package run, mirroring the qdrant/pgvector pattern. Each subtest creates
-// its own topic + subscription via infra.newTopic to stay isolated.
+// TestPubSub_Container holds every pubsub consumer subtest that needs a real
+// emulator container. They all share one container so we pay the pull/start cost
+// once per package run, mirroring the qdrant/pgvector pattern. Each subtest
+// creates its own topic + subscription via infra.newTopic to stay isolated.
 func TestPubSub_Container(T *testing.T) {
 	T.Parallel()
 
 	runWithContainerBackedPubSub(T, func(infra *pubsubTestInfra) {
-		T.Run("publisher publishes message", func(t *testing.T) {
-			t.Parallel()
+		mqtest.Run(T, &mqtest.Backend{
+			FirstAttempt: 1,
+			OrderingKeys: true,
+			Redelivers:   true,
+			NewTopic:     infra.newTopic,
+			Publishers: func(t *testing.T, tp tracing.Provider) messagequeue.PublisherProvider {
+				t.Helper()
 
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
+				return infra.newPublisherProvider(t, WithTracerProvider(tp))
+			},
+			Consumers: func(t *testing.T, tp tracing.Provider) messagequeue.ConsumerProvider {
+				t.Helper()
 
-			provider := infra.newPublisherProvider(t)
-
-			publisher, err := provider.NewPublisher(ctx, topicName)
-			must.NoError(t, err)
-			must.NotNil(t, publisher)
-
-			inputData := &struct {
-				Name string `json:"name"`
-			}{
-				Name: t.Name(),
-			}
-
-			test.NoError(t, publisher.Publish(ctx, inputData))
-		})
-
-		T.Run("consumer provider caches consumers for same topic", func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
-
-			provider := infra.newConsumerProvider(t)
-
-			handler := func(_ context.Context, _ []byte) error { return nil }
-
-			c1, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-			must.NotNil(t, c1)
-
-			c2, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-			test.True(t, c1 == c2)
-		})
-
-		T.Run("consumer receives published message", func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
-
-			var called atomic.Bool
-			handler := func(_ context.Context, _ []byte) error {
-				called.Store(true)
-				return nil
-			}
-
-			provider := infra.newConsumerProvider(t)
-			consumer, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-
-			// Seeded as buildPubSubConsumer seeds it: a consumer is bound to one
-			// topic, so the topic is stated once at construction.
-			obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: topicName})
-			consumer.(*pubSubConsumer).o11y = obs
-
-			messageData := []byte(`{"name":"test"}`)
-
-			errChan := make(chan error, 1)
-			done := make(chan struct{})
-			consumeCtx, stopConsuming := context.WithCancel(ctx)
-			defer stopConsuming()
-			go func() {
-				consumer.Consume(consumeCtx, errChan)
-				close(done)
-			}()
-
-			// Publish a message.
-			publisher := infra.client.Publisher(topicName)
-			result := publisher.Publish(ctx, &pubsub.Message{Data: messageData})
-			<-result.Ready()
-			_, err = result.Get(ctx)
-			must.NoError(t, err)
-
-			// Wait for handler to be called.
-			deadline := time.Now().Add(10 * time.Second)
-			for !called.Load() && time.Now().Before(deadline) {
-				time.Sleep(100 * time.Millisecond)
-			}
-			test.True(t, called.Load())
-
-			stopConsuming()
-			// Wait for Consume to return so the background message callback (and its
-			// deferred op.End) has completed before reading the recorded observations.
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatal("timed out waiting for Consume to return after stop signal")
-			}
-
-			select {
-			case err = <-errChan:
-				t.Fatalf("unexpected error: %v", err)
-			default:
-			}
-
-			op := obs.ObservedOperationWithData(t, map[string]any{
-				keys.TopicKey:  topicName,
-				keys.LengthKey: len(messageData),
-			})
-			test.SliceEmpty(t, op.Errors)
-		})
-
-		T.Run("consumer handler error is sent to error channel", func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
-
-			expectedErr := fmt.Errorf("handler failure")
-			handler := func(_ context.Context, _ []byte) error {
-				return expectedErr
-			}
-
-			provider := infra.newConsumerProvider(t)
-			consumer, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-
-			// Seeded as buildPubSubConsumer seeds it: a consumer is bound to one
-			// topic, so the topic is stated once at construction.
-			obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: topicName})
-			consumer.(*pubSubConsumer).o11y = obs
-
-			messageData := []byte(`{"name":"test"}`)
-
-			errChan := make(chan error, 1)
-			done := make(chan struct{})
-			consumeCtx, stopConsuming := context.WithCancel(ctx)
-			defer stopConsuming()
-			go func() {
-				consumer.Consume(consumeCtx, errChan)
-				close(done)
-			}()
-
-			// Publish a message.
-			publisher := infra.client.Publisher(topicName)
-			result := publisher.Publish(ctx, &pubsub.Message{Data: messageData})
-			<-result.Ready()
-			_, err = result.Get(ctx)
-			must.NoError(t, err)
-
-			// Wait for the error to appear.
-			select {
-			case receivedErr := <-errChan:
-				test.ErrorIs(t, receivedErr, expectedErr)
-			case <-time.After(10 * time.Second):
-				t.Fatal("timed out waiting for handler error")
-			}
-
-			stopConsuming()
-			// Wait for Consume to return so the background message callback (and its
-			// deferred op.End) has completed before reading the recorded observations.
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatal("timed out waiting for Consume to return after stop signal")
-			}
-
-			op := obs.ObservedOperationWithData(t, map[string]any{
-				keys.TopicKey:  topicName,
-				keys.LengthKey: len(messageData),
-			})
-			must.SliceLen(t, 1, op.Errors)
-			test.ErrorIs(t, op.Errors[0], expectedErr)
-		})
-
-		T.Run("consumer stops when stop channel is signaled", func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
-
-			handler := func(_ context.Context, _ []byte) error { return nil }
-
-			provider := infra.newConsumerProvider(t)
-			consumer, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-
-			errChan := make(chan error, 1)
-
-			done := make(chan struct{})
-			consumeCtx, stopConsuming := context.WithCancel(ctx)
-			defer stopConsuming()
-			go func() {
-				consumer.Consume(consumeCtx, errChan)
-				close(done)
-			}()
-
-			stopConsuming()
-
-			select {
-			case <-done:
-				// Consume returned, success.
-			case <-time.After(10 * time.Second):
-				t.Fatal("timed out waiting for Consume to return after stop signal")
-			}
-		})
-
-		T.Run("consumer with nil stop channel does not panic", func(t *testing.T) {
-			t.Parallel()
-
-			ctx := t.Context()
-			topicName := infra.newTopic(t)
-
-			var called atomic.Bool
-			handler := func(_ context.Context, _ []byte) error {
-				called.Store(true)
-				return nil
-			}
-
-			provider := infra.newConsumerProvider(t)
-			consumer, err := provider.NewConsumer(ctx, topicName, handler)
-			must.NoError(t, err)
-
-			errChan := make(chan error, 1)
-
-			// Pass nil stopChan — should create its own internally.
-			done := make(chan struct{})
-			go func() {
-				consumer.Consume(ctx, errChan)
-				close(done)
-			}()
-
-			// Publish a message to verify it still works.
-			publisher := infra.client.Publisher(topicName)
-			result := publisher.Publish(ctx, &pubsub.Message{Data: []byte(`{"name":"test"}`)})
-			<-result.Ready()
-			_, err = result.Get(ctx)
-			must.NoError(t, err)
-
-			deadline := time.Now().Add(10 * time.Second)
-			for !called.Load() && time.Now().Before(deadline) {
-				time.Sleep(100 * time.Millisecond)
-			}
-			test.True(t, called.Load())
+				return infra.newConsumerProvider(t, WithTracerProvider(tp))
+			},
 		})
 	})
 }

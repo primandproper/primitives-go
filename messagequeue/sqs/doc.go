@@ -25,14 +25,27 @@ The consumer long-polls: each receive waits up to 20 seconds for up to 10
 messages, which paces the loop without spinning. A receive that fails returns
 immediately, so those are backed off explicitly before retrying.
 
+Messages are handled one at a time unless messagequeue.WithConcurrency says
+otherwise, so the visibility timeout has to cover the handling of a whole batch,
+not of one message. Messages of one message group are never handled concurrently.
+
+# Bodies and attributes
+
+SQS carries text. Publishing a []byte that is not valid UTF-8 fails with
+ErrBodyNotText, because the SDK would otherwise replace the bytes it cannot
+represent; encode binary data first. SQS itself refuses an empty body and most
+control characters.
+
+A message may have ten attributes. Trace context takes one to three of them, and
+is left off when the caller's own leave no room.
+
 # FIFO queues
 
-A publish carries a body and a queue URL, plus whichever of the two FIFO fields
-the caller asked for: messagequeue.WithOrderingKey becomes MessageGroupId and
+A publish carries a body, attributes and a queue URL, plus whichever of the two
+FIFO fields the caller asked for: messagequeue.WithOrderingKey becomes MessageGroupId and
 messagequeue.WithDeduplicationKey becomes MessageDeduplicationId. Neither is
 sent when its option is absent — the SDK omits a nil field and sends a present,
-empty one — so a caller that names neither publishes exactly what this package
-published before, which is what a standard queue wants.
+empty one — which is what a standard queue wants.
 
 Publishing to a FIFO queue needs both fields resolved, and only one of them can
 be resolved here:
@@ -61,11 +74,11 @@ independent of handler failures.
 # Lifecycle
 
 The SQS client is a stateless HTTP client, so both providers' Close and the
-publisher's Ping are no-ops. A message that fails to send is reported to the
+publisher's Ping are no-ops, and stopping a publisher only releases its topic. A message that fails to send is reported to the
 caller; nothing here retries beyond what the AWS SDK does internally.
 
 One consumer per queue per provider: a second NewConsumer for the same queue URL
-returns messagequeue.ErrConsumerAlreadyRegistered rather than handing back the
-first caller's consumer wired to the first caller's handler.
+returns messagequeue.ErrConsumerAlreadyRegistered until the first is closed, rather
+than handing back the first caller's consumer wired to the first caller's handler.
 */
 package sqs

@@ -1,5 +1,7 @@
 package messagequeue
 
+import "maps"
+
 type (
 	// PublishOptions is the resolved form of the options given to a single
 	// Publish or PublishAsync call. Callers set it through the With functions;
@@ -10,6 +12,20 @@ type (
 	// is a property of the entity a message is about, and one publisher serves
 	// every entity on its topic.
 	PublishOptions struct {
+
+		// Attributes are headers carried beside the body, which a consumer reads
+		// as Message.Attributes. They are Kafka headers, Pub/Sub attributes and
+		// SQS message attributes. Redis pub/sub has nowhere to put them, so the
+		// redis provider frames the body with them; see its documentation.
+		//
+		// Names the propagator writes, "traceparent" usually among them, are
+		// overwritten with the publishing span's, so attributes copied from a
+		// consumed message onto a new one do not carry the old trace.
+		//
+		// Limits are the broker's, and exceeding one is the broker's error. The
+		// tightest are SQS's: ten attributes, none of them empty, with names
+		// limited to letters, digits, underscore, hyphen and period.
+		Attributes map[string]string
 		// OrderingKey names the sequence this message belongs to. Messages
 		// published with the same key are delivered in the order they were
 		// published; messages with different keys have no order relative to
@@ -105,4 +121,16 @@ func WithOrderingKey(key string) PublishOption {
 // deduplication. See PublishOptions.DeduplicationKey; only sqs honors it.
 func WithDeduplicationKey(key string) PublishOption {
 	return func(o *PublishOptions) { o.DeduplicationKey = key }
+}
+
+// WithAttributes adds headers to a message. Given more than once it accumulates,
+// the later value winning where a name repeats. The map is copied.
+func WithAttributes(attributes map[string]string) PublishOption {
+	return func(o *PublishOptions) {
+		if o.Attributes == nil {
+			o.Attributes = make(map[string]string, len(attributes))
+		}
+
+		maps.Copy(o.Attributes, attributes)
+	}
 }

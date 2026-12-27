@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/messagequeue"
@@ -18,8 +19,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type mockMessagePublisher struct {
@@ -139,6 +143,32 @@ func Test_sqsPublisher_Publish_fifoFields(T *testing.T) {
 		test.Nil(t, mmp.sent[0].MessageDeduplicationId)
 	})
 
+	T.Run("carries attributes as message attributes", func(t *testing.T) {
+		t.Parallel()
+
+		pub, mmp := buildPublisherWithMock(t)
+
+		must.NoError(t, pub.Publish(t.Context(), []byte("raw"), messagequeue.WithAttributes(map[string]string{"kind": "greeting"})))
+
+		must.SliceLen(t, 1, mmp.sent)
+		test.EqOp(t, "raw", *mmp.sent[0].MessageBody)
+
+		value, ok := mmp.sent[0].MessageAttributes["kind"]
+		must.True(t, ok)
+		test.EqOp(t, "String", *value.DataType)
+		test.EqOp(t, "greeting", *value.StringValue)
+	})
+
+	// The SDK would replace the bytes it cannot represent and report success.
+	T.Run("refuses a body SQS cannot carry", func(t *testing.T) {
+		t.Parallel()
+
+		pub, mmp := buildPublisherWithMock(t)
+
+		test.ErrorIs(t, pub.Publish(t.Context(), []byte{0xff, 0xfe}), ErrBodyNotText)
+		test.SliceEmpty(t, mmp.sent)
+	})
+
 	T.Run("PublishAsync forwards the options", func(t *testing.T) {
 		t.Parallel()
 
@@ -149,6 +179,46 @@ func Test_sqsPublisher_Publish_fifoFields(T *testing.T) {
 		must.SliceLen(t, 1, mmp.sent)
 		must.NotNil(t, mmp.sent[0].MessageGroupId)
 		test.EqOp(t, "account_123", *mmp.sent[0].MessageGroupId)
+	})
+}
+
+func Test_messageAttributes(T *testing.T) {
+	T.Parallel()
+
+	// Installed rather than passed because the global is what a service sets.
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+
+	traced := func(t *testing.T) context.Context {
+		t.Helper()
+
+		return trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2},
+		}))
+	}
+
+	attributes := func(n int) map[string]string {
+		m := make(map[string]string, n)
+		for i := range n {
+			m[strconv.Itoa(i)] = "x"
+		}
+
+		return m
+	}
+
+	T.Run("adds trace context while there is room", func(t *testing.T) {
+		t.Parallel()
+
+		actual := messageAttributes(traced(t), attributes(maxMessageAttributes-1))
+		test.MapLen(t, maxMessageAttributes, actual)
+		test.MapContainsKey(t, actual, "traceparent")
+	})
+
+	T.Run("leaves it off when the caller used every attribute", func(t *testing.T) {
+		t.Parallel()
+
+		actual := messageAttributes(traced(t), attributes(maxMessageAttributes))
+		test.MapLen(t, maxMessageAttributes, actual)
+		test.MapNotContainsKey(t, actual, "traceparent")
 	})
 }
 
@@ -413,7 +483,7 @@ func Test_provideSQSPublisher(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		publisher, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), nil, "test-topic")
+		publisher, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), nil, "test-topic", nil)
 		must.NoError(t, err)
 		must.NotNil(t, publisher)
 	})
@@ -431,7 +501,7 @@ func Test_provideSQSPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
@@ -453,7 +523,7 @@ func Test_provideSQSPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
@@ -471,7 +541,7 @@ func Test_provideSQSPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := provideSQSPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())

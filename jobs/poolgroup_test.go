@@ -39,6 +39,11 @@ type fakeBroker struct {
 	// the moment a later one fails.
 	failOn map[string]func() error
 
+	// stopWith makes the consumer of a named topic stop as soon as it starts,
+	// which is how a broker refuses a subscription it was never asked about
+	// until something consumed from it.
+	stopWith map[string]error
+
 	subscribed []string
 
 	mu sync.Mutex
@@ -49,14 +54,16 @@ type fakeBroker struct {
 // merely asked to stop.
 type fakeSubscription struct {
 	messages chan []byte
-	handler  messagequeue.ConsumerFunc
+	handler  messagequeue.Handler
 	stopped  chan struct{}
+	failure  chan error
 }
 
 func newFakeBroker() *fakeBroker {
 	return &fakeBroker{
-		topics: map[string]*fakeSubscription{},
-		failOn: map[string]func() error{},
+		topics:   map[string]*fakeSubscription{},
+		failOn:   map[string]func() error{},
+		stopWith: map[string]error{},
 	}
 }
 
@@ -81,7 +88,7 @@ func (b *fakeBroker) provider() messagequeue.ConsumerProvider {
 	}
 }
 
-func (b *fakeBroker) newConsumer(_ context.Context, topic string, handler messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+func (b *fakeBroker) newConsumer(_ context.Context, topic string, handler messagequeue.Handler, _ ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	b.mu.Lock()
 	fail := b.failOn[topic]
 	b.mu.Unlock()
@@ -101,25 +108,28 @@ func (b *fakeBroker) newConsumer(_ context.Context, topic string, handler messag
 		messages: make(chan []byte, 16),
 		handler:  handler,
 		stopped:  make(chan struct{}),
+		failure:  make(chan error, 1),
+	}
+	if err := b.stopWith[topic]; err != nil {
+		sub.failure <- err
 	}
 	b.topics[topic] = sub
 	b.subscribed = append(b.subscribed, topic)
 
 	return &messagequeuemock.ConsumerMock{
-		ConsumeFunc: func(ctx context.Context, errs chan<- error) {
+		CloseFunc: func(context.Context) error { return nil },
+		ConsumeFunc: func(ctx context.Context) error {
 			defer close(sub.stopped)
 
 			for {
 				select {
 				case <-ctx.Done():
-					return
-				case msg := <-sub.messages:
-					if err := sub.handler(ctx, msg); err != nil {
-						select {
-						case errs <- err:
-						default:
-						}
-					}
+					return ctx.Err()
+				case err := <-sub.failure:
+					return err
+				case body := <-sub.messages:
+					// Only a pool that is shutting down returns an error here.
+					_ = sub.handler(ctx, messagequeue.Message{Body: body})
 				}
 			}
 		},
@@ -597,6 +607,89 @@ func TestPoolGroup_Start(T *testing.T) {
 
 		must.NoError(t, group.Close(t.Context()))
 		test.ErrorIs(t, group.Start(t.Context()), jobs.ErrPoolGroupStarted)
+	})
+}
+
+func TestPoolGroup_ConsumerStops(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fails the start when a consumer stops at once", func(t *testing.T) {
+		t.Parallel()
+
+		broker := newFakeBroker()
+		broker.stopWith["invoices"] = errBroker
+
+		handled := make(chan string, 2)
+
+		group, err := jobs.NewPoolGroup(t.Context(), []jobs.PoolSpec{
+			groupSpec("orders", handled),
+			groupSpec("invoices", handled),
+		}, broker.provider(), jobs.WithPoolGroupStartupGrace(waitFor))
+		must.NoError(t, err)
+
+		err = group.Start(t.Context())
+		test.ErrorIs(t, err, jobs.ErrConsumerStopped)
+		test.ErrorIs(t, err, errBroker)
+		test.StrContains(t, err.Error(), "invoices")
+
+		// All or nothing: the healthy pool was taken back down.
+		broker.awaitStopped(t, "orders")
+		test.ErrorIs(t, group.Start(t.Context()), jobs.ErrPoolGroupStarted)
+	})
+
+	T.Run("fails the start with the default grace", func(t *testing.T) {
+		t.Parallel()
+
+		broker := newFakeBroker()
+		broker.stopWith["orders"] = errBroker
+
+		group, err := jobs.NewPoolGroup(t.Context(), []jobs.PoolSpec{
+			groupSpec("orders", make(chan string, 1)),
+		}, broker.provider())
+		must.NoError(t, err)
+
+		test.ErrorIs(t, group.Start(t.Context()), errBroker)
+	})
+
+	T.Run("reports a consumer that stops later", func(t *testing.T) {
+		t.Parallel()
+
+		broker := newFakeBroker()
+		handled := make(chan string, 2)
+
+		group, err := jobs.NewPoolGroup(t.Context(), []jobs.PoolSpec{
+			groupSpec("orders", handled),
+			groupSpec("invoices", handled),
+		}, broker.provider(), jobs.WithPoolGroupStartupGrace(0))
+		must.NoError(t, err)
+
+		must.NoError(t, group.Start(t.Context()))
+		closeGroup(t, group)
+		notYet(t, group.Done(), "the group stopping")
+
+		broker.subscription(t, "invoices").failure <- errBroker
+
+		recv(t, group.Done(), "the group reporting a stopped pool")
+		test.ErrorIs(t, group.Err(), errBroker)
+
+		// The other topic is still being drained, until the owner says stop.
+		broker.publish(t, "orders", "o-1")
+		test.EqOp(t, "orders:o-1", recv(t, handled, "the orders handler"))
+	})
+
+	T.Run("a closed group is done without an error", func(t *testing.T) {
+		t.Parallel()
+
+		group, err := jobs.NewPoolGroup(t.Context(), []jobs.PoolSpec{
+			groupSpec("orders", make(chan string, 1)),
+		}, newFakeBroker().provider(), jobs.WithPoolGroupStartupGrace(0))
+		must.NoError(t, err)
+
+		must.NoError(t, group.Start(t.Context()))
+		must.NoError(t, group.Close(t.Context()))
+
+		recv(t, group.Done(), "the group closing")
+		test.NoError(t, group.Err())
 	})
 }
 

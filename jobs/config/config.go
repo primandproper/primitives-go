@@ -66,7 +66,8 @@ func (cfg *PoolConfig) ValidateWithContext(ctx context.Context) error {
 }
 
 // NewPool builds a Pool from configuration, including the consumer it reads
-// from.
+// from. The Pool owns the provider behind that consumer, and closes it, and with
+// it the broker client, when its Run returns.
 //
 // Explicit options run after the config-derived ones, so a caller can still
 // override anything.
@@ -99,7 +100,7 @@ func NewPool(
 		return nil, errors.Wrap(err, "building jobs consumer provider")
 	}
 
-	var base []jobs.PoolOption
+	base := []jobs.PoolOption{jobs.WithPoolOwnedProvider()}
 	if logger != nil {
 		base = append(base, jobs.WithPoolLogger(logger))
 	}
@@ -110,7 +111,15 @@ func NewPool(
 		base = append(base, jobs.WithPoolMetricsProvider(metricsProvider))
 	}
 
-	return jobs.NewPool(ctx, &resolved.Pool, provider, handler, append(base, o.pool...)...)
+	pool, err := jobs.NewPool(ctx, &resolved.Pool, provider, handler, append(base, o.pool...)...)
+	if err != nil {
+		// No Pool took ownership, and the caller never sees the provider.
+		provider.Close()
+
+		return nil, err
+	}
+
+	return pool, nil
 }
 
 // SchedulerConfig assembles a jobs.Scheduler from environment configuration.
