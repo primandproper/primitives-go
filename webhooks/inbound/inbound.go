@@ -65,6 +65,12 @@ var (
 	// so it is refused at construction instead.
 	ErrNoSecret = platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "no webhook signing secret")
 
+	// ErrSecretUnavailable indicates a verifier built with WithSecretSource that
+	// could not read its current secret, or could not tell whether there is a
+	// previous one. It says nothing about the delivery, which may be authentic,
+	// so a Receiver answers it with 503 rather than 400.
+	ErrSecretUnavailable = platformerrors.New("webhook signing secret unavailable")
+
 	// ErrNilVerifier indicates NewReceiver called without one. There is no
 	// default: a receiver that published unverified bodies would be a public
 	// endpoint for injecting messages onto an internal topic.
@@ -116,8 +122,33 @@ type (
 		// Verify returns nil only if body was signed under a secret this
 		// verifier holds. It returns ErrInvalidSignature for anything that did
 		// not prove that, and ErrStaleSignature when the scheme carries a
-		// timestamp and the timestamp is outside tolerance.
+		// timestamp and the timestamp is outside tolerance. A verifier that
+		// reads its secret per call returns ErrSecretUnavailable when it cannot.
 		Verify(ctx context.Context, headers http.Header, body []byte) error
+	}
+
+	// DeliveryVerifier is a Verifier that can also re-verify a Delivery taken
+	// off a queue, however long it waited there. The verifiers whose schemes
+	// sign a timestamp implement it; the rest have no freshness to check, and
+	// Verify over the delivery's Headers and Body is already right for them.
+	//
+	// It is optional, so a consumer holding a Verifier asserts for it:
+	//
+	//	if dv, ok := verifier.(inbound.DeliveryVerifier); ok {
+	//		err = dv.VerifyDelivery(ctx, delivery)
+	//	} else {
+	//		err = verifier.Verify(ctx, delivery.Headers, delivery.Body)
+	//	}
+	DeliveryVerifier interface {
+		Verifier
+
+		// VerifyDelivery is Verify over the delivery's Headers and Body, with
+		// the signed timestamp compared to ReceivedAt rather than to now.
+		//
+		// ReceivedAt is not signed. Whoever can write to the queue can set it
+		// to match a captured signature, so this shows that the provider signed
+		// the body, and not that the delivery is a recent one.
+		VerifyDelivery(ctx context.Context, delivery *Delivery) error
 	}
 
 	// Delivery is the message a Receiver publishes for a verified webhook. It
@@ -133,7 +164,8 @@ type (
 	Delivery struct {
 		// ReceivedAt is when the receiver read the request, from its clock.
 		// It is the receiver's own observation, not a value from the provider,
-		// so a consumer can measure queue lag against it.
+		// so a consumer can measure queue lag against it, and a
+		// DeliveryVerifier checks the signed timestamp against it.
 		ReceivedAt time.Time `json:"receivedAt"`
 
 		// Headers carries the request's headers, minus credential headers and

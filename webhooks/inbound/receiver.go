@@ -181,7 +181,8 @@ func (r *Receiver) boundBody(next http.Handler) http.Handler {
 //     problem rather than a signature problem.
 //   - 503 for a failed publish. This is the case the design turns on: the
 //     receiver has not acked, so the delivery is still the provider's, and its
-//     retry is what covers the outage.
+//     retry is what covers the outage. A signing secret that could not be read
+//     is answered the same way, for the same reason.
 func (r *Receiver) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 	ctx, op := r.o11y.BeginCustom(req.Context(), serviceName+".receive")
 	defer op.End()
@@ -208,12 +209,16 @@ func (r *Receiver) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 	op.Set("webhook.body_bytes", len(body))
 
 	if err = r.verifier.Verify(ctx, req.Header, body); err != nil {
-		reason := "invalid_signature"
-		if errors.Is(err, ErrStaleSignature) {
+		reason, status := "invalid_signature", http.StatusBadRequest
+
+		switch {
+		case errors.Is(err, ErrSecretUnavailable):
+			reason, status = "secret_unavailable", http.StatusServiceUnavailable
+		case errors.Is(err, ErrStaleSignature):
 			reason = "stale_signature"
 		}
 
-		r.reject(ctx, res, op, err, reason, http.StatusBadRequest)
+		r.reject(ctx, res, op, err, reason, status)
 
 		return
 	}

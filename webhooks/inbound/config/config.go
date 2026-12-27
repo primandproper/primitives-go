@@ -40,6 +40,9 @@ const (
 	// not the Authorization header RevenueCat also offers; see
 	// inbound.RevenueCatSignatureHeader.
 	ProviderRevenueCat = "revenuecat"
+	// ProviderTwilio verifies Twilio's X-Twilio-Signature. It signs the webhook
+	// URL, so Config.PublicURL is required with it.
+	ProviderTwilio = "twilio"
 	// ProviderHMAC verifies a configurable single-header HMAC over the raw
 	// body, for providers this package does not name. It must be selected
 	// deliberately — it is never what an unrecognized provider falls back to.
@@ -48,7 +51,7 @@ const (
 
 // providers are every provider this package implements. Validation and the
 // dispatch switch both read it, so they cannot drift apart.
-var providers = []string{ProviderStripe, ProviderGitHub, ProviderRevenueCat, ProviderHMAC}
+var providers = []string{ProviderStripe, ProviderGitHub, ProviderRevenueCat, ProviderTwilio, ProviderHMAC}
 
 type (
 	// HMACConfig describes the generic single-header HMAC scheme. It is read
@@ -87,14 +90,24 @@ type (
 		HMAC HMACConfig `env:",init" envPrefix:"HMAC_" json:"hmac,omitzero" yaml:"hmac,omitempty"`
 
 		// Provider selects the signing scheme: "stripe", "github",
-		// "revenuecat", or "hmac".
+		// "revenuecat", "twilio", or "hmac".
 		Provider string `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
 
 		// Topic is the queue topic verified deliveries are published to.
 		// Required.
 		Topic string `env:"TOPIC" json:"topic,omitempty" yaml:"topic,omitempty"`
 
-		// Secret is the provider's webhook signing secret. Required.
+		// PublicURL is the webhook URL exactly as it is configured at the
+		// provider, query string included. Required for ProviderTwilio, which
+		// signs it, and read by no other; see inbound.NewTwilioVerifier.
+		PublicURL string `env:"PUBLIC_URL" json:"publicURL,omitempty" yaml:"publicURL,omitempty"`
+
+		// Secret is the provider's webhook signing secret. For Twilio it is the
+		// account's auth token. Required.
+		//
+		// inbound.WithSecretSource, passed through WithVerifierOptions, replaces
+		// this and AdditionalSecrets. Validation cannot see that option and
+		// still requires a value here, which is then never used.
 		//
 		// It is a config.Secret, as every credential in the module is, so that
 		// a config dump — a debug endpoint, a startup log line, an error
@@ -165,6 +178,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 			return nil
 		})),
 		validation.Field(&cfg.Topic, validation.Required),
+		validation.Field(&cfg.PublicURL, validation.When(normalize(cfg.Provider) == ProviderTwilio, validation.Required)),
 		validation.Field(&cfg.Secret, validation.Required),
 		validation.Field(&cfg.Tolerance, validation.Min(time.Duration(0))),
 		validation.Field(&cfg.MaxBodyBytes, validation.Min(int64(0))),
@@ -239,6 +253,13 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 		return v, nil
 	case ProviderRevenueCat:
 		v, verifierErr := inbound.NewRevenueCatVerifier(cfg.Secret.Reveal(), base...)
+		if verifierErr != nil {
+			return nil, verifierErr
+		}
+
+		return v, nil
+	case ProviderTwilio:
+		v, verifierErr := inbound.NewTwilioVerifier(cfg.Secret.Reveal(), cfg.PublicURL, base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}

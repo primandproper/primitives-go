@@ -76,7 +76,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `circuitbreaking`  | Circuit breaker                               | partitioned                           |
 | `retry`            | Retry with backoff                            | —                                     |
 | `idempotency`      | At-most-once effect for retried requests      | http, grpc (server + client)          |
-| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, generic HMAC          |
+| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, revenuecat, twilio, generic HMAC |
 
 ### Observability & operations
 | Package         | Purpose                              | Implementations                                    |

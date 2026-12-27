@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
 	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
@@ -98,9 +97,9 @@ type HMACScheme struct {
 
 // HMACVerifier verifies a single-header HMAC over the raw body.
 type HMACVerifier struct {
-	decode  func(string) ([]byte, error)
-	scheme  HMACScheme
-	hashers []hashing.Hasher
+	decode func(string) ([]byte, error)
+	keys   *signingKeys
+	scheme HMACScheme
 }
 
 var _ Verifier = (*HMACVerifier)(nil)
@@ -109,7 +108,7 @@ var _ Verifier = (*HMACVerifier)(nil)
 // is an HMAC-SHA-256 over the raw body, hex-encoded, prefixed "sha256=".
 //
 // The secret is the webhook secret configured on the repository, organization,
-// or app. Reads WithAdditionalSecrets.
+// or app. Reads WithAdditionalSecrets and WithSecretSource.
 func NewGitHubVerifier(secret string, opts ...VerifierOption) (*HMACVerifier, error) {
 	return NewHMACVerifier(&HMACScheme{
 		Provider: providerGitHub,
@@ -123,9 +122,10 @@ func NewGitHubVerifier(secret string, opts ...VerifierOption) (*HMACVerifier, er
 // NewHMACVerifier builds a Verifier for a provider that signs the raw body
 // under scheme.
 //
-// Reads WithAdditionalSecrets. The timestamp options do nothing here: a scheme
-// with no signed timestamp has no freshness to check, and pretending otherwise
-// by reading some unsigned header would check a value an attacker can edit.
+// Reads WithAdditionalSecrets and WithSecretSource. The timestamp options do
+// nothing here: a scheme with no signed timestamp has no freshness to check,
+// and pretending otherwise by reading some unsigned header would check a value
+// an attacker can edit.
 func NewHMACVerifier(scheme *HMACScheme, secret string, opts ...VerifierOption) (*HMACVerifier, error) {
 	if scheme == nil {
 		return nil, platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil HMAC scheme")
@@ -163,24 +163,19 @@ func NewHMACVerifier(scheme *HMACScheme, secret string, opts ...VerifierOption) 
 
 	cfg := newVerifierConfig(opts)
 
-	secrets := cfg.secretsWith(secret)
-	if len(secrets) == 0 {
-		return nil, ErrNoSecret
+	keys, err := cfg.signingKeys(secret, newHasher)
+	if err != nil {
+		return nil, err
 	}
 
-	hashers := make([]hashing.Hasher, 0, len(secrets))
-	for _, key := range secrets {
-		hashers = append(hashers, newHasher([]byte(key)))
-	}
-
-	return &HMACVerifier{decode: decode, scheme: s, hashers: hashers}, nil
+	return &HMACVerifier{decode: decode, scheme: s, keys: keys}, nil
 }
 
 // Provider returns the scheme's provider label.
 func (v *HMACVerifier) Provider() string { return v.scheme.Provider }
 
 // Verify checks the scheme's header against body.
-func (v *HMACVerifier) Verify(_ context.Context, headers http.Header, body []byte) error {
+func (v *HMACVerifier) Verify(ctx context.Context, headers http.Header, body []byte) error {
 	// A nil header bag reads as an absent header rather than a special case, which is what
 	// http.Header.Get already does.
 	presented := headers.Get(v.scheme.Header)
@@ -205,8 +200,13 @@ func (v *HMACVerifier) Verify(_ context.Context, headers http.Header, body []byt
 		return platformerrors.Wrapf(ErrInvalidSignature, "%s is not valid %s", v.scheme.Header, v.scheme.Encoding)
 	}
 
+	hashers, err := v.keys.hashers(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Every secret, without short-circuiting; see hmac.MatchesAny.
-	if !hmac.MatchesAny(v.hashers, body, candidate) {
+	if !hmac.MatchesAny(hashers, body, candidate) {
 		return ErrInvalidSignature
 	}
 
