@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/distributedlock"
@@ -111,6 +112,28 @@ func TestLocker_Acquire(T *testing.T) {
 
 		test.False(t, stillPresent)
 		test.EqOp(t, 1, mapLen)
+	})
+}
+
+func TestLocker_Release(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a lapsed lock is the caller's to report", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			l, obs := newRecordingLocker(t)
+
+			held, err := l.Acquire(t.Context(), "k", time.Second)
+			must.NoError(t, err)
+
+			time.Sleep(2 * time.Second)
+			must.ErrorIs(t, held.Release(t.Context()), distributedlock.ErrLockNotHeld)
+
+			// Returned and traced, but not logged as an error.
+			op := obs.ObservedOperationWithData(t, map[string]any{lockHeldKey: false})
+			test.SliceEmpty(t, op.Errors)
+		})
 	})
 }
 

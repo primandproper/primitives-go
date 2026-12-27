@@ -26,7 +26,9 @@ type SchedulerConfig struct {
 	// construction rather than the first fire. Anything but UTC needs the
 	// zoneinfo database in the image.
 	Timezone string `env:"TIMEZONE" json:"timezone,omitempty" yaml:"timezone,omitempty"`
-	// DefaultLeaseTTL is the lease length for jobs that do not set their own.
+	// DefaultLeaseTTL is the least time a slot stays claimed for jobs that do
+	// not set their own LeaseTTL. An interval longer than this is claimed for
+	// longer; see Job.LeaseTTL.
 	DefaultLeaseTTL config.Duration `env:"DEFAULT_LEASE_TTL" json:"defaultLeaseTTL,omitempty" yaml:"defaultLeaseTTL,omitempty"`
 	// DefaultTimeout bounds one execution for jobs that do not set their own.
 	// Zero means no timeout.

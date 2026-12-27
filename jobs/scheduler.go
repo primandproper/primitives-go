@@ -30,8 +30,9 @@ const (
 	// DefaultLockKeyPrefix namespaces the scheduler's lock keys, so a job named
 	// "reconcile" cannot collide with an unrelated lock of the same name.
 	DefaultLockKeyPrefix = "jobs.scheduler."
-	// DefaultLeaseTTL is how long a run's lock is held when neither the job nor
-	// the config names a TTL.
+	// DefaultLeaseTTL is the least time a slot stays claimed when neither the
+	// job nor the config names a TTL. An interval longer than that is claimed for
+	// longer; see Job.LeaseTTL.
 	DefaultLeaseTTL = time.Minute
 	// DefaultTimezone is the zone cron schedules are read in when nothing else
 	// names one. It resolves without the zoneinfo database, which the images
@@ -46,14 +47,24 @@ const (
 	jobScheduleKey = "jobs.schedule"
 	jobRanKey      = "jobs.ran"
 	jobOverranKey  = "jobs.overran_interval"
+	jobSlotKey     = "jobs.slot"
+)
+
+const (
+	// slotSeparator divides a job's name from its slot in a lock key.
+	slotSeparator = "@"
+	// startSlotSuffix marks the slot of a calendar job's RunOnStart execution.
+	startSlotSuffix = "/start"
+	// maxLeaseMargin caps the allowance for clock skew in a derived lease.
+	maxLeaseMargin = time.Minute
 )
 
 // Job is one piece of periodic work. It is registered before the Scheduler runs
 // and executed on its own goroutine thereafter.
 type Job struct {
 	// Run is the work. It is given a context that carries the run's span and is
-	// canceled at Timeout; a job that ignores it cannot be interrupted, and
-	// will hold its lease past expiry.
+	// canceled at Timeout, or when Close gives up waiting; a job that ignores
+	// it cannot be interrupted.
 	Run func(ctx context.Context) error
 	// Schedule fires the job on a calendar rather than a stopwatch, for work
 	// that belongs at an hour rather than at a frequency. Exactly one of
@@ -61,10 +72,10 @@ type Job struct {
 	//
 	//	Schedule: jobs.MustCron("0 3 * * *")
 	//
-	// Every replica computes the same fire times from the same expression, so
-	// unlike Interval — whose ticker is phased by whenever each replica started
-	// — the fleet contends for the lease at the same instant and the lease only
-	// has to cover the run plus the clock skew between replicas.
+	// The fire time names the slot replicas compete for, so every replica has to
+	// compute the same ones. Cron's schedules do. A Schedule of the caller's own
+	// whose Next is relative to its argument, such as "an hour from now", gives
+	// each replica its own slots and runs the job once per replica.
 	//
 	// A cron schedule that named no zone of its own takes the Scheduler's
 	// SchedulerConfig.Timezone when it is registered, and UTC failing that.
@@ -74,19 +85,35 @@ type Job struct {
 	// an old replica and a new one run it concurrently during a rollout.
 	Name string
 	// Interval is how often the job fires. The first fire is one interval after
-	// Run unless RunOnStart is set. Exactly one of Interval and Schedule must
-	// be set.
+	// Run unless RunOnStart is set. Time is divided into slots of this length
+	// counted from the Unix epoch, and the fleet runs the job once in each, so
+	// every replica has to agree on it. Exactly one of Interval and Schedule
+	// must be set.
 	Interval time.Duration
 	// Timeout bounds one execution. Zero falls back to the Scheduler's
 	// DefaultTimeout, and zero there means no timeout.
 	Timeout time.Duration
-	// LeaseTTL is how long the run's lock is held. Zero falls back to the
-	// Scheduler's DefaultLeaseTTL. It must comfortably exceed the job's
-	// worst-case duration: the lease is not renewed while the job runs, so an
-	// overrun lets a second replica start the same job.
+	// LeaseTTL is how long a slot stays claimed, counted from when a replica
+	// takes it. The claim is not released when the run ends, so this is not a
+	// bound on the run; it is what stops a replica that reaches the slot later
+	// from running the job again.
+	//
+	// Zero derives it, and never to less than the Scheduler's DefaultLeaseTTL. An
+	// interval job's slot is claimed for the interval plus a margin for clock skew
+	// (the interval again, up to a minute). A Schedule's fire time is claimed for
+	// the margin alone, because replicas reach it together, and the claim
+	// RunOnStart makes for the whole wait until the next fire time plus the margin.
+	//
+	// For an interval job a value shorter than Interval is rejected. For a
+	// Schedule it has only to exceed the clock skew between replicas. It bounds
+	// the claim RunOnStart makes too, though, and a replica starting after that
+	// has lapsed runs the job again.
 	LeaseTTL time.Duration
 	// RunOnStart fires the job once when the Scheduler starts, instead of
-	// waiting a full interval or for the schedule's next fire time. Useful for
+	// waiting a full interval or for the schedule's next fire time. It is once
+	// for the fleet, not once per replica: an interval job claims the current
+	// slot, and a scheduled one claims the wait until the next fire time, so a
+	// replica starting after another has done so does not run it. Useful for
 	// work that should not be skipped by a deploy — a six-hour job on a service
 	// that deploys every four hours otherwise never runs, and neither does a
 	// nightly one on a service that never happens to be up at 03:00.
@@ -107,6 +134,8 @@ func (j *Job) validate(now time.Time) error {
 		return platformerrors.Wrapf(ErrInvalidJob, "job %q sets both an interval and a schedule", j.Name)
 	case j.Schedule == nil && j.Interval <= 0:
 		return platformerrors.Wrapf(ErrInvalidJob, "job %q has a non-positive interval", j.Name)
+	case j.LeaseTTL > 0 && j.LeaseTTL < j.Interval:
+		return platformerrors.Wrapf(ErrInvalidJob, "job %q has a lease TTL of %s, shorter than its interval of %s", j.Name, j.LeaseTTL, j.Interval)
 	}
 
 	if j.Schedule != nil && j.Schedule.Next(now).IsZero() {
@@ -116,17 +145,15 @@ func (j *Job) validate(now time.Time) error {
 	return nil
 }
 
-// Scheduler runs registered jobs on an interval or on a calendar, each
-// execution held under a distributed lock so that at most one replica runs a
-// given job per tick.
+// Scheduler runs registered jobs on an interval or on a calendar, each fire
+// claimed under a distributed lock so that at most one replica runs a given job
+// per slot. A slot is one fire time of a Schedule, or one Interval-long stretch
+// counted from the Unix epoch.
 //
-// At most one, not exactly one, and both halves matter. A tick whose lock is
-// already held is skipped rather than queued, so a job does not run on every
-// replica — and it also does not run at all if the holder is still working. The
-// lock is not renewed for the duration of a run either, so a job that outlives
-// its lease loses exclusivity while still executing and a second replica may
-// start it. Job.LeaseTTL is where that is sized; a job whose worst case
-// approaches its lease has no mutual exclusion left to rely on.
+// The claim is on the slot and not on the run. It is kept when the run ends,
+// whether the job succeeded or failed, and lapses on its own after the lease. So
+// a slot is run at most once, a failed slot is not retried by another replica,
+// and a run that outlasts its slot can overlap the next slot's run elsewhere.
 type Scheduler struct {
 	locker distributedlock.Locker
 	clock  clock.Clock
@@ -137,6 +164,10 @@ type Scheduler struct {
 	location *time.Location
 
 	jobs map[string]*Job
+
+	// runCtx is the root of every run's context. Close cancels it.
+	runCtx     context.Context
+	cancelRuns context.CancelFunc
 
 	stop chan struct{}
 	done chan struct{}
@@ -217,6 +248,8 @@ func NewScheduler(ctx context.Context, cfg *SchedulerConfig, locker distributedl
 	if err := s.buildInstruments(); err != nil {
 		return nil, err
 	}
+
+	s.runCtx, s.cancelRuns = context.WithCancel(context.Background())
 
 	return s, nil
 }
@@ -307,8 +340,8 @@ func (s *Scheduler) Register(jobs ...Job) error {
 // Run starts a goroutine per registered job and blocks until Close.
 //
 // Like Pool.Run it takes no context: a scheduler tied to a request- or
-// server-scoped context stops mid-job when that context is canceled, leaving
-// the lease held until it expires. The owner ends it explicitly with Close.
+// server-scoped context stops mid-job when that context is canceled, and the
+// slot it was working on stays claimed. The owner ends it explicitly with Close.
 func (s *Scheduler) Run() {
 	defer close(s.done)
 
@@ -317,11 +350,9 @@ func (s *Scheduler) Run() {
 	scheduled := slices.Collect(maps.Values(s.jobs))
 	s.mu.Unlock()
 
-	ctx := context.Background()
-
 	s.wg.Add(len(scheduled))
 	for _, job := range scheduled {
-		go s.runJob(ctx, job)
+		go s.runJob(s.runCtx, job)
 	}
 
 	s.o11y.Logger().WithValue("job_count", len(scheduled)).Info("job scheduler started")
@@ -334,8 +365,12 @@ func (s *Scheduler) Run() {
 // returns. Safe to call more than once, and only meaningful after Run — there
 // is nothing to stop before it, so Close would wait out its whole context.
 //
-// If ctx expires first the error is returned without waiting, so a job still
-// running holds its lease until it finishes or the lease expires.
+// If ctx expires first, the context of every running job is canceled and the
+// error is returned — but the goroutines are not waited on, so a job that
+// ignores its context may still be running when Close returns.
+//
+// Slots already claimed stay claimed, so a replica shutting down does not hand
+// its finished work to the next one. Close the Locker after the Scheduler.
 func (s *Scheduler) Close(ctx context.Context) error {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
@@ -344,8 +379,12 @@ func (s *Scheduler) Close(ctx context.Context) error {
 
 	select {
 	case <-s.done:
+		s.cancelRuns()
+
 		return nil
 	case <-ctx.Done():
+		s.cancelRuns()
+
 		return op.Error(ctx.Err(), "waiting for job scheduler to stop")
 	}
 }
@@ -364,52 +403,117 @@ func (s *Scheduler) runJob(ctx context.Context, job *Job) {
 	s.runPeriodic(ctx, job)
 }
 
-// runPeriodic owns one interval job's ticker.
+// runPeriodic owns one interval job's cadence: a fire every interval, phased by
+// when the Scheduler started.
 //
-// Ticks are not queued. clock.Ticker coalesces them the way *time.Ticker does,
-// so a job that overruns its interval simply fires again as soon as it
-// finishes, rather than accumulating a backlog it can never work off — which is
-// the behavior a periodic job wants and the reason overruns are counted rather
-// than compensated for.
+// Each fire is planned from the previous plan rather than read off a ticker, and
+// is claimed under the slot it was planned for. A replica whose phase sits next
+// to a slot boundary would otherwise land on either side of it from one tick to
+// the next, missing one slot and doubling up on another.
+//
+// Fires are not queued. A job that overruns its interval fires again as soon as
+// it finishes, once, rather than accumulating a backlog it can never work off —
+// which is the behavior a periodic job wants and the reason overruns are counted
+// rather than compensated for.
 func (s *Scheduler) runPeriodic(ctx context.Context, job *Job) {
-	// Started before the RunOnStart execution rather than after it, so the
-	// first interval is measured from the Scheduler starting rather than from
-	// whenever that execution happened to finish.
-	ticker := s.clock.NewTicker(job.Interval)
-	defer ticker.Stop()
+	// Taken before the RunOnStart execution rather than after it, so the first
+	// interval is measured from the Scheduler starting rather than from whenever
+	// that execution happened to finish. Round strips the monotonic reading:
+	// slots are wall-clock time, and the plan has to follow that clock.
+	planned := s.clock.Now().Round(0)
+	ttl := s.leaseTTL(job, intervalSlot(planned, job.Interval))
 
-	if job.RunOnStart && !s.startTick(ctx, job, job.Interval) {
+	if job.RunOnStart && !s.startTick(ctx, job, intervalSlot(planned, job.Interval)) {
 		return
 	}
 
 	for {
-		select {
-		case <-s.stop:
+		planned = nextFire(planned, s.clock.Now(), job.Interval)
+
+		if !s.waitUntil(planned.Sub(s.clock.Now())) {
 			return
-		case <-ticker.Chan():
-			s.tick(ctx, job, job.Interval)
 		}
 
-		// Rechecked after the run, so a job whose execution outlasted the stop
-		// signal does not start another one.
-		select {
-		case <-s.stop:
-			return
-		default:
+		at := planned
+		if now := s.clock.Now(); now.Sub(slotStart(planned, job.Interval)) >= ttl {
+			// Too late for the planned slot: a claim another replica made on it
+			// may have lapsed already, and taking it would run it twice.
+			at = now
 		}
+
+		s.tick(ctx, job, intervalSlot(at, job.Interval))
 	}
+}
+
+// slot is one stretch of a job's schedule, which the fleet runs the job once in.
+type slot struct {
+	// name identifies the slot in a lock key.
+	name string
+	// window is how long the job has before it is next due, or zero if it never
+	// is again. A run that outlasts it has overrun.
+	window time.Duration
+	// instant says replicas reach the slot together, give or take clock skew, and
+	// that one arriving later passes it by. True of a Schedule's fire times. The
+	// other slots are reached at any point in their window.
+	instant bool
+}
+
+// intervalSlot returns the interval-long slot t falls in.
+func intervalSlot(t time.Time, interval time.Duration) slot {
+	return slot{name: slotName(slotStart(t, interval)), window: interval}
+}
+
+// nextFire returns the fire that follows previous, keeping its phase. When more
+// than one has passed it is the latest of them, so the ones before it are
+// skipped rather than queued.
+func nextFire(previous, now time.Time, interval time.Duration) time.Time {
+	next := previous.Add(interval)
+
+	if behind := now.Sub(next); behind > 0 {
+		return next.Add(behind.Truncate(interval))
+	}
+
+	// Further ahead than the plan can put it means the clock was set back. Left
+	// alone the job would wait for the clock to catch up.
+	if ahead := next.Sub(now); ahead/2 > interval {
+		return next.Add(-ahead.Truncate(interval))
+	}
+
+	return next
+}
+
+// slotStart returns the start of the interval-long slot t falls in, counted from
+// the Unix epoch. time.Time.Truncate counts from year one instead, which puts
+// the boundaries somewhere else for an interval that does not divide a day.
+func slotStart(t time.Time, interval time.Duration) time.Time {
+	nanos := t.UnixNano()
+
+	return time.Unix(0, nanos-nanos%int64(interval))
+}
+
+// slotName renders the instant that identifies a slot for use in a lock key. It
+// is in UTC, so replicas in different zones spell it the same way.
+func slotName(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // runScheduled owns one calendar job's goroutine.
 //
 // The next fire time is recomputed from the clock after every run rather than
 // accumulated, so fire times that passed while a run was in progress are
-// skipped rather than queued — the same coalescing the interval path gets from
-// its ticker, and the reason a job that outruns its schedule is counted as an
+// skipped rather than queued — the same coalescing the interval path does, and
+// the reason a job that outruns its schedule is counted as an
 // overrun instead of being compensated for.
 func (s *Scheduler) runScheduled(ctx context.Context, job *Job) {
-	if job.RunOnStart && !s.startTick(ctx, job, job.window(s.clock.Now())) {
-		return
+	if job.RunOnStart {
+		now := s.clock.Now()
+
+		// Claimed under the fire it precedes, which is what replicas starting at
+		// different times agree on, and marked so as not to consume that fire.
+		start := slot{name: slotName(job.Schedule.Next(now)) + startSlotSuffix, window: job.window(now)}
+		if !s.startTick(ctx, job, start) {
+			return
+		}
 	}
 
 	for {
@@ -433,19 +537,34 @@ func (s *Scheduler) runScheduled(ctx context.Context, job *Job) {
 			return
 		}
 
-		s.tick(ctx, job, job.window(next))
+		fire := slot{name: slotName(next), window: job.window(next), instant: true}
+
+		if late := s.clock.Since(next); late >= s.leaseTTL(job, fire) {
+			// A claim another replica made on this fire time may have lapsed
+			// already, and taking it would run it twice. Logged because if no
+			// other replica was up, nobody runs it.
+			s.skippedCounter.Add(ctx, 1, metric.WithAttributes(attribute.String(jobNameKey, job.Name)))
+			s.o11y.Logger().WithValue(jobNameKey, job.Name).
+				WithValue(jobSlotKey, fire.name).
+				WithValue("late", late).
+				Error("reached a fire time too late to claim it safely, skipping it", nil)
+
+			continue
+		}
+
+		s.tick(ctx, job, fire)
 	}
 }
 
 // startTick performs the RunOnStart execution and reports whether the job
 // should carry on. Guarded, so a Scheduler that was closed before its
 // goroutines were scheduled does not fire a round of jobs on its way out.
-func (s *Scheduler) startTick(ctx context.Context, job *Job, window time.Duration) bool {
+func (s *Scheduler) startTick(ctx context.Context, job *Job, sl slot) bool {
 	select {
 	case <-s.stop:
 		return false
 	default:
-		s.tick(ctx, job, window)
+		s.tick(ctx, job, sl)
 
 		return true
 	}
@@ -456,13 +575,13 @@ func (s *Scheduler) startTick(ctx context.Context, job *Job, window time.Duratio
 //
 // A one-shot ticker rather than a timer, because clock.Clock exposes NewTicker
 // and not NewTimer: taking a single tick costs one receive and keeps both kinds
-// of job waiting on the same seam, so a test that injects a clock drives a
-// calendar job exactly the way it drives an interval one.
+// of job waiting on the seam a test injects a clock through.
 func (s *Scheduler) waitUntil(d time.Duration) bool {
 	if d <= 0 {
-		// Schedule.Next is documented to return a time strictly in the future,
-		// so this is a caller's implementation not doing that. It means "now",
-		// which is the one duration NewTicker panics on.
+		// Already due: an interval job that overran, or a caller's Schedule
+		// whose Next did not answer with a time in the future. NewTicker panics
+		// on a duration that is not positive. Stop is checked, so a job whose
+		// execution outlasted the stop signal does not start another one.
 		select {
 		case <-s.stop:
 			return false
@@ -478,6 +597,13 @@ func (s *Scheduler) waitUntil(d time.Duration) bool {
 	case <-s.stop:
 		return false
 	case <-ticker.Chan():
+	}
+
+	// Rechecked because select picks at random when both are ready.
+	select {
+	case <-s.stop:
+		return false
+	default:
 		return true
 	}
 }
@@ -497,28 +623,56 @@ func (j *Job) window(t time.Time) time.Duration {
 	return next.Sub(t)
 }
 
-// tick attempts one run, under the job's lease.
+// leaseTTL is how long a slot stays claimed: the job's own LeaseTTL, or else long
+// enough that no replica can reach the slot after the claim has lapsed, and never
+// less than the Scheduler's DefaultLeaseTTL.
 //
-// Acquire is used directly rather than distributedlock.ScopedLocker because the
-// TTL belongs to the job rather than to the Scheduler: a nightly compaction and
-// a one-minute health sweep want very different leases, and a ScopedLocker
-// carries a single TTL for every key it serves.
-//
-// A contended lock is not an error. It means another replica is running this
-// job right now, which is the whole point — the tick is skipped and counted.
-func (s *Scheduler) tick(ctx context.Context, job *Job, window time.Duration) {
-	key := s.cfg.LockKeyPrefix + job.Name
-	ttl := job.LeaseTTL
-	if ttl <= 0 {
-		ttl = s.cfg.DefaultLeaseTTL.Duration()
+// It is kept as short as that allows because a claim is not free. On the postgres
+// locker each outstanding one occupies a connection.
+func (s *Scheduler) leaseTTL(job *Job, sl slot) time.Duration {
+	if job.LeaseTTL > 0 {
+		return job.LeaseTTL
 	}
+
+	lease := min(sl.window, maxLeaseMargin)
+	if !sl.instant {
+		lease += sl.window
+	}
+
+	return max(s.cfg.DefaultLeaseTTL.Duration(), lease)
+}
+
+// acquire claims key, without a fencing token where the locker offers that: the
+// Scheduler has no use for one, every slot is a new key, and the redis locker
+// keeps a counter for good for each key it has fenced.
+func (s *Scheduler) acquire(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	if unfenced, ok := s.locker.(distributedlock.UnfencedLocker); ok {
+		return unfenced.AcquireUnfenced(ctx, key, ttl)
+	}
+
+	return s.locker.Acquire(ctx, key, ttl)
+}
+
+// tick claims one slot and, if that succeeds, runs the job for it.
+//
+// The Locker is used directly rather than distributedlock.ScopedLocker because a
+// claim outlives the run, which is the one thing a ScopedLocker exists to
+// prevent.
+//
+// A contended lock is not an error. It means a replica has already run this
+// slot, or is running it, which is the whole point — the tick is skipped and
+// counted.
+func (s *Scheduler) tick(ctx context.Context, job *Job, sl slot) {
+	key := s.cfg.LockKeyPrefix + job.Name + slotSeparator + sl.name
+	ttl := s.leaseTTL(job, sl)
 
 	ctx, op := s.o11y.BeginCustom(ctx, "scheduled_job")
 	defer op.End()
 
 	op.SetValues(map[string]any{
 		jobNameKey:      job.Name,
-		jobIntervalKey:  window,
+		jobIntervalKey:  sl.window,
+		jobSlotKey:      sl.name,
 		keys.LockKeyKey: key,
 		keys.LockTTLKey: ttl,
 	})
@@ -531,7 +685,7 @@ func (s *Scheduler) tick(ctx context.Context, job *Job, window time.Duration) {
 
 	attrs := metric.WithAttributes(attribute.String(jobNameKey, job.Name))
 
-	lock, err := s.locker.Acquire(ctx, key, ttl)
+	lock, err := s.acquire(ctx, key, ttl)
 	if err != nil {
 		if stderrors.Is(err, distributedlock.ErrLockNotAcquired) {
 			s.skippedCounter.Add(ctx, 1, attrs)
@@ -541,45 +695,63 @@ func (s *Scheduler) tick(ctx context.Context, job *Job, window time.Duration) {
 		}
 
 		s.lockErrCounter.Add(ctx, 1, attrs)
-		op.Acknowledge(err, "acquiring lease for job %q", job.Name)
+		op.Acknowledge(err, "claiming slot %s of job %q", sl.name, job.Name)
 
 		return
 	}
 
 	op.Set(jobRanKey, true)
 
-	// Released on a context that cannot be canceled, so a Scheduler shutting
-	// down cannot strand the lease until its TTL expires.
-	defer func() {
-		releaseErr := lock.Release(context.WithoutCancel(ctx))
-		if releaseErr == nil {
-			return
-		}
+	//nolint:contextcheck // The release happens long after this tick, on purpose outside its context and its trace.
+	s.releaseWhenLapsed(lock, ttl, job, attrs)
 
-		if stderrors.Is(releaseErr, distributedlock.ErrLockNotHeld) {
-			// The lease expired while the job was still running, so another
-			// replica may have started the same job. This is the failure the
-			// package is most likely to actually meet, and the signal that a
-			// job has outgrown its LeaseTTL.
-			s.leaseExpiredCounter.Add(ctx, 1, attrs)
-			op.Acknowledge(releaseErr, "lease for job %q expired before it finished: it may have run twice", job.Name)
+	claimed := s.clock.Now()
 
-			return
-		}
+	s.execute(ctx, op, job, attrs, sl.window)
 
-		s.lockErrCounter.Add(ctx, 1, attrs)
-		op.Acknowledge(releaseErr, "releasing lease for job %q", job.Name)
-	}()
-
-	s.execute(ctx, op, job, attrs, window)
+	// An instant slot is exempt: a replica that reaches one after the claim could
+	// have lapsed leaves it alone, so there the claim need not outlast the run.
+	if held := s.clock.Since(claimed); held > ttl && !sl.instant {
+		// The claim lapsed while the job was still running, so a replica that was
+		// late to this slot could have taken it as well.
+		s.leaseExpiredCounter.Add(ctx, 1, attrs)
+		op.Acknowledge(distributedlock.ErrLockNotHeld, "job %q ran for %s and outlived its %s claim on the slot: it may have run twice", job.Name, held, ttl)
+	}
 }
 
-// execute runs the job once and records the outcome. A failure is not retried:
-// the next tick is the retry, and a job that cannot tolerate waiting one
-// interval wants a shorter interval rather than an inner retry loop.
+// releaseWhenLapsed gives the lock handle back once its TTL has passed, and not
+// before: until then the claim is what keeps the slot from being run again. It
+// takes over the handle, which the caller must not use afterwards.
+//
+// A backend that expires keys itself has nothing left to release by then and
+// says ErrLockNotHeld. The postgres locker's TTL is advisory, though: without
+// this its lock, and the pooled connection pinned under it, would be kept until
+// the Locker closed.
+//
+// This is a runtime timer rather than one of s.clock's tickers because it
+// follows the lock backend's expiry, which an injected clock does not move.
+func (s *Scheduler) releaseWhenLapsed(lock distributedlock.Lock, ttl time.Duration, job *Job, attrs metric.MeasurementOption) {
+	time.AfterFunc(ttl, func() {
+		// Not runCtx, which Close cancels: the connection has to come back anyway.
+		ctx, op := s.o11y.BeginCustom(context.Background(), "release_lapsed_claim")
+		defer op.End()
+
+		op.Set(jobNameKey, job.Name)
+
+		if err := lock.Release(ctx); err != nil && !stderrors.Is(err, distributedlock.ErrLockNotHeld) {
+			s.lockErrCounter.Add(ctx, 1, attrs)
+			op.Acknowledge(err, "releasing lapsed claim for job %q", job.Name)
+		}
+	})
+}
+
+// execute runs the job once and records the outcome. A failure is not retried
+// here or on another replica, because the slot stays claimed: the next slot is
+// the Scheduler's only retry, and a job that cannot wait for it retries inside
+// its own Run.
 //
 // The run gets a span of its own, nested inside the tick's. The tick span
-// covers acquire-run-release, so without this split a job that is slow and a
+// covers claiming the slot as well, so without this split a job that is slow and a
 // lock backend that is slow look identical on a trace — and they call for
 // opposite responses.
 func (s *Scheduler) execute(ctx context.Context, op observability.Operation, job *Job, attrs metric.MeasurementOption, window time.Duration) {

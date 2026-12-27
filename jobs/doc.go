@@ -128,7 +128,7 @@ starts its groups before Service.Run and closes them after it.
 
 # Periodic jobs
 
-Scheduler runs registered jobs on an interval, each execution held under a
+Scheduler runs registered jobs on an interval, each fire claimed under a
 distributedlock lease:
 
 	scheduler, err := jobs.NewScheduler(ctx, &jobs.SchedulerConfig{}, locker)
@@ -139,7 +139,6 @@ distributedlock lease:
 	if err = scheduler.Register(jobs.Job{
 		Name:     "reconcile-balances",
 		Interval: 5 * time.Minute,
-		LeaseTTL: 2 * time.Minute,
 		Run:      reconcileBalances,
 	}); err != nil {
 		return err
@@ -148,9 +147,11 @@ distributedlock lease:
 	go scheduler.Run()
 	defer func() { _ = scheduler.Close(shutdownCtx) }()
 
-Every replica ticks; the one that wins the lock runs the job and the rest skip.
-A contended lock is therefore not an error — it is the mechanism working — and
-is counted separately as jobs_scheduler_skipped.
+Every replica ticks; the first to claim the slot runs the job and the rest skip.
+A slot is one interval-long stretch of time counted from the Unix epoch, so
+replicas agree on where each begins no matter when they started. A contended
+lock is therefore not an error — it is the mechanism working — and is counted
+separately as jobs_scheduler_skipped.
 
 # Calendars
 
@@ -161,7 +162,6 @@ Register rather than resolved by precedence:
 	if err = scheduler.Register(jobs.Job{
 		Name:     "compact-audit-log",
 		Schedule: jobs.MustCron("0 3 * * *"),
-		LeaseTTL: 30 * time.Minute,
 		Run:      compactAuditLog,
 	}); err != nil {
 		return err
@@ -173,12 +173,15 @@ read from a table, one that stops after a date, or one that skips holidays is a
 Next away — and any robfig/cron Schedule satisfies it as-is, for a caller that
 wants seconds-resolution specs or the non-standard field extensions.
 
-The two shapes differ in more than notation. An interval job's ticker is phased
-by whenever its replica started, so a fleet's ticks are scattered across the
-interval and the lease has to cover that scatter to keep the job from running
-more than once per period. Every replica computes the same fire times from the
-same expression, so a calendar job's fleet contends at the same instant and the
-lease only has to cover the run plus the clock skew between replicas.
+The two shapes differ in more than notation. An interval job's fires are phased
+by whenever its replica started, so a fleet reaches each slot at scattered times
+and whichever replica gets there first runs it. A calendar job's slot is the fire
+time itself, which every replica computes from the same expression, so its fleet
+contends at the same instant, give or take clock skew. That puts a requirement
+on a Schedule of the caller's own: Next has to give every replica the same
+instants. One that answers "an hour from now" gives each its own, and the job
+runs once per replica. "@every" passed to Cron is counted from the Unix epoch
+for that reason; robfig/cron's own ConstantDelaySchedule is not.
 
 # Which zone a calendar job runs in
 
@@ -219,8 +222,9 @@ function of the calendar:
   - On the spring-forward day an hour does not exist, and a job scheduled inside
     it does not run at all that day.
   - On the fall-back day an hour happens twice, and a job scheduled inside it
-    runs twice, an hour apart. The lease does not prevent this — it was released
-    an hour earlier — so a job that must not run twice a year wants UTC.
+    runs twice, an hour apart. The lease does not prevent this — they are two
+    fire times, and so two slots — so a job that must not run twice a year wants
+    UTC.
 
 That is the problem this package spent v8.0 declining to have, and it is worth
 being deliberate about which side of it a given job wants. Any zone but UTC also
@@ -235,8 +239,9 @@ fire times.
 
 There is no catch-up. Fire times that pass while the process is down, or while
 a previous run of the same job is still going, are skipped rather than queued —
-the same coalescing the interval path gets from its ticker. RunOnStart is the
-escape hatch for work a deploy must not skip.
+the same coalescing the interval path does. RunOnStart is the escape hatch for
+work a deploy must not skip. It too runs once for the fleet: once per slot for an
+interval job, and once per wait between fire times for a calendar one.
 
 A schedule that will never fire — "0 0 30 2 *" parses cleanly and never comes
 true — is rejected at Register, because the alternative is a job nobody notices
@@ -244,11 +249,55 @@ never ran.
 
 # Leases and overruns
 
-The lease is not renewed while a job runs, so LeaseTTL must comfortably exceed
-the job's worst-case duration. When it does not, Release reports
-ErrLockNotHeld, the run is counted in jobs_scheduler_leases_expired, and it is
-logged at error level — because by then a second replica may have started the
-same job. That counter is the one to alert on.
+The lock is on the slot, not on the run. Its key is the job's name and the slot,
+and it is not released when the run ends: it is left to lapse, so a replica that
+reaches the slot later finds it taken.
+
+LeaseTTL is how long a slot stays claimed, and so has to outlive the last replica
+to reach the slot. Left unset it is derived, and is never less than
+DefaultLeaseTTL:
+
+  - An interval job's slot can be reached at any point in it, so it is claimed for
+    the interval plus a margin for clock skew: the interval again, up to a minute.
+    A LeaseTTL shorter than the interval is rejected at Register. One of exactly
+    the interval leaves no margin.
+  - A calendar job's fire time is reached by every replica at once, so it is
+    claimed for the margin alone. A replica held up for longer than that, by a
+    suspended host for instance, skips the fire time and logs an error, because by
+    then it cannot tell whether another replica ran it.
+  - The claim RunOnStart makes for a calendar job is reached whenever a replica
+    starts, so it lasts until the next fire time, plus the margin.
+
+A job that fails keeps its slot. No other replica retries it within the slot, and
+the next slot is the Scheduler's only retry. A job that cannot wait that long
+retries inside its own Run, with the retry package.
+
+Because the lock is not on the run, a run that outlasts its slot can overlap the
+next slot's run on another replica. Set Timeout below the interval where that
+matters, or hold a distributedlock.ScopedLocker inside Run. An interval or
+RunOnStart run that outlasts the claim as well is counted in
+jobs_scheduler_leases_expired and logged at error level, because by then a
+replica that was late to the slot could have started the same job.
+
+Claims are not free on the postgres locker. Each pins one pooled connection until
+it lapses, on the replica that made it:
+
+  - An interval job holds at least one in steady state, and two while its claims
+    overlap by the margin. A frequent one holds about LeaseTTL divided by the
+    interval, rounded up: a ten-second job on the default lease holds six or
+    seven, which is the whole of a default-sized pool.
+  - A calendar job holds one for about a minute after each fire time it wins. With
+    RunOnStart it also holds one from startup until the next fire time.
+
+A full pool does not look like a failure. The locker waits for a connection, five
+seconds by default, and then reports the lock as contended, so the tick is counted
+in jobs_scheduler_skipped although no replica may have run the slot. The sign of it
+is skips that keep coming while the fleet's jobs_scheduler_runs falls short of one
+per slot. Give the locker a database client of its own, sized for this, and set
+LeaseTTL on jobs more frequent than a minute.
+
+The postgres locker's claims also end with the process, or when its Locker closes,
+so a slot can be run again by another replica after a restart.
 
 Ticks are not queued. A job that overruns fires again as soon as it finishes
 rather than accumulating a backlog it can never work off; the overrun is
@@ -256,11 +305,11 @@ counted. Overrunning means outlasting the headroom to the next fire, which for
 an interval job is the interval and for a calendar job varies with the calendar
 — a job at "0 9 * * 1-5" has three days of it on Friday night and one on Monday.
 
-A failed run is not retried either — the next tick is the retry, and a job that
-cannot wait one interval wants a shorter interval, not an inner retry loop.
+Close waits for running jobs until its context expires, and then cancels theirs.
+Neither gives a claimed slot back.
 
-The Scheduler is in-process: a job's function runs on the replica that won the
-lease. Enqueueing onto messagequeue and letting a Pool execute it is the more
+The Scheduler is in-process: a job's function runs on the replica that claimed
+the slot. Enqueueing onto messagequeue and letting a Pool execute it is the more
 robust arrangement and considerably more machinery; it is also still available,
 because a Job.Run that publishes a message is three lines.
 
@@ -315,7 +364,8 @@ jobs_scheduler_leases_expired, jobs_scheduler_overruns, and
 jobs_scheduler_run_latency_ms, each carrying the job name. Runs and skips
 together are the fleet's tick count; runs alone are what actually happened.
 
-A tick is traced whether or not it ran, and carries jobs.ran to say which —
+A tick is traced whether or not it ran, and carries jobs.slot to say which slot
+it was for and jobs.ran to say whether it ran it —
 "did this replica decline, or did nobody run it" is the question a missed job
 actually raises. A calendar job's tick also carries jobs.schedule, the
 expression as written, so the trace answers "when was this supposed to run"

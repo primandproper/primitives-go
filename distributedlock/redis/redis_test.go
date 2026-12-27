@@ -81,7 +81,7 @@ type fakeRedisClient struct {
 }
 
 func (f *fakeRedisClient) Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd {
-	if script == acquireScript {
+	if script == acquireScript || script == acquireUnfencedScript {
 		f.acquireKeys = keys
 		f.acquireArgs = args
 		cmd := redis.NewCmd(ctx)
@@ -354,6 +354,33 @@ func TestLocker_Acquire(T *testing.T) {
 		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
 		must.SliceNotEmpty(t, cb.CannotProceedCalls())
 		must.SliceNotEmpty(t, cb.SucceededCalls())
+	})
+}
+
+func TestLocker_AcquireUnfenced(T *testing.T) {
+	T.Parallel()
+
+	T.Run("names no counter and has no token", func(t *testing.T) {
+		t.Parallel()
+
+		fc := &fakeRedisClient{fence: 1}
+		l := newUnitLocker(t, fc, nil)
+
+		got, err := l.AcquireUnfenced(t.Context(), "k", time.Minute)
+		must.NoError(t, err)
+		test.EqOp(t, "k", got.Key())
+		test.EqOp(t, time.Minute, got.TTL())
+		test.EqOp(t, uint64(0), got.Token())
+		test.Eq(t, []string{"lock:k"}, fc.acquireKeys)
+	})
+
+	T.Run("contention", func(t *testing.T) {
+		t.Parallel()
+
+		l := newUnitLocker(t, &fakeRedisClient{}, nil)
+
+		_, err := l.AcquireUnfenced(t.Context(), "k", time.Minute)
+		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
 	})
 }
 
@@ -685,6 +712,38 @@ func TestRedisLocker_Container(T *testing.T) {
 		ttl, err := direct.TTL(ctx, "lock:"+key+":fence").Result()
 		must.NoError(t, err)
 		test.EqOp(t, time.Duration(-1), ttl)
+	})
+
+	T.Run("an unfenced lock excludes a fenced one and leaves nothing behind", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		key := "unfenced_" + identifiers.New()
+
+		l, err := NewRedisLocker(cfg, cbnoop.NewCircuitBreaker())
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = l.Close() })
+
+		direct := directRedisClient(t, cfg)
+		t.Cleanup(func() { _ = direct.Close() })
+
+		h, err := l.AcquireUnfenced(ctx, key, time.Minute)
+		must.NoError(t, err)
+
+		ttl, err := direct.PTTL(ctx, "lock:"+key).Result()
+		must.NoError(t, err)
+		test.Between(t, time.Duration(1), ttl, time.Minute)
+
+		_, err = l.AcquireUnfenced(ctx, key, time.Minute)
+		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+		_, err = l.Acquire(ctx, key, time.Minute)
+		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+
+		must.NoError(t, h.Refresh(ctx, time.Minute))
+		must.NoError(t, h.Release(ctx))
+
+		left, err := direct.Keys(ctx, "*"+key+"*").Result()
+		must.NoError(t, err)
+		test.SliceEmpty(t, left)
 	})
 
 	T.Run("a counter that cannot be incremented does not strand the lock", func(t *testing.T) {
