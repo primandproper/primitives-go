@@ -32,9 +32,10 @@ const (
 //
 // AccessSecretVersion returns the payload of the secret version with the given
 // full resource name (projects/{project}/secrets/{secret}/versions/{version}).
-// A version that does not exist, or that has no payload, is reported as an
-// error that errors.Is secrets.ErrSecretNotFound; every other error is returned
-// as the service reported it. Close releases the client.
+// A version that does not exist, or a response that carries no payload, is
+// reported as an error that errors.Is secrets.ErrSecretNotFound; every other
+// error is returned as the service reported it. A payload of zero bytes is an
+// empty value and a nil error. Close releases the client.
 type SecretVersionAccessor interface {
 	AccessSecretVersion(ctx context.Context, name string) ([]byte, error)
 	Close() error
@@ -115,6 +116,9 @@ func NewSecretSource(ctx context.Context, cfg *Config, client SecretVersionAcces
 	}, nil
 }
 
+// GetSecret returns the latest version of the named secret in the configured
+// project. A name beginning "projects/" is rejected with
+// secrets.ErrNameOutsideScope.
 func (g *SecretSource) GetSecret(ctx context.Context, name string) (string, error) {
 	ctx, op := g.o11y.Begin(ctx)
 	defer op.End()
@@ -123,10 +127,17 @@ func (g *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 
 	op.Set(keys.SecretNameKey, name)
 
+	resourceName, err := g.resolveName(name)
+	if err != nil {
+		g.errorCounter.Add(ctx, 1)
+
+		return "", op.Error(err, "resolving secret name %q", name)
+	}
+
 	// A missing secret arrives already carrying secrets.ErrSecretNotFound:
 	// that is SecretVersionAccessor's contract, and sdkClient is where the
-	// SDK's NOT_FOUND and an empty payload are translated into it.
-	data, err := g.client.AccessSecretVersion(ctx, g.resolveName(name))
+	// SDK's NOT_FOUND and a response with no payload are translated into it.
+	data, err := g.client.AccessSecretVersion(ctx, resourceName)
 	if err != nil {
 		g.errorCounter.Add(ctx, 1)
 
@@ -150,9 +161,10 @@ func (g *SecretSource) Shutdown(ctx context.Context) error {
 	return g.closing.Do(ctx, g.client.Close)
 }
 
-func (g *SecretSource) resolveName(name string) string {
+func (g *SecretSource) resolveName(name string) (string, error) {
 	if strings.HasPrefix(name, projectsPrefix) {
-		return name
+		return "", secrets.ErrNameOutsideScope
 	}
-	return fmt.Sprintf("projects/%s/secrets/%s/versions/%s", g.projectID, name, secretVersionLatest)
+
+	return fmt.Sprintf("projects/%s/secrets/%s/versions/%s", g.projectID, name, secretVersionLatest), nil
 }
