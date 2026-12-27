@@ -314,7 +314,7 @@ func TestNewDatabaseClient(T *testing.T) {
 		test.NoError(t, err)
 	})
 
-	T.Run("a config that opts out of query logging suppresses db.statement", func(t *testing.T) {
+	T.Run("a config that opts out of query logging suppresses db.query.text", func(t *testing.T) {
 		t.Parallel()
 
 		exampleConfig := &testClientConfig{
@@ -327,7 +327,7 @@ func TestNewDatabaseClient(T *testing.T) {
 		test.NoError(t, err)
 	})
 
-	T.Run("a config that opts into query logging keeps db.statement", func(t *testing.T) {
+	T.Run("a config that opts into query logging keeps db.query.text", func(t *testing.T) {
 		t.Parallel()
 
 		exampleConfig := &testClientConfig{
