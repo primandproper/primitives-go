@@ -294,8 +294,9 @@ func TestQueryFilterSchema_MarshalsBackToItself(t *testing.T) {
 // constant: a service that needs a bigger page than platform picked can have
 // one, and gets it in the document it publishes as well as in the clamp.
 //
-// It is the only test in this package that writes a package-level var, and so
-// the only one that does not call t.Parallel(). Every other test here reads
+// It and TestProperty_QueryFilter_NormalizeWithinCeiling are the only tests in
+// this package that write a package-level var, and so the only ones that do not
+// call t.Parallel(). Every other test here reads
 // MaxQueryFilterLimit, and the sequential phase — which finishes before any
 // parallel test resumes — is the only place a write to it is not a race. The
 // suite runs under -race, which is what keeps that claim honest.
@@ -394,6 +395,15 @@ func TestMaxQueryFilterLimit_Override(t *testing.T) {
 		MaxQueryFilterLimit = 10
 
 		test.EqOp(t, uint16(10), ClampResponseSize(1000))
+
+		// The default page size is over this ceiling, and is held to it too.
+		// Found by TestProperty_QueryFilter_NormalizeWithinCeiling.
+		normalized := &QueryFilter{}
+		must.NoError(t, normalized.Normalize())
+		must.NotNil(t, normalized.MaxResponseSize)
+		test.EqOp(t, uint16(10), *normalized.MaxResponseSize)
+		test.EqOp(t, uint16(10), *DefaultQueryFilter().MaxResponseSize)
+		test.EqOp(t, int32(10), ToSQLArgs(&QueryFilter{}).ResultLimit.Int32)
 
 		maximum, found := property(t, maxResponseSizeProperty)["maximum"].(float64)
 		must.True(t, found, must.Sprint("maxResponseSize has no maximum"))

@@ -299,9 +299,16 @@ type (
 // DefaultQueryFilter builds the default query filter.
 func DefaultQueryFilter() *QueryFilter {
 	return &QueryFilter{
-		MaxResponseSize: new(uint16(DefaultQueryFilterLimit)),
+		MaxResponseSize: new(defaultResponseSize()),
 		SortBy:          SortAscending,
 	}
+}
+
+// defaultResponseSize is the page size an absent one becomes:
+// DefaultQueryFilterLimit, held to the ceiling like any other, since a service
+// may set MaxQueryFilterLimit below it.
+func defaultResponseSize() uint16 {
+	return ClampResponseSize(DefaultQueryFilterLimit)
 }
 
 // AttachToLogger attaches a QueryFilter's values to a logging.Logger.
@@ -562,8 +569,8 @@ func ClampResponseSize(size uint64) uint16 {
 //
 // FromParams is the parser for one transport. This is the part that is not about
 // transport at all: an absent or zero page size becomes DefaultQueryFilterLimit,
-// an over-large one clamps to MaxQueryFilterLimit, and an absent sort direction
-// becomes SortAscending. A decoder for protobuf, a JSON body, or a tool call
+// that or an over-large one clamps to MaxQueryFilterLimit, and an absent sort
+// direction becomes SortAscending. A decoder for protobuf, a JSON body, or a tool call
 // reaches the same filter the HTTP path would have produced without restating
 // any of those numbers.
 //
@@ -583,7 +590,7 @@ func (qf *QueryFilter) Normalize() error {
 	}
 
 	if qf.MaxResponseSize == nil || *qf.MaxResponseSize == 0 {
-		qf.MaxResponseSize = new(uint16(DefaultQueryFilterLimit))
+		qf.MaxResponseSize = new(defaultResponseSize())
 	} else {
 		qf.MaxResponseSize = new(ClampResponseSize(uint64(*qf.MaxResponseSize)))
 	}
