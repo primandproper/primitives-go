@@ -17,6 +17,10 @@ import (
 
 const serviceName = "in_memory_distributed_lock"
 
+// lockHeldKey is set to false on the span of a release that found the lock
+// already gone.
+const lockHeldKey = "lock.held"
+
 var (
 	_ distributedlock.Locker = (*Locker)(nil)
 	_ distributedlock.Lock   = (*lock)(nil)
@@ -162,10 +166,10 @@ func (l *Locker) Close() error {
 // release is the internal release path called by lock handles. It runs under the
 // Locker's mutex and verifies the token still owns the key.
 //
-// It spans and times like Acquire does. Both siblings instrument this path; this
-// one counted the successes and recorded nothing else, so a release that failed
-// because the lock had already expired left no trace at all — which is the case
-// worth seeing, since it means someone else may already hold the key.
+// It spans and times like Acquire does. A lock that is no longer held is returned
+// to the caller and not logged, as in the redis and postgres providers: only the
+// caller knows whether it matters, and one that keeps a lock until it lapses
+// expects it. The span records it either way.
 func (l *Locker) release(ctx context.Context, key, token string) error {
 	ctx, op := l.o11y.BeginCustom(ctx, "release")
 	defer op.End()
@@ -182,7 +186,9 @@ func (l *Locker) release(ctx context.Context, key, token string) error {
 
 	current, ok := l.held[key]
 	if !ok || current.token != token || l.clock.Now().After(current.expires) {
-		return op.Error(distributedlock.ErrLockNotHeld, "releasing lock")
+		op.SpanOnly(lockHeldKey, false)
+
+		return distributedlock.ErrLockNotHeld
 	}
 	delete(l.held, key)
 	l.releaseCounter.Add(ctx, 1)

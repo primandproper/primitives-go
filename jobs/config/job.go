@@ -47,8 +47,8 @@ type JobConfig struct {
 	// DefaultTimeout.
 	Timeout config.Duration `env:"TIMEOUT" json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// LeaseTTL is how long a slot stays claimed after a replica takes it. Zero
-	// derives it from the length of the slot. It must be at least Interval on a
-	// job that has one. See jobs.Job.LeaseTTL.
+	// derives it. It must be at least Interval on a job that has one. See
+	// jobs.Job.LeaseTTL.
 	LeaseTTL config.Duration `env:"LEASE_TTL" json:"leaseTTL,omitempty" yaml:"leaseTTL,omitempty"`
 	// Disabled switches the job off. A disabled job is not validated, and Job
 	// does not consult it: the caller skips a disabled job rather than

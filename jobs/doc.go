@@ -253,11 +253,20 @@ The lock is on the slot, not on the run. Its key is the job's name and the slot,
 and it is not released when the run ends: it is left to lapse, so a replica that
 reaches the slot later finds it taken.
 
-LeaseTTL is how long a slot stays claimed, and so has to outlive the slot. Left
-unset it is derived: the length of the slot plus a margin for clock skew (the
-slot's length again, up to a minute), or DefaultLeaseTTL if that is longer. An
-interval job that sets one shorter than its interval is rejected at Register. One
-set to exactly the interval leaves no margin for skew.
+LeaseTTL is how long a slot stays claimed, and so has to outlive the last replica
+to reach the slot. Left unset it is derived, and is never less than
+DefaultLeaseTTL:
+
+  - An interval job's slot can be reached at any point in it, so it is claimed for
+    the interval plus a margin for clock skew: the interval again, up to a minute.
+    A LeaseTTL shorter than the interval is rejected at Register. One of exactly
+    the interval leaves no margin.
+  - A calendar job's fire time is reached by every replica at once, so it is
+    claimed for the margin alone. A replica held up for longer than that, by a
+    suspended host for instance, skips the fire time and logs an error, because by
+    then it cannot tell whether another replica ran it.
+  - The claim RunOnStart makes for a calendar job is reached whenever a replica
+    starts, so it lasts until the next fire time, plus the margin.
 
 A job that fails keeps its slot. No other replica retries it within the slot, and
 the next slot is the Scheduler's only retry. A job that cannot wait that long
@@ -265,26 +274,30 @@ retries inside its own Run, with the retry package.
 
 Because the lock is not on the run, a run that outlasts its slot can overlap the
 next slot's run on another replica. Set Timeout below the interval where that
-matters, or hold a distributedlock.ScopedLocker inside Run. A run that outlasts
-the claim as well is counted in jobs_scheduler_leases_expired and logged at error
-level, because by then a replica that was late to the slot could have started
-the same job.
+matters, or hold a distributedlock.ScopedLocker inside Run. An interval or
+RunOnStart run that outlasts the claim as well is counted in
+jobs_scheduler_leases_expired and logged at error level, because by then a
+replica that was late to the slot could have started the same job.
 
-Claims cost something on two of the lock providers:
+Claims are not free on the postgres locker. Each pins one pooled connection until
+it lapses, on the replica that made it:
 
-  - The postgres locker pins one pooled connection per claim until the claim
-    lapses, on the replica that made it. That is at least one per job in steady
-    state, and about LeaseTTL divided by the interval, rounded up, for a frequent
-    one: a ten-second job on the default lease holds six or seven, which is the
-    whole of a default-sized pool. Give the locker a database client of its own,
-    sized for this, and set LeaseTTL on jobs more frequent than a minute. Its
-    claims also end with the process, or when its Locker closes, so a slot can be
-    run again by another replica after a restart.
-  - The redis locker keeps a small fencing counter for every key it has ever
-    locked, and each slot is a new key. A job that runs every minute leaves about
-    half a million a year. Delete those matching the lock key prefix and ending
-    in ":fence" from time to time; the Scheduler does not use fencing tokens, so
-    nothing depends on the counters of slots that have passed.
+  - An interval job holds at least one in steady state, and two while its claims
+    overlap by the margin. A frequent one holds about LeaseTTL divided by the
+    interval, rounded up: a ten-second job on the default lease holds six or
+    seven, which is the whole of a default-sized pool.
+  - A calendar job holds one for about a minute after each fire time it wins. With
+    RunOnStart it also holds one from startup until the next fire time.
+
+A full pool does not look like a failure. The locker waits for a connection, five
+seconds by default, and then reports the lock as contended, so the tick is counted
+in jobs_scheduler_skipped although no replica may have run the slot. The sign of it
+is skips that keep coming while the fleet's jobs_scheduler_runs falls short of one
+per slot. Give the locker a database client of its own, sized for this, and set
+LeaseTTL on jobs more frequent than a minute.
+
+The postgres locker's claims also end with the process, or when its Locker closes,
+so a slot can be run again by another replica after a restart.
 
 Ticks are not queued. A job that overruns fires again as soon as it finishes
 rather than accumulating a backlog it can never work off; the overrun is

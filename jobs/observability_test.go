@@ -155,7 +155,7 @@ func newObservedScheduler(t *testing.T, locker distributedlock.Locker) (*Schedul
 func TestScheduler_observability(T *testing.T) {
 	T.Parallel()
 
-	const slot = "2026-03-07T12:00:00Z"
+	const slotKey = "2026-03-07T12:00:00Z"
 
 	job := Job{
 		Name:     "observed-job",
@@ -176,13 +176,13 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &job, slot, job.Interval)
+		scheduler.tick(t.Context(), &job, slot{name: slotKey, window: job.Interval})
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			jobNameKey:      job.Name,
 			jobIntervalKey:  job.Interval,
-			keys.LockKeyKey: DefaultLockKeyPrefix + job.Name + "@" + slot,
-			jobSlotKey:      slot,
+			keys.LockKeyKey: DefaultLockKeyPrefix + job.Name + "@" + slotKey,
+			jobSlotKey:      slotKey,
 			keys.LockTTLKey: job.LeaseTTL,
 			jobRanKey:       true,
 		})
@@ -198,7 +198,7 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &job, slot, job.Interval)
+		scheduler.tick(t.Context(), &job, slot{name: slotKey, window: job.Interval})
 
 		// "Did this replica decline, or did nobody run it" is the question a
 		// missed job raises, and only a traced skip can answer it.
@@ -229,7 +229,7 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &scheduled, slot, 24*time.Hour)
+		scheduler.tick(t.Context(), &scheduled, slot{name: slotKey, window: 24 * time.Hour, instant: true})
 
 		// The expression as written, so the trace answers "when is this
 		// supposed to run" without the reader deriving it from the window.
@@ -237,8 +237,8 @@ func TestScheduler_observability(T *testing.T) {
 			jobNameKey:      scheduled.Name,
 			jobScheduleKey:  spec,
 			jobIntervalKey:  24 * time.Hour,
-			keys.LockKeyKey: DefaultLockKeyPrefix + scheduled.Name + "@" + slot,
-			jobSlotKey:      slot,
+			keys.LockKeyKey: DefaultLockKeyPrefix + scheduled.Name + "@" + slotKey,
+			jobSlotKey:      slotKey,
 			keys.LockTTLKey: scheduled.LeaseTTL,
 			jobRanKey:       true,
 		})

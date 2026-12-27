@@ -46,6 +46,15 @@ redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
 return fence
 `
 
+// acquireUnfencedScript atomically takes the lock key and touches nothing else.
+// Returns 1, or 0 if the lock is already held.
+const acquireUnfencedScript = `
+if redis.call("SET", KEYS[1], ARGV[1], "NX", "PX", ARGV[2]) then
+    return 1
+end
+return 0
+`
+
 // releaseScript atomically deletes the lock key only if its current value matches
 // the supplied ownership token. Returns 1 on successful release, 0 if the caller
 // no longer owns the lock (expired, stolen, already released).
@@ -77,8 +86,9 @@ type redisClient interface {
 }
 
 var (
-	_ distributedlock.Locker = (*Locker)(nil)
-	_ distributedlock.Lock   = (*lock)(nil)
+	_ distributedlock.Locker         = (*Locker)(nil)
+	_ distributedlock.UnfencedLocker = (*Locker)(nil)
+	_ distributedlock.Lock           = (*lock)(nil)
 )
 
 type Locker struct {
@@ -160,6 +170,17 @@ func NewRedisLocker(
 
 // Acquire implements distributedlock.Locker.
 func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	return l.acquire(ctx, key, ttl, true)
+}
+
+// AcquireUnfenced implements distributedlock.UnfencedLocker. Unlike Acquire it
+// leaves nothing in Redis once the lock is released or expires.
+func (l *Locker) AcquireUnfenced(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	return l.acquire(ctx, key, ttl, false)
+}
+
+// acquire takes the lock, drawing a fencing token for it if fenced.
+func (l *Locker) acquire(ctx context.Context, key string, ttl time.Duration, fenced bool) (distributedlock.Lock, error) {
 	ctx, op := l.o11y.Begin(ctx,
 		observability.WithValue(keys.LockKeyKey, key),
 		observability.WithValue(keys.LockTTLKey, ttl),
@@ -182,7 +203,14 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 	fullKey := l.keyPrefix + key
 	// PX counts whole milliseconds and refuses zero.
 	ttlMillis := max(ttl.Milliseconds(), 1)
-	fence, err := l.client.Eval(ctx, acquireScript, []string{fullKey, fenceKey(fullKey, l.isCluster)}, token, ttlMillis).Uint64()
+
+	script, scriptKeys := acquireUnfencedScript, []string{fullKey}
+	if fenced {
+		script, scriptKeys = acquireScript, []string{fullKey, fenceKey(fullKey, l.isCluster)}
+	}
+
+	// Either script answers 0 when the lock is already held.
+	fence, err := l.client.Eval(ctx, script, scriptKeys, token, ttlMillis).Uint64()
 	if err != nil {
 		l.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(l.circuitBreaker, err)
@@ -193,6 +221,11 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 		l.contendCounter.Add(ctx, 1)
 		l.circuitBreaker.Succeeded()
 		return nil, distributedlock.ErrLockNotAcquired
+	}
+
+	if !fenced {
+		// The script's 1 says the lock was taken. It is not a token.
+		fence = 0
 	}
 
 	l.acquireCounter.Add(ctx, 1)

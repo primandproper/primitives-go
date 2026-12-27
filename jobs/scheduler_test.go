@@ -1223,6 +1223,63 @@ func TestScheduler_Leasing(T *testing.T) {
 		})
 	}
 
+	T.Run("a calendar run may outlast its claim on the fire time", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			spy := newCounterSpy()
+			ran := make(chan struct{}, 1)
+
+			scheduler := newTestScheduler(t, jobs.WithSchedulerMetricsProvider(spy.provider()))
+			must.NoError(t, scheduler.Register(jobs.Job{
+				Name:     "nightly",
+				Schedule: jobs.MustCron("0 3 * * *"),
+				Run: func(context.Context) error {
+					time.Sleep(time.Hour)
+					ran <- struct{}{}
+
+					return nil
+				},
+			}))
+
+			runScheduler(t, scheduler)
+
+			<-ran
+			synctest.Wait()
+
+			// Nobody takes a fire time this late, so nothing went wrong.
+			test.EqOp(t, int64(1), spy.count("jobs_scheduler_runs"))
+			test.EqOp(t, int64(0), spy.count("jobs_scheduler_leases_expired"))
+		})
+	})
+
+	T.Run("takes no fencing token from a locker that can do without", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			// Acquire is left unset on the mock, so calling it panics.
+			locker := &unfencedLocker{unfenced: newTestLocker(t)}
+
+			scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker)
+			must.NoError(t, err)
+
+			ran := make(chan struct{}, 1)
+			must.NoError(t, scheduler.Register(jobs.Job{
+				Name:       "unfenced",
+				Interval:   testInterval,
+				RunOnStart: true,
+				Run: func(context.Context) error {
+					ran <- struct{}{}
+
+					return nil
+				},
+			}))
+
+			runScheduler(t, scheduler)
+			<-ran
+		})
+	})
+
 	T.Run("a lock failure skips the tick without running the job", func(t *testing.T) {
 		t.Parallel()
 
@@ -1259,6 +1316,37 @@ func TestScheduler_Leasing(T *testing.T) {
 			test.EqOp(t, int64(0), spy.count("jobs_scheduler_skipped"))
 		})
 	})
+}
+
+// unfencedLocker is a Locker that offers AcquireUnfenced and serves it from
+// another Locker.
+type unfencedLocker struct {
+	unfenced distributedlock.Locker
+	distributedlockmock.LockerMock
+}
+
+func (l *unfencedLocker) AcquireUnfenced(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	return l.unfenced.Acquire(ctx, key, ttl)
+}
+
+// stallingClock is a clock whose first wait ends stall later than it was asked
+// to, which is what a suspended process sees when it is resumed.
+func stallingClock(stall time.Duration) clock.Clock {
+	var waits atomic.Int64
+
+	wall := clock.NewClock()
+
+	return &clockmock.ClockMock{
+		NowFunc:   wall.Now,
+		SinceFunc: wall.Since,
+		NewTickerFunc: func(d time.Duration) clock.Ticker {
+			if waits.Add(1) == 1 {
+				d += stall
+			}
+
+			return wall.NewTicker(d)
+		},
+	}
 }
 
 // skewedClock is a clock that reads offset away from the bubble's time, which is
@@ -1452,6 +1540,48 @@ func TestScheduler_Fleet(T *testing.T) {
 			})
 
 			oncePerSlot(t, runs, interval, 6)
+		})
+	})
+
+	T.Run("a replica stalled past the claim leaves the fire time alone", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var runs atomic.Int64
+
+			spy := newCounterSpy()
+			locker := newTestLocker(t)
+
+			for _, replicaClock := range []clock.Clock{clock.NewClock(), stallingClock(5 * time.Minute)} {
+				scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
+					jobs.WithSchedulerClock(replicaClock),
+					jobs.WithSchedulerMetricsProvider(spy.provider()))
+				must.NoError(t, err)
+
+				must.NoError(t, scheduler.Register(jobs.Job{
+					Name:     "hourly",
+					Schedule: jobs.MustCron("0 * * * *"),
+					Run: func(context.Context) error {
+						runs.Add(1)
+
+						return nil
+					},
+				}))
+
+				runScheduler(t, scheduler)
+			}
+
+			// Past the first fire time and the stalled replica's late arrival.
+			time.Sleep(time.Until(jobs.MustCron("0 * * * *").Next(time.Now())) + 10*time.Minute)
+
+			test.EqOp(t, int64(1), runs.Load())
+			test.EqOp(t, int64(1), spy.count("jobs_scheduler_skipped"))
+
+			// And it is back on schedule afterwards.
+			time.Sleep(time.Hour)
+
+			test.EqOp(t, int64(2), runs.Load())
+			test.EqOp(t, int64(2), spy.count("jobs_scheduler_skipped"))
 		})
 	})
 

@@ -50,6 +50,18 @@ type (
 		Close() error
 	}
 
+	// UnfencedLocker is implemented by a Locker for which fencing tokens leave
+	// something behind in the backend for every key, and which can take a lock
+	// without one. A caller that locks an unbounded set of keys and never reads
+	// Token should prefer it where a Locker offers it. Only the redis provider
+	// does; the others keep nothing per key.
+	UnfencedLocker interface {
+		Locker
+		// AcquireUnfenced is Acquire without a fencing token: the handle's Token
+		// is always zero. It excludes, and is excluded by, Acquire on the same key.
+		AcquireUnfenced(ctx context.Context, key string, ttl time.Duration) (Lock, error)
+	}
+
 	// Lock is the handle returned from Acquire. It carries the ownership token
 	// internally and is the only way to release or refresh the lock. Lock handles
 	// are owned by a single goroutine — they must not be shared.
@@ -63,7 +75,8 @@ type (
 		// that of every earlier successful acquisition of the same key. A
 		// datastore that records the highest token it has accepted can refuse a
 		// write from a holder that has been superseded. It is fixed at Acquire;
-		// Refresh does not change it. Gaps between tokens are normal.
+		// Refresh does not change it. Gaps between tokens are normal. It is zero
+		// for a lock taken with UnfencedLocker.AcquireUnfenced.
 		Token() uint64
 		// Release releases the lock. Returns ErrLockNotHeld if the caller no longer
 		// owns the lock (expiration, theft after expiration, double-release).

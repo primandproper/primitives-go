@@ -23,8 +23,9 @@ beside the lock, at the lock's key plus ":fence". Three things follow:
 
   - The counter never expires, because one that did would start again at 1 below
     tokens already recorded. Every distinct lock key therefore leaves one small
-    key in Redis for good. Keep lock names to a bounded set, or delete the
-    counters of names that will not be used again.
+    key in Redis for good. Keep lock names to a bounded set, delete the
+    counters of names that will not be used again, or take the lock with
+    AcquireUnfenced, which has no token and no counter.
   - A lock must not be named another lock's name plus ":fence". It would share
     that lock's counter key, and one or both would become impossible to acquire.
   - On a cluster, both keys have to live in one hash slot. Where the plain name

@@ -62,19 +62,24 @@ func TestSlotStart(T *testing.T) {
 func TestScheduler_leaseTTL(T *testing.T) {
 	T.Parallel()
 
-	for name, tc := range map[string]struct{ job, fallback, window, want time.Duration }{
-		"the job's own wins":                    {job: 2 * time.Hour, window: time.Hour, want: 2 * time.Hour},
-		"derived from a long slot":              {window: time.Hour, want: time.Hour + time.Minute},
-		"derived from a short slot":             {fallback: time.Second, window: 10 * time.Second, want: 20 * time.Second},
-		"never less than the configured one":    {fallback: 5 * time.Minute, window: 10 * time.Second, want: 5 * time.Minute},
-		"a schedule with no next fire to reach": {want: DefaultLeaseTTL},
+	for name, tc := range map[string]struct {
+		job, fallback, window, want time.Duration
+		instant                     bool
+	}{
+		"the job's own wins":                     {job: 2 * time.Hour, window: time.Hour, want: 2 * time.Hour},
+		"derived from a long slot":               {window: time.Hour, want: time.Hour + time.Minute},
+		"derived from a short slot":              {fallback: time.Second, window: 10 * time.Second, want: 20 * time.Second},
+		"never less than the configured one":     {fallback: 5 * time.Minute, window: 10 * time.Second, want: 5 * time.Minute},
+		"a schedule with no next fire to reach":  {want: DefaultLeaseTTL},
+		"a fire time needs only the margin":      {fallback: time.Second, window: 24 * time.Hour, instant: true, want: time.Minute},
+		"a frequent fire time needs less of one": {fallback: time.Second, window: 10 * time.Second, instant: true, want: 10 * time.Second},
 	} {
 		T.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			scheduler := &Scheduler{cfg: SchedulerConfig{DefaultLeaseTTL: config.Duration(tc.fallback)}.WithDefaults()}
 
-			test.EqOp(t, tc.want, scheduler.leaseTTL(&Job{LeaseTTL: tc.job}, tc.window))
+			test.EqOp(t, tc.want, scheduler.leaseTTL(&Job{LeaseTTL: tc.job}, slot{window: tc.window, instant: tc.instant}))
 		})
 	}
 }
