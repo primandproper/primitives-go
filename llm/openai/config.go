@@ -9,6 +9,13 @@ import (
 )
 
 // Config configures the OpenAI LLM provider.
+//
+// Timeout bounds a Completion from sending it to reading the last byte of the
+// response. For Stream it bounds each wait instead: for the response to start,
+// and then for every event after that, so a stream that keeps producing is never
+// cut off however long it runs, and one that stalls is. Exceeding it matches
+// context.DeadlineExceeded. Unset, a Completion is bounded at ten minutes and a
+// stream only by its context.
 type Config struct {
 	APIKey       config.Secret   `env:"API_KEY"       json:"apiKey,omitzero"        yaml:"apiKey,omitempty"`
 	BaseURL      string          `env:"BASE_URL"      json:"baseURL,omitempty"      yaml:"baseURL,omitempty"`
