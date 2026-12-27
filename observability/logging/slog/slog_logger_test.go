@@ -55,28 +55,6 @@ func Test_zerologLogger_WithName(T *testing.T) {
 	})
 }
 
-func Test_zerologLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		l := NewSlogLogger(logging.DebugLevel)
-
-		l.SetRequestIDFunc(func(*http.Request) string {
-			return ""
-		})
-	})
-
-	T.Run("with nil function", func(t *testing.T) {
-		t.Parallel()
-
-		l := NewSlogLogger(logging.DebugLevel)
-
-		l.SetRequestIDFunc(nil)
-	})
-}
-
 func Test_zerologLogger_Info(T *testing.T) {
 	T.Parallel()
 
@@ -270,26 +248,5 @@ func Test_zerologLogger_WithResponse(T *testing.T) {
 		l := NewSlogLogger(logging.DebugLevel)
 
 		test.NotNil(t, l.WithResponse(nil))
-	})
-}
-
-func Test_slogLogger_requestIDFuncSurvivesDerivation(T *testing.T) {
-	T.Parallel()
-
-	T.Run("WithName-derived logger still emits the request ID", func(t *testing.T) {
-		t.Parallel()
-
-		var buf bytes.Buffer
-		root := &Logger{logger: slog.New(slog.NewJSONHandler(&buf, nil))}
-		root.SetRequestIDFunc(func(*http.Request) string { return "req-123" })
-
-		u, err := url.ParseRequestURI("https://example.com/path?things=stuff")
-		must.NoError(t, err)
-
-		root.WithName(t.Name()).
-			WithRequest(&http.Request{Method: http.MethodGet, URL: u}).
-			Info("hello")
-
-		test.StrContains(t, buf.String(), "req-123")
 	})
 }

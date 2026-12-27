@@ -3,14 +3,17 @@ package slog
 import (
 	"io"
 	"os"
+
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 )
 
 // Option configures the Logger NewSlogLogger builds. The zero configuration
-// writes to os.Stdout, as this package always has.
+// writes to os.Stdout and reads request IDs from the request's context.
 type Option func(*options)
 
 type options struct {
-	writer io.Writer
+	writer        io.Writer
+	requestIDFunc logging.RequestIDFunc
 }
 
 // newOptions applies opts in order and then resolves an absent writer to
@@ -37,4 +40,12 @@ func newOptions(opts []Option) *options {
 // caller's. A nil writer means os.Stdout.
 func WithWriter(w io.Writer) Option {
 	return func(o *options) { o.writer = w }
+}
+
+// WithRequestIDFunc sets how WithRequest and WithResponse find a request's ID,
+// for this logger and every one derived from it. A nil f, like no option at
+// all, means the ID the routing backends' middleware put in the request's
+// context.
+func WithRequestIDFunc(f logging.RequestIDFunc) Option {
+	return func(o *options) { o.requestIDFunc = f }
 }

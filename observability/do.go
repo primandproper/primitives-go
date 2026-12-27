@@ -81,9 +81,9 @@ func InvokePillars(i do.Injector) (*Pillars, error) {
 // no globals, and InvokePillars prefers this bundle to them. Resolving a pillar
 // both ways builds it twice, which for the pprof profiler is an error: the
 // second finds the port taken.
-func RegisterPillars(i do.Injector) {
+func RegisterPillars(i do.Injector, opts ...PillarsOption) {
 	do.Provide(i, func(i do.Injector) (*Pillars, error) {
-		pillars, err := do.MustInvoke[*Config](i).NewPillars(do.MustInvoke[context.Context](i))
+		pillars, err := do.MustInvoke[*Config](i).NewPillars(do.MustInvoke[context.Context](i), opts...)
 		if err != nil {
 			return nil, err
 		}

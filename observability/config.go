@@ -83,7 +83,7 @@ func (p *Pillars) Deps() (logger logging.Logger, tracerProvider tracing.Provider
 //
 // It sets no OpenTelemetry global. Without a call to InstallGlobals, trace
 // context is neither read from incoming requests nor written to outgoing ones.
-func (cfg *Config) NewPillars(ctx context.Context) (*Pillars, error) {
+func (cfg *Config) NewPillars(ctx context.Context, opts ...PillarsOption) (*Pillars, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter
 	}
@@ -114,7 +114,7 @@ func (cfg *Config) NewPillars(ctx context.Context) (*Pillars, error) {
 		return nil, wrapped
 	}
 
-	logger, err := loggingcfg.NewLogger(ctx, &cfg.Logging)
+	logger, err := loggingcfg.NewLogger(ctx, &cfg.Logging, newPillarsOptions(opts).logger...)
 	if err != nil {
 		return abandon(err, "setting up logger")
 	}

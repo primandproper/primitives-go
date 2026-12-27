@@ -52,5 +52,13 @@ reads it as InfoLevel.
 Every level names both a threshold and a method, WarnLevel included: configuring
 WarnLevel drops Info and Debug and keeps Warn and Error, and each backend maps it
 onto that backend's own warn level rather than onto info or error.
+
+# Request IDs
+
+WithRequest records the request's ID under keys.RequestIDKey. By default that is
+the ID the routing package's backends assign to every request, so a handler that
+derives its logger with WithRequest needs no wiring. A deployment that keeps the
+ID elsewhere passes WithRequestIDFunc to the backend's constructor, or to
+loggingcfg.NewLogger. It is fixed there, and every derived logger inherits it.
 */
 package logging

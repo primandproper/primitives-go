@@ -2,6 +2,8 @@ package observability
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/internal/duration"
@@ -186,6 +188,27 @@ func TestRegisterPillars(T *testing.T) {
 		again, err := InvokePillars(i)
 		must.NoError(t, err)
 		test.True(t, pillars == again, test.Sprint("the pillars were built twice"))
+	})
+
+	T.Run("passes its options to NewPillars", func(t *testing.T) {
+		isolateGlobals(t)
+
+		var called bool
+
+		i := do.New()
+		do.ProvideValue[context.Context](i, t.Context())
+		do.ProvideValue(i, &Config{Logging: loggingcfg.Config{Provider: loggingcfg.ProviderSlog}})
+
+		RegisterPillars(i, WithLoggerOptions(loggingcfg.WithRequestIDFunc(func(*http.Request) string {
+			called = true
+			return "req-123"
+		})))
+
+		pillars, err := InvokePillars(i)
+		must.NoError(t, err)
+
+		pillars.Logger.WithRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody))
+		test.True(t, called)
 	})
 
 	T.Run("installs nothing when the pillars cannot be built", func(t *testing.T) {

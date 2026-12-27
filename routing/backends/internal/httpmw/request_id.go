@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/primandproper/primitives-go/v3/internal/requestid"
+
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 )
 
@@ -18,7 +20,7 @@ const maxRequestIDLength = 128
 // The ID reaches every log line and is used to correlate them, so it cannot be
 // whatever a client cares to send.
 func AssignRequestID(next http.Handler) http.Handler {
-	next = chimiddleware.RequestID(next)
+	next = chimiddleware.RequestID(shareRequestID(next))
 
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		if id := req.Header.Get(chimiddleware.RequestIDHeader); id != "" && !validRequestID(id) {
@@ -29,6 +31,14 @@ func AssignRequestID(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(res, req)
+	})
+}
+
+// shareRequestID stores the ID chi's middleware assigned where
+// observability/logging reads it, which is not chi's key: see internal/requestid.
+func shareRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		next.ServeHTTP(res, req.WithContext(requestid.WithID(req.Context(), RequestID(req))))
 	})
 }
 
@@ -54,8 +64,8 @@ func validRequestID(id string) bool {
 //
 // Every backend in this module installs AssignRequestID, which stores the ID
 // under chi's context key. Each backend re-exports this under its own name,
-// because a caller wiring logging.Logger.SetRequestIDFunc reaches for it beside
-// the backend they chose rather than in an internal package they cannot import.
+// because a caller reaches for it beside the backend they chose rather than in
+// an internal package they cannot import.
 func RequestID(req *http.Request) string {
 	if x, ok := req.Context().Value(chimiddleware.RequestIDKey).(string); ok {
 		return x
