@@ -2,6 +2,8 @@ package kafka
 
 import (
 	"context"
+	"crypto/tls"
+	"net"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 
@@ -40,6 +42,9 @@ type (
 		SASLMechanism
 	}
 
+	// dialFunc opens a connection to a broker.
+	dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
 	// connection is how a provider reaches the brokers. kafka-go's writer goes
 	// through a transport, and its reader and Ping through a dialer.
 	connection struct {
@@ -72,19 +77,103 @@ func newConnection(cfg *Config, o *options) (*connection, error) {
 		return &connection{dialer: kafka.DefaultDialer, transport: kafka.DefaultTransport, close: func() {}}, nil
 	}
 
-	transport := &kafka.Transport{Dial: o.dial, TLS: tlsConfig, SASL: mechanism}
+	dial := dialFunc(o.dial)
+	if mechanism != nil {
+		// TLS comes before SASL on the wire, so whatever does one does both.
+		dial, tlsConfig = authenticatedDial(dial, tlsConfig, mechanism), nil
+	}
+
+	transport := &kafka.Transport{Dial: dial, TLS: tlsConfig}
 
 	return &connection{
 		dialer: &kafka.Dialer{
-			Timeout:       kafka.DefaultDialer.Timeout,
-			DualStack:     kafka.DefaultDialer.DualStack,
-			DialFunc:      o.dial,
-			TLS:           tlsConfig,
-			SASLMechanism: mechanism,
+			Timeout:   kafka.DefaultDialer.Timeout,
+			DualStack: kafka.DefaultDialer.DualStack,
+			DialFunc:  dial,
+			TLS:       tlsConfig,
 		},
 		transport: transport,
 		close:     transport.CloseIdleConnections,
 	}, nil
+}
+
+// authenticatedDial wraps dial, or a plain net.Dialer if it is nil, to return
+// connections that are already encrypted, if tlsConfig is not nil, and
+// authenticated.
+//
+// kafka-go can do both itself, but its Dialer and its Transport each run the SASL
+// exchange with no deadline and without watching the context, so a broker that
+// accepts connections and never answers would block them forever. A deadline set
+// on the connection does not help, because kafka-go resets it on every request.
+// Closing the connection when ctx is done does. kafka-go gives the ctx it dials
+// with a timeout, so that bounds callers that have none of their own.
+func authenticatedDial(dial dialFunc, tlsConfig *tls.Config, mechanism sasl.Mechanism) dialFunc {
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		raw, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+
+		stop := context.AfterFunc(ctx, func() { _ = raw.Close() }) //nolint:errcheck // closing is what fails the exchange; there is nothing to do if it was closed already
+
+		conn, err := authenticate(ctx, raw, network, address, tlsConfig, mechanism)
+
+		if !stop() {
+			// The connection was closed, whether or not that was in time to fail
+			// the exchange.
+			return nil, errors.Wrapf(ctx.Err(), "authenticating to %s", address)
+		}
+
+		if err != nil {
+			_ = raw.Close() //nolint:errcheck // cleanup on an already-failed connection
+
+			return nil, err
+		}
+
+		return conn, nil
+	}
+}
+
+// authenticate runs the TLS handshake, if tlsConfig is not nil, and then the SASL
+// exchange over raw. It leaves closing raw to the caller.
+func authenticate(ctx context.Context, raw net.Conn, network, address string, tlsConfig *tls.Config, mechanism sasl.Mechanism) (net.Conn, error) {
+	conn := raw
+
+	if tlsConfig != nil {
+		if tlsConfig.ServerName == "" {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, errors.Wrap(err, "finding the server name for TLS")
+			}
+
+			tlsConfig = tlsConfig.Clone()
+			tlsConfig.ServerName = host
+		}
+
+		tlsConn := tls.Client(raw, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return nil, errors.Wrap(err, "TLS handshake")
+		}
+
+		conn = tlsConn
+	}
+
+	// kafka-go exports its SASL exchange only as part of dialing. The kafka.Conn
+	// it returns holds nothing but the connection, so it is dropped.
+	dialer := &kafka.Dialer{
+		SASLMechanism: mechanism,
+		DialFunc:      func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+	}
+
+	if _, err := dialer.DialContext(ctx, network, address); err != nil {
+		return nil, err
+	}
+
+	return conn, nil
 }
 
 // newSASLMechanism returns custom if there is one, the mechanism cfg names

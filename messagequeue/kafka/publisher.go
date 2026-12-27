@@ -216,7 +216,7 @@ func (p *PublisherProvider) NewPublisher(_ context.Context, topic string) (messa
 }
 
 // Ping checks connectivity by dialing the first broker, and authenticating to
-// it if SASL is configured.
+// it if SASL is configured. It gives up when ctx is done, or after ten seconds.
 func (p *PublisherProvider) Ping(ctx context.Context) error {
 	if len(p.brokers) == 0 {
 		return fmt.Errorf("no kafka brokers configured")
