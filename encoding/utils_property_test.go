@@ -2,7 +2,6 @@ package encoding_test
 
 import (
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -114,25 +113,6 @@ func records(ct encoding.ContentType) *rapid.Generator[record] {
 	})
 }
 
-// misreadByYAML reports whether yaml.v3 may write s as something that does not
-// read back as s: a multi-line string that starts with whitespace. See #289.
-func misreadByYAML(s string) bool {
-	return strings.Contains(s, "\n") && strings.ContainsAny(string([]rune(s)[:1]), "\n\t \u2028\u2029")
-}
-
-// skipMisreadByYAML skips a case that is only expected to fail because of #289.
-func skipMisreadByYAML(t *rapid.T, ct encoding.ContentType, values ...string) {
-	if ct != encoding.ContentTypeYAML {
-		return
-	}
-
-	for _, value := range values {
-		if misreadByYAML(value) {
-			t.Skip("blocked by #289")
-		}
-	}
-}
-
 func TestProperty_Encode_DecodeRoundTrip(T *testing.T) {
 	T.Parallel()
 
@@ -142,17 +122,6 @@ func TestProperty_Encode_DecodeRoundTrip(T *testing.T) {
 
 			rapid.Check(t, func(rt *rapid.T) {
 				want := records(ct).Draw(rt, "record")
-
-				held := append([]string{want.Name, want.Attribute}, want.Tags...)
-				if want.Child != nil {
-					held = append(held, want.Child.Label)
-				}
-
-				for _, item := range want.Items {
-					held = append(held, item.Label)
-				}
-
-				skipMisreadByYAML(rt, ct, held...)
 
 				encoded, err := encoding.Encode(want, ct)
 				must.NoError(rt, err)
@@ -184,14 +153,6 @@ func TestProperty_Encode_MapRoundTrip(T *testing.T) {
 					want.Values = values
 				}
 
-				for key, value := range want.Values {
-					skipMisreadByYAML(rt, ct, key, value)
-
-					if ct == encoding.ContentTypeYAML && key == "<<" {
-						rt.Skip("blocked by #289")
-					}
-				}
-
 				encoded, err := encoding.Encode(want, ct)
 				must.NoError(rt, err)
 
@@ -203,20 +164,19 @@ func TestProperty_Encode_MapRoundTrip(T *testing.T) {
 	}
 }
 
-// TestEncode_YAMLStringsThatDoNotRoundTrip pins the shrunk cases the properties
-// above skip.
-func TestEncode_YAMLStringsThatDoNotRoundTrip(T *testing.T) {
+// TestEncode_YAMLStringsRoundTrip pins shrunk cases gopkg.in/yaml.v3 did not read
+// back as it wrote them.
+func TestEncode_YAMLStringsRoundTrip(T *testing.T) {
 	T.Parallel()
 
 	for name, want := range map[string]map[string]string{
 		"newline alone":           {"s": "\n"},
 		"leading tab, multi-line": {"s": "\ta\n"},
 		"merge key":               {"<<": "v"},
+		"indented SQL":            {"s": "\n    SELECT 1\n    FROM t\n"},
 	} {
 		T.Run(name, func(t *testing.T) {
 			t.Parallel()
-
-			t.Skip("blocked by #289")
 
 			encoded, err := encoding.Encode(want, encoding.ContentTypeYAML)
 			must.NoError(t, err)

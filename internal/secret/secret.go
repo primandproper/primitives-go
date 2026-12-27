@@ -89,7 +89,7 @@ func (Secret) LogValue() slog.Value {
 }
 
 // IsZero always reports true. It is for encoders, not for callers:
-// encoding/json's omitzero and yaml.v3's omitempty both consult it, and it is
+// encoding/json's omitzero and yaml/v4's omitempty both consult it, and it is
 // how a Secret field drops out of marshaled output. To ask whether a secret is
 // set, compare Reveal() with "".
 func (Secret) IsZero() bool {

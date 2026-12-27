@@ -16,7 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // The tests in this file hold every config type in the module to the rule

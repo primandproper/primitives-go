@@ -12,7 +12,7 @@ import (
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestOf(t *testing.T) {
@@ -506,8 +506,7 @@ func TestScope_YAML(t *testing.T) {
 	t.Run("an owner containing a newline survives", func(t *testing.T) {
 		t.Parallel()
 
-		// yaml.v3 writes these as block scalars when handed the plain string, and
-		// reads the first back as "", which is Global. The last is not UTF-8.
+		// The last is not UTF-8.
 		for _, owner := range []string{"\n", "\na", "\n\n", "\ta\nb", "a\nb", "a\n", "\xff\n"} {
 			in := codecHolder{Field: Of(owner), Optional: Of(owner)}
 
@@ -553,7 +552,7 @@ func TestScope_YAML(t *testing.T) {
 	t.Run("a null handed to UnmarshalYAML is the unset scope", func(t *testing.T) {
 		t.Parallel()
 
-		// yaml.v3 skips the call for a null; another library may not.
+		// go.yaml.in/yaml/v4 skips the call for a null; another library may not.
 		scope := Of("before")
 		must.NoError(t, scope.UnmarshalYAML(func(any) error { return nil }))
 		test.EqOp(t, Scope{}, scope)

@@ -13,7 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/BurntSushi/toml"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 type (
