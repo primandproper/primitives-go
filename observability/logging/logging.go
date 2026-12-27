@@ -36,7 +36,10 @@ type (
 	// InfoLevel.
 	Level string
 
-	// RequestIDFunc fetches a string ID from a request.
+	// RequestIDFunc fetches a string ID from a request, or "" if it has none. A
+	// backend's constructor takes one as WithRequestIDFunc. It is called from
+	// whichever goroutines call WithRequest and WithResponse, so it must be safe
+	// for concurrent use.
 	RequestIDFunc func(*http.Request) string
 )
 
@@ -65,13 +68,15 @@ func (l Level) Valid() bool {
 // ExtractRequestInfo extracts: the method, the path, the request ID and the
 // query's parameter names under keys.URLQueryKeysKey. Never the query's
 // values, which are where credentials travel in a URL.
+//
+// A Logger has no setters. What it does is fixed when its backend's constructor
+// returns, so every logger derived from it agrees, and it can be used and
+// derived from concurrently.
 type Logger interface {
 	Info(string)
 	Debug(string)
 	Warn(string)
 	Error(whatWasHappeningWhenErrorOccurred string, err error)
-
-	SetRequestIDFunc(RequestIDFunc)
 
 	Clone() Logger
 	WithName(string) Logger

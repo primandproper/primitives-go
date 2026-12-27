@@ -4,10 +4,28 @@ keys.
 
 The surface is three interfaces and one implementation. Cipher is
 single-key authenticated encryption, and it is what a provider implements —
-see the aes subpackage. Keyring composes Ciphers into an EncryptorDecryptor
+see the aes and xchacha subpackages. Keyring composes Ciphers into an EncryptorDecryptor
 that writes under a current key and reads under any key it still holds.
 KeyWrapper is a separate seam for encrypting key material rather than data;
 see the kms subpackage.
+
+# Choosing a cipher
+
+Both ciphers use a 32-byte key and a fresh random nonce per message. What
+separates them is how many messages one key can safely seal.
+
+AES-256-GCM (aes) suits hardware with AES instructions, and deployments that need
+a FIPS-approved algorithm. Its nonce is 96 bits, so one key may seal at most 2^32
+messages, about 4.3 billion, counted across every process using that key. Beyond
+that, a repeated nonce is no longer a negligible risk, and a repeat exposes the
+XOR of two plaintexts and lets an attacker forge messages. The keyring counts
+encryptions per key ID, which is the number to watch; rotate well before the
+limit.
+
+XChaCha20-Poly1305 (xchacha) suits a key that may seal a very large number of
+values, such as a long-lived key for row-level encryption. Its nonce is 192 bits,
+so a random repeat is negligible at any realistic volume. It is not
+FIPS-approved.
 
 # Rotation
 
@@ -31,6 +49,21 @@ error carry it, escaped.
 The dangerous operation is retiring a key, not adding one. A key dropped from
 the ring while ciphertexts still name it makes those rows unreadable, and
 permanently so once the material is gone.
+
+Rotation is also how a deployment changes algorithm, because each key in a ring
+has its own Cipher. With the config subpackage, moving from AES-256-GCM to
+XChaCha20-Poly1305 goes:
+
+ 1. Add a new key to the keyset, and name its algorithm in KeyProviders. Leave
+    Provider alone, since it still says how the existing keys are read. Deploy
+    this everywhere, so every reader holds the new key before anything is
+    written under it.
+ 2. Make the new key current, by setting CurrentKeyID.
+ 3. Sweep: re-encrypt what still names the old key.
+ 4. Retire the old key once nothing names it.
+
+Never change the algorithm of a key that has already encrypted something. Its
+ciphertexts name only the key, so they would all stop opening.
 
 # Associated data
 

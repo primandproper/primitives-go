@@ -43,12 +43,14 @@ func (c *sdkClient) AccessSecretVersion(ctx context.Context, name string) ([]byt
 		return nil, err
 	}
 
-	data := resp.GetPayload().GetData()
-	if data == nil {
+	// The payload is what is checked, not its data: protobuf decodes a payload
+	// of zero bytes to nil data, and that is a secret whose value is empty.
+	payload := resp.GetPayload()
+	if payload == nil {
 		return nil, secrets.ErrSecretNotFound
 	}
 
-	return data, nil
+	return payload.GetData(), nil
 }
 
 func (c *sdkClient) Close() error {

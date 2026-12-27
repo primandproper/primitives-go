@@ -319,8 +319,6 @@ func (l *recordingLogger) Debug(message string)          { l.record(logging.Debu
 func (l *recordingLogger) Warn(message string)           { l.record(logging.WarnLevel, message) }
 func (l *recordingLogger) Error(message string, _ error) { l.record(logging.ErrorLevel, message) }
 
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
-
 func (l *recordingLogger) Clone() logging.Logger { return l.with(nil) }
 func (l *recordingLogger) WithName(name string) logging.Logger {
 	return l.with(map[string]any{logging.LoggerNameKey: name})

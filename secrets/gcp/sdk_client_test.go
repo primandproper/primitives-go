@@ -71,7 +71,20 @@ func TestSDKClient_AccessSecretVersion(T *testing.T) {
 		test.Nil(t, got)
 	})
 
-	T.Run("reports a version with no payload as not found", func(t *testing.T) {
+	T.Run("a payload of zero bytes is an empty value", func(t *testing.T) {
+		t.Parallel()
+
+		source, err := NewSecretSource(t.Context(), &Config{ProjectID: "test-project"}, &sdkClient{api: &fakeSecretManagerAPI{
+			resp: &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{}},
+		}})
+		must.NoError(t, err)
+
+		got, err := source.GetSecret(t.Context(), "MY_SECRET")
+		must.NoError(t, err)
+		test.EqOp(t, "", got)
+	})
+
+	T.Run("reports a response with no payload as not found", func(t *testing.T) {
 		t.Parallel()
 
 		c := &sdkClient{api: &fakeSecretManagerAPI{resp: &secretmanagerpb.AccessSecretVersionResponse{}}}

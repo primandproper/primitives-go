@@ -18,6 +18,7 @@
 package zerolog
 
 import (
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,9 +87,9 @@ type Logger struct {
 // Caller() into the logger's context added it to every event and left Error's
 // own Caller() to add a second copy, so an error logged at the warn or error
 // threshold carried two of them.
-func buildZerologger(level logging.Level, opts ...Option) zerolog.Logger {
+func buildZerologger(level logging.Level, w io.Writer) zerolog.Logger {
 	var lvl zerolog.Level
-	logger := zerolog.New(newOptions(opts).writer).Hook(utcTimestampHook{})
+	logger := zerolog.New(w).Hook(utcTimestampHook{})
 
 	switch level {
 	case logging.DebugLevel:
@@ -114,7 +115,9 @@ func buildZerologger(level logging.Level, opts ...Option) zerolog.Logger {
 // writers built in user space, do not, and must be made safe by the caller, for
 // instance with zerolog.SyncWriter.
 func NewZerologLogger(lvl logging.Level, opts ...Option) *Logger {
-	return &Logger{logger: buildZerologger(lvl, opts...)}
+	o := newOptions(opts)
+
+	return &Logger{requestIDFunc: o.requestIDFunc, logger: buildZerologger(lvl, o.writer)}
 }
 
 // WithName is our obligatory contract fulfillment function.
@@ -122,13 +125,6 @@ func NewZerologLogger(lvl logging.Level, opts ...Option) *Logger {
 func (l *Logger) WithName(name string) logging.Logger {
 	l2 := l.logger.With().Str(logging.LoggerNameKey, name).Logger()
 	return &Logger{requestIDFunc: l.requestIDFunc, logger: l2}
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // Info satisfies our contract for the logging.Logger Info method.

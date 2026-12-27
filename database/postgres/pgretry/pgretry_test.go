@@ -252,7 +252,6 @@ func (l *recordingLogger) Info(string)                                {}
 func (l *recordingLogger) Debug(string)                               {}
 func (l *recordingLogger) Warn(string)                                {}
 func (l *recordingLogger) Error(string, error)                        {}
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 func (l *recordingLogger) Clone() logging.Logger                      { return l }
 func (l *recordingLogger) WithName(string) logging.Logger             { return l }
 func (l *recordingLogger) WithValue(string, any) logging.Logger       { return l }

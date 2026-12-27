@@ -8,24 +8,27 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-func BenchmarkArgon2Authenticator(b *testing.B) {
-	a := argon2.NewArgon2Authenticator()
+// Both benchmarks run at the default parameters.
+
+func BenchmarkHashPassword(b *testing.B) {
+	a := newAuthenticator(b, &argon2.Config{})
 	ctx := b.Context()
-	const password = "Pa$$w0rdPa$$w0rdPa$$w0rdPa$$w0rd"
 
-	b.Run("HashPassword", func(b *testing.B) {
-		for b.Loop() {
-			strSink, _ = a.HashPassword(ctx, password)
-		}
-	})
+	for b.Loop() {
+		strSink, _ = a.HashPassword(ctx, examplePassword)
+	}
+}
 
-	b.Run("PasswordMatches", func(b *testing.B) {
-		hash, err := a.HashPassword(ctx, password)
-		must.NoError(b, err)
-		for b.Loop() {
-			boolSink, _ = a.PasswordMatches(ctx, hash, password)
-		}
-	})
+func BenchmarkPasswordMatches(b *testing.B) {
+	a := newAuthenticator(b, &argon2.Config{})
+	ctx := b.Context()
+
+	hash, err := a.HashPassword(ctx, examplePassword)
+	must.NoError(b, err)
+
+	for b.Loop() {
+		boolSink, _ = a.PasswordMatches(ctx, hash, examplePassword)
+	}
 }
 
 var (

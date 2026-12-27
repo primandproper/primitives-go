@@ -27,6 +27,8 @@ func TestNewOptions(T *testing.T) {
 		test.Nil(t, o.metricsProvider)
 		test.Nil(t, o.refreshCtx)
 		test.EqOp(t, time.Duration(0), o.refreshInterval)
+		test.EqOp(t, 30*time.Second, o.negativeTTL)
+		test.EqOp(t, 10*time.Second, o.fetchTimeout)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -46,6 +48,8 @@ func TestNewOptions(T *testing.T) {
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
 			WithRefresh(context.Background(), time.Minute),
+			WithNegativeTTL(time.Second),
+			WithFetchTimeout(2 * time.Second),
 		})
 
 		must.NotNil(t, o)
@@ -54,6 +58,8 @@ func TestNewOptions(T *testing.T) {
 		test.NotNil(t, o.metricsProvider)
 		test.NotNil(t, o.refreshCtx)
 		test.EqOp(t, time.Minute, o.refreshInterval)
+		test.EqOp(t, time.Second, o.negativeTTL)
+		test.EqOp(t, 2*time.Second, o.fetchTimeout)
 	})
 }
 

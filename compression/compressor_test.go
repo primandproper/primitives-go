@@ -2,6 +2,8 @@ package compression
 
 import (
 	"encoding/base64"
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
@@ -51,6 +53,39 @@ func TestNewCompressor(T *testing.T) {
 		must.Error(t, err)
 		must.Nil(t, comp)
 	})
+}
+
+func TestNewCompressor_maxDecompressedBytes(T *testing.T) {
+	T.Parallel()
+
+	for _, a := range []Algorithm{AlgorithmZstd, AlgorithmS2} {
+		// The bounded copy reads limit+1 bytes. These limits overflowed that sum,
+		// and decompression returned nothing and no error.
+		for _, limit := range []uint64{math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+			T.Run(fmt.Sprintf("%s rejects %d", a, limit), func(t *testing.T) {
+				t.Parallel()
+
+				c, err := NewCompressor(a, WithMaxDecompressedBytes(limit))
+				test.Error(t, err)
+				test.Nil(t, c)
+			})
+		}
+
+		T.Run(string(a)+" round trips at the largest limit", func(t *testing.T) {
+			t.Parallel()
+
+			c, err := NewCompressor(a, WithMaxDecompressedBytes(math.MaxInt64-1))
+			must.NoError(t, err)
+
+			payload := []byte("a modest payload")
+			compressed, err := c.CompressBytes(payload)
+			must.NoError(t, err)
+
+			decompressed, err := c.DecompressBytes(compressed)
+			must.NoError(t, err)
+			test.Eq(t, payload, decompressed)
+		})
+	}
 }
 
 func Test_compressor_CompressBytes(T *testing.T) {

@@ -87,8 +87,6 @@ func (l *recordingLogger) Error(message string, err error) {
 	l.record(logging.ErrorLevel, message, err)
 }
 
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
-
 func (l *recordingLogger) Clone() logging.Logger { return l.with(nil) }
 func (l *recordingLogger) WithName(name string) logging.Logger {
 	return l.with(map[string]any{logging.LoggerNameKey: name})

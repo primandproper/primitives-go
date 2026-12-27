@@ -7,9 +7,8 @@ else about the request — messages, tools, streaming, structured output — is 
 vocabulary, translated here.
 
 Capabilities reports streaming, tools, images, reasoning, and structured output,
-the same set the openai sibling reports. The two providers are interchangeable
-at the interface, and the reason to pick one is the models behind it rather than
-anything the interface exposes.
+which is the openai sibling's set plus reasoning: OpenAI's API does not return
+the reasoning itself.
 
 # The fallback model floats on purpose
 
@@ -22,8 +21,8 @@ library should not spend their money on the largest option by default.
 
 # Straight to Anthropic's SDK
 
-This provider translates to github.com/anthropics/anthropic-sdk-go itself, where
-the openai sibling goes through any-llm-go. A normalizing library in between has
+This provider translates to github.com/anthropics/anthropic-sdk-go itself. A
+normalizing library in between has
 to fit Anthropic's API into OpenAI's shape, and what did not fit was dropped
 without an error: most of a tool's JSON schema, and the signature without which
 reasoning cannot be replayed.

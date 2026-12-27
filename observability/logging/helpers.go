@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"slices"
 
+	"github.com/primandproper/primitives-go/v3/internal/requestid"
+
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -49,6 +51,11 @@ type RequestInfo struct {
 }
 
 // ExtractRequestInfo extracts logging-relevant fields from an HTTP request.
+//
+// A nil requestIDFunc reads the ID the routing backends' middleware put in the
+// request's context. That is every backend's default, so a request served by
+// one of those routers is logged with its ID and no wiring. An outgoing request
+// built with a handler's context carries the ID of the request being handled.
 func ExtractRequestInfo(req *http.Request, requestIDFunc RequestIDFunc) RequestInfo {
 	var info RequestInfo
 	if req == nil {
@@ -62,11 +69,18 @@ func ExtractRequestInfo(req *http.Request, requestIDFunc RequestIDFunc) RequestI
 		info.QueryKeys = queryKeys(req.URL.RawQuery)
 	}
 
-	if requestIDFunc != nil {
-		info.RequestID = requestIDFunc(req)
+	if requestIDFunc == nil {
+		requestIDFunc = requestIDFromContext
 	}
 
+	info.RequestID = requestIDFunc(req)
+
 	return info
+}
+
+// requestIDFromContext is the default RequestIDFunc.
+func requestIDFromContext(req *http.Request) string {
+	return requestid.FromContext(req.Context())
 }
 
 // queryKeys returns the distinct parameter names of rawQuery, sorted, or nil

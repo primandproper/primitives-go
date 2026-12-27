@@ -46,9 +46,6 @@ func (*Logger) Warn(string) {}
 // Error is a no-op.
 func (*Logger) Error(string, error) {}
 
-// SetRequestIDFunc is a no-op.
-func (*Logger) SetRequestIDFunc(logging.RequestIDFunc) {}
-
 // Clone returns the same no-op Logger.
 func (l *Logger) Clone() logging.Logger { return l }
 

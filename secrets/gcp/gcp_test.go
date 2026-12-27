@@ -187,7 +187,7 @@ func TestGCPSecretSource_GetSecret(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("full resource name passed through", func(t *testing.T) {
+	T.Run("a full resource name is rejected without a call", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{ProjectID: "test-project"}
 		mc := &mockGCPClient{value: "full-name-secret"}
@@ -196,9 +196,10 @@ func TestGCPSecretSource_GetSecret(T *testing.T) {
 		defer source.Close()
 
 		got, err := source.GetSecret(context.Background(), "projects/other-project/secrets/foo/versions/latest")
-		must.NoError(t, err)
-		test.EqOp(t, "full-name-secret", got)
-		test.EqOp(t, "projects/other-project/secrets/foo/versions/latest", mc.lastName)
+		test.ErrorIs(t, err, secrets.ErrNameOutsideScope)
+		test.False(t, errors.Is(err, secrets.ErrSecretNotFound))
+		test.EqOp(t, "", got)
+		test.EqOp(t, "", mc.lastName)
 	})
 
 	T.Run("short name resolves to the latest version in the project", func(t *testing.T) {

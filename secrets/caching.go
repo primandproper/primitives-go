@@ -21,7 +21,20 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const cachingSourceName = "caching_secret_source"
+const (
+	cachingSourceName = "caching_secret_source"
+
+	// DefaultNegativeTTL is how long a caching source remembers that a secret
+	// does not exist, unless WithNegativeTTL says otherwise.
+	DefaultNegativeTTL = 30 * time.Second
+
+	// DefaultFetchTimeout bounds one call to the wrapped source, unless
+	// WithFetchTimeout says otherwise.
+	DefaultFetchTimeout = 10 * time.Second
+
+	// idleTTLs is how many TTLs an entry may go unread before it is dropped.
+	idleTTLs = 3
+)
 
 var (
 	// ErrInvalidCacheTTL indicates NewCachingSource was given a non-positive
@@ -34,6 +47,24 @@ var (
 	// the TTL it was paired with, so the refresh could never fire before the
 	// entry it was meant to keep warm had already expired.
 	ErrInvalidRefreshInterval = errors.New("caching secret source: refresh interval must be shorter than the ttl")
+
+	// ErrInvalidNegativeTTL indicates WithNegativeTTL was given a negative
+	// duration. Zero is valid, and turns the caching of absence off.
+	ErrInvalidNegativeTTL = errors.New("caching secret source: negative ttl must not be below zero")
+
+	// ErrInvalidFetchTimeout indicates WithFetchTimeout was given a
+	// non-positive duration. There is no "wait forever" setting: every read of
+	// a name shares one fetch, so a fetch that never ends takes the name with
+	// it.
+	ErrInvalidFetchTimeout = errors.New("caching secret source: fetch timeout must be positive")
+
+	// ErrCachingSourceClosed is returned by a read that needs the wrapped
+	// source after Close or Shutdown has been called.
+	ErrCachingSourceClosed = errors.New("caching secret source: closed")
+
+	// errRefreshStoppedByClose is the cause the refresh logs when Close, rather
+	// than the context it was given, is what stopped it.
+	errRefreshStoppedByClose = errors.New("the source was closed")
 )
 
 // ChangeFunc is a rotation hook: the callback OnChange registers, called with
@@ -65,18 +96,22 @@ type CachingSource interface {
 	// against and no entry for the refresh to visit, so its hooks stay silent
 	// until the first read of it. Callers wiring a hook for a secret they have
 	// not read yet should read it once, which is what a boot-time resolution
-	// does anyway.
+	// does anyway. A name with a hook registered is held, and refreshed, however
+	// long it goes unread.
 	OnChange(name string, fn ChangeFunc) (cancel func())
 }
 
 var _ CachingSource = (*TTLCachingSource)(nil)
 
-// cachedSecret is one held value. fetchedAt is when the backend last answered
-// for it, which is both what the TTL is measured from and what the staleness
-// gauge reports.
+// cachedSecret is one held answer: a value, or the fact that there is none.
+// fetchedAt is when the backend last answered for it, which is both what the
+// TTL is measured from and what the staleness gauge reports. lastRead is when a
+// caller last asked for it, which a refresh does not count as.
 type cachedSecret struct {
 	fetchedAt time.Time
+	lastRead  time.Time
 	value     string
+	absent    bool
 }
 
 // TTLCachingSource is the CachingSource that holds each secret for a TTL and
@@ -103,15 +138,25 @@ type TTLCachingSource struct {
 	// the interval-shorter-than-TTL check at construction would then be
 	// promising something the scheduling does not deliver.
 	jitter      retry.Jitter
-	stopRefresh context.CancelFunc
+	stopRefresh context.CancelCauseFunc
 	refreshDone chan struct{}
 	entries     map[string]cachedSecret
 	hooks       map[string]map[uint64]ChangeFunc
+	lastSweep   time.Time
 	closing     teardown.Once
-	ttl         time.Duration
-	nextHookID  uint64
-	entriesMu   sync.RWMutex
-	hooksMu     sync.RWMutex
+	// calls counts the calls to the wrapped source that have not returned, so
+	// Close can wait for them. callsMu orders a call starting against closed
+	// being set, so none starts once Close has begun waiting.
+	calls        sync.WaitGroup
+	ttl          time.Duration
+	negativeTTL  time.Duration
+	fetchTimeout time.Duration
+	nextHookID   uint64
+	callsMu      sync.Mutex
+	// entriesMu may be held while hooksMu is taken, never the reverse.
+	entriesMu sync.Mutex
+	hooksMu   sync.RWMutex
+	closed    bool
 }
 
 // NewCachingSource wraps source in a read-through cache whose entries live for
@@ -137,12 +182,13 @@ type TTLCachingSource struct {
 //
 // # What is and is not cached
 //
-// A secret the backend reports as absent is not cached: ErrSecretNotFound goes
-// straight back to the caller and nothing is stored, so a secret created after
-// this source started is visible on the next read rather than a TTL later. For
-// the same reason a re-read that comes back ErrSecretNotFound drops whatever
-// was held — an affirmative "no such secret" is an answer, not a failed lookup,
-// and a deleted secret must stop being served.
+// A secret the backend reports as absent is remembered as absent for the
+// negative TTL, 30 seconds unless WithNegativeTTL changes it, so a name whose
+// normal state is not to exist does not cost a backend call per read. A secret
+// created after this source started is visible within that interval. A re-read
+// that comes back ErrSecretNotFound drops whatever was held — an affirmative "no
+// such secret" is an answer, not a failed lookup, and a deleted secret must stop
+// being served.
 //
 // Every other backend failure is treated as a failure to reach an answer, not
 // as an answer. A read whose fetch fails is served the held value if there is
@@ -150,6 +196,15 @@ type TTLCachingSource struct {
 // background refresh that fails leaves the entry alone and logs. Old secret
 // beats no secret for every purpose except revocation, and revocation outlives
 // any TTL a process could pick anyway.
+//
+// A call to the wrapped source that has not answered within the fetch timeout,
+// 10 seconds unless WithFetchTimeout changes it, is one of those failures. The
+// next read of that name calls the backend again.
+//
+// A value nobody has read for three times the TTL is forgotten: it is no longer
+// refreshed, and no longer there to fall back on when the backend fails. The
+// exception is a name with an OnChange hook, which is held until the hook is
+// cancelled, because the hook is waiting to hear about it.
 func NewCachingSource(source SecretSource, ttl time.Duration, opts ...Option) (*TTLCachingSource, error) {
 	if source == nil {
 		return nil, errors.New("caching secret source: source is required")
@@ -167,15 +222,26 @@ func NewCachingSource(source SecretSource, ttl time.Duration, opts ...Option) (*
 		return nil, errors.Wrapf(ErrInvalidRefreshInterval, "refresh interval %s, ttl %s", o.refreshInterval, ttl)
 	}
 
-	c := &TTLCachingSource{
-		o11y:    observability.NewObserver(cachingSourceName, o.logger, o.tracerProvider),
-		clock:   clock.NewClock(),
-		jitter:  retry.Equal(o.rand),
-		source:  source,
-		entries: make(map[string]cachedSecret),
-		hooks:   make(map[string]map[uint64]ChangeFunc),
-		ttl:     ttl,
+	if o.negativeTTL < 0 {
+		return nil, errors.Wrapf(ErrInvalidNegativeTTL, "negative ttl %s", o.negativeTTL)
 	}
+
+	if o.fetchTimeout <= 0 {
+		return nil, errors.Wrapf(ErrInvalidFetchTimeout, "fetch timeout %s", o.fetchTimeout)
+	}
+
+	c := &TTLCachingSource{
+		o11y:         observability.NewObserver(cachingSourceName, o.logger, o.tracerProvider),
+		clock:        clock.NewClock(),
+		jitter:       retry.Equal(o.rand),
+		source:       source,
+		entries:      make(map[string]cachedSecret),
+		hooks:        make(map[string]map[uint64]ChangeFunc),
+		ttl:          ttl,
+		negativeTTL:  o.negativeTTL,
+		fetchTimeout: o.fetchTimeout,
+	}
+	c.lastSweep = c.clock.Now()
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -215,7 +281,7 @@ func NewCachingSource(source SecretSource, ttl time.Duration, opts ...Option) (*
 	// Started last, so the refresh cannot observe a half-built source: the
 	// counters it records to exist by the time it can run.
 	if o.refreshCtx != nil && o.refreshInterval > 0 {
-		refreshCtx, stop := context.WithCancel(o.refreshCtx)
+		refreshCtx, stop := context.WithCancelCause(o.refreshCtx)
 		c.stopRefresh = stop
 		c.refreshDone = make(chan struct{})
 
@@ -225,7 +291,7 @@ func NewCachingSource(source SecretSource, ttl time.Duration, opts ...Option) (*
 	return c, nil
 }
 
-// GetSecret answers from the cache when it holds an unexpired value, and
+// GetSecret answers from the cache when it holds an unexpired answer, and
 // resolves through the wrapped source otherwise.
 func (c *TTLCachingSource) GetSecret(ctx context.Context, name string) (string, error) {
 	ctx, op := c.o11y.Begin(ctx)
@@ -235,6 +301,11 @@ func (c *TTLCachingSource) GetSecret(ctx context.Context, name string) (string, 
 
 	if entry, ok := c.lookup(name); ok && !c.expired(entry) {
 		c.hitCounter.Add(ctx, 1)
+
+		if entry.absent {
+			return "", op.Error(ErrSecretNotFound, "resolving secret %q", name)
+		}
+
 		c.recordStaleness(ctx, entry)
 
 		return entry.value, nil
@@ -249,10 +320,10 @@ func (c *TTLCachingSource) GetSecret(ctx context.Context, name string) (string, 
 
 	// The held value is the fallback, but only for a failure to reach an
 	// answer. ErrSecretNotFound is an answer, and fetch has already dropped the
-	// entry by the time this runs, so the lookup below finds nothing for it —
-	// the explicit check states the intent rather than relying on that ordering.
+	// value by the time this runs, so the lookup below finds none for it — the
+	// explicit check states the intent rather than relying on that ordering.
 	if !stderrors.Is(err, ErrSecretNotFound) {
-		if entry, ok := c.lookup(name); ok {
+		if entry, ok := c.lookup(name); ok && !entry.absent {
 			c.staleReadCounter.Add(ctx, 1)
 			c.recordStaleness(ctx, entry)
 			op.Acknowledge(err, "resolving secret %q, serving the value held since %s", name, entry.fetchedAt)
@@ -292,8 +363,14 @@ func (c *TTLCachingSource) OnChange(name string, fn ChangeFunc) func() {
 	}
 }
 
-// Close stops the refresh, waits for it to finish so the wrapped source is not
-// closed out from under an in-flight fetch, and then closes that source.
+// Close stops the refresh, waits for it and for every fetch a caller started,
+// so the wrapped source is not closed out from under a call in flight, and then
+// closes that source. A read that would need the wrapped source once Close has
+// begun fails with ErrCachingSourceClosed, unless there is a held value to serve.
+//
+// The wait is bounded by the fetch timeout for a wrapped source that honors its
+// context. One that ignores it can hold Close up for as long as it hangs;
+// Shutdown is the form that gives up.
 //
 // It is idempotent and reports the same error every time: closing the wrapped
 // source twice is the wrapped source's problem, and a decorator should not
@@ -308,9 +385,15 @@ func (c *TTLCachingSource) Close() error {
 func (c *TTLCachingSource) Shutdown(ctx context.Context) error {
 	return c.closing.Do(ctx, func() error {
 		if c.stopRefresh != nil {
-			c.stopRefresh()
+			c.stopRefresh(errRefreshStoppedByClose)
 			<-c.refreshDone
 		}
+
+		c.callsMu.Lock()
+		c.closed = true
+		c.callsMu.Unlock()
+
+		c.calls.Wait()
 
 		return c.source.Close()
 	})
@@ -323,7 +406,8 @@ func (c *TTLCachingSource) Shutdown(ctx context.Context) error {
 // it, since its result belongs to every caller waiting on it and one of them
 // giving up must not cancel the others' round-trip. A caller whose own context
 // ends first stops waiting and gets that context's error, while the fetch
-// continues for the rest.
+// continues for the rest. Detaching drops the caller's deadline too, so call
+// applies the fetch timeout in its place.
 func (c *TTLCachingSource) resolve(ctx context.Context, name string) (string, error) {
 	fetchCtx := context.WithoutCancel(ctx)
 
@@ -335,6 +419,10 @@ func (c *TTLCachingSource) resolve(ctx context.Context, name string) (string, er
 		// this covers only the serial case, which is where a stampede of slow
 		// callers lands once the first one returns.
 		if entry, ok := c.lookup(name); ok && !c.expired(entry) {
+			if entry.absent {
+				return nil, ErrSecretNotFound
+			}
+
 			return entry.value, nil
 		}
 
@@ -367,14 +455,53 @@ func (c *TTLCachingSource) join(ctx context.Context, name string, fn func() (any
 	}
 }
 
+// call reads name from the wrapped source, giving up after the fetch timeout.
+//
+// The read has its own goroutine because a SecretSource is free to ignore its
+// context, and one that hangs while doing so would otherwise hold the flight,
+// and with it every later read of name, for as long as it hung. An abandoned
+// read's answer is discarded, and Close still waits for it to return.
+func (c *TTLCachingSource) call(ctx context.Context, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.fetchTimeout)
+	defer cancel()
+
+	type answer struct {
+		err   error
+		value string
+	}
+
+	// Buffered so an abandoned read can deliver its answer and exit.
+	answers := make(chan answer, 1)
+
+	c.callsMu.Lock()
+	if c.closed {
+		c.callsMu.Unlock()
+
+		return "", ErrCachingSourceClosed
+	}
+
+	c.calls.Go(func() {
+		value, err := c.source.GetSecret(ctx, name)
+		answers <- answer{value: value, err: err}
+	})
+	c.callsMu.Unlock()
+
+	select {
+	case a := <-answers:
+		return a.value, a.err
+	case <-ctx.Done():
+		return "", errors.Wrapf(ctx.Err(), "waiting for the wrapped source to answer for %q", name)
+	}
+}
+
 // fetch reads name from the wrapped source and stores what it gets. It is the
-// only place the backend is called, and therefore the only place a change can
-// be observed.
+// only place an answer is stored, and therefore the only place a change can be
+// observed.
 func (c *TTLCachingSource) fetch(ctx context.Context, name string) (string, error) {
-	value, err := c.source.GetSecret(ctx, name)
+	value, err := c.call(ctx, name)
 	if err != nil {
 		if stderrors.Is(err, ErrSecretNotFound) {
-			c.evict(name)
+			c.storeAbsent(name)
 		}
 
 		return "", err
@@ -394,11 +521,17 @@ func (c *TTLCachingSource) fetch(ctx context.Context, name string) (string, erro
 // It sleeps rather than ticks because each wait is jittered independently, and
 // it sleeps through the injected clock, so inside a testing/synctest bubble the
 // refresh advances with the bubble's fake time and needs no test double.
+//
+// It logs on the way out, with the reason: once it has stopped, nothing notices
+// a rotation until a caller's read does, and a context that ended sooner than
+// its owner expected is otherwise invisible.
 func (c *TTLCachingSource) refreshEvery(ctx context.Context, interval time.Duration) {
 	defer close(c.refreshDone)
 
 	for {
 		if err := c.clock.Sleep(ctx, c.jitter(interval)); err != nil {
+			c.o11y.Logger().WithValue("reason", context.Cause(ctx).Error()).Info("stopped refreshing cached secrets")
+
 			return
 		}
 
@@ -406,7 +539,9 @@ func (c *TTLCachingSource) refreshEvery(ctx context.Context, interval time.Durat
 	}
 }
 
-// refresh re-resolves every held secret once.
+// refresh drops the entries nobody reads any more and re-resolves every other
+// held secret once. A name remembered as absent is not re-resolved: it expires
+// on its own, and the next read of it asks.
 //
 // The names are snapshotted first so the map is not held across the round
 // trips, and each one goes through the flight, so a refresh and a caller's cold
@@ -459,14 +594,28 @@ func (c *TTLCachingSource) notify(name, oldValue, newValue string) {
 	}
 }
 
-// lookup returns the held entry for name, if there is one.
+// lookup returns the held entry for name, if there is one, and marks it read.
+// An entry that has gone unread for too long is dropped rather than returned, so
+// what a caller gets does not depend on whether a sweep happened to run first.
 func (c *TTLCachingSource) lookup(name string) (cachedSecret, bool) {
-	c.entriesMu.RLock()
-	defer c.entriesMu.RUnlock()
+	c.entriesMu.Lock()
+	defer c.entriesMu.Unlock()
 
 	entry, ok := c.entries[name]
+	if !ok {
+		return cachedSecret{}, false
+	}
 
-	return entry, ok
+	if c.forgettable(name, entry) {
+		delete(c.entries, name)
+
+		return cachedSecret{}, false
+	}
+
+	entry.lastRead = c.clock.Now()
+	c.entries[name] = entry
+
+	return entry, true
 }
 
 // store records a freshly fetched value, reporting what it replaced. The
@@ -477,31 +626,104 @@ func (c *TTLCachingSource) store(name, value string) (oldValue string, existed b
 	c.entriesMu.Lock()
 	defer c.entriesMu.Unlock()
 
-	previous, existed := c.entries[name]
-	c.entries[name] = cachedSecret{value: value, fetchedAt: c.clock.Now()}
+	now := c.clock.Now()
+	entry := cachedSecret{value: value, fetchedAt: now, lastRead: now}
 
-	return previous.value, existed
+	previous, held := c.entries[name]
+	if held {
+		// Carried over, because a refresh stores too and is not a read.
+		entry.lastRead = previous.lastRead
+	}
+
+	c.entries[name] = entry
+	c.sweepIfDue()
+
+	return previous.value, held && !previous.absent
 }
 
-// evict drops name's entry.
-func (c *TTLCachingSource) evict(name string) {
+// storeAbsent replaces whatever is held for name with the fact that it does not
+// exist, or with nothing when absence is not cached.
+func (c *TTLCachingSource) storeAbsent(name string) {
 	c.entriesMu.Lock()
 	defer c.entriesMu.Unlock()
 
-	delete(c.entries, name)
+	if c.negativeTTL == 0 {
+		delete(c.entries, name)
+
+		return
+	}
+
+	now := c.clock.Now()
+	c.entries[name] = cachedSecret{absent: true, fetchedAt: now, lastRead: now}
+	c.sweepIfDue()
 }
 
-// names snapshots the held keys.
+// names drops the forgettable entries and snapshots the names that hold a value.
 func (c *TTLCachingSource) names() []string {
-	c.entriesMu.RLock()
-	defer c.entriesMu.RUnlock()
+	c.entriesMu.Lock()
+	defer c.entriesMu.Unlock()
 
-	return slices.Collect(maps.Keys(c.entries))
+	c.sweep()
+
+	names := make([]string, 0, len(c.entries))
+	for name := range c.entries {
+		if !c.entries[name].absent {
+			names = append(names, name)
+		}
+	}
+
+	return names
 }
 
-// expired reports whether entry has outlived the TTL.
+// sweepIfDue sweeps when the last one is older than the shorter of the TTL
+// and the negative TTL. It is what forgets names in a source with no refresh,
+// and the interval is what keeps a run of cold reads from walking the whole map
+// once each. The caller holds entriesMu.
+func (c *TTLCachingSource) sweepIfDue() {
+	interval := c.ttl
+	if c.negativeTTL > 0 {
+		interval = min(interval, c.negativeTTL)
+	}
+
+	if c.clock.Since(c.lastSweep) >= interval {
+		c.sweep()
+	}
+}
+
+// sweep drops every forgettable entry. The caller holds entriesMu.
+func (c *TTLCachingSource) sweep() {
+	c.lastSweep = c.clock.Now()
+
+	maps.DeleteFunc(c.entries, c.forgettable)
+}
+
+// forgettable reports whether there is no longer a reason to hold entry: an
+// absence that has expired, or a value nobody has read for idleTTLs TTLs and
+// nobody has a hook on.
+func (c *TTLCachingSource) forgettable(name string, entry cachedSecret) bool {
+	if entry.absent {
+		return c.expired(entry)
+	}
+
+	// Divided rather than multiplying the TTL, which a very long one overflows.
+	if c.clock.Since(entry.lastRead)/idleTTLs < c.ttl {
+		return false
+	}
+
+	c.hooksMu.RLock()
+	defer c.hooksMu.RUnlock()
+
+	return len(c.hooks[name]) == 0
+}
+
+// expired reports whether entry has outlived the TTL that applies to it.
 func (c *TTLCachingSource) expired(entry cachedSecret) bool {
-	return c.clock.Since(entry.fetchedAt) >= c.ttl
+	ttl := c.ttl
+	if entry.absent {
+		ttl = c.negativeTTL
+	}
+
+	return c.clock.Since(entry.fetchedAt) >= ttl
 }
 
 // recordStaleness reports how old the value being served is.

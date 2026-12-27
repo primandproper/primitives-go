@@ -69,23 +69,12 @@ func (c conformanceCase) name() string {
 	return strings.TrimPrefix(t.PkgPath(), modulePath+"/") + "." + t.Name()
 }
 
-// notConfigs are the types that declare ValidateWithContext without being
-// configuration, each with the reason.
-var notConfigs = map[string]string{
-	"numbers.MinRange":  "a generic value type that validates its own bounds, not a config",
-	"numbers.OpenRange": "a generic value type that validates its own bounds, not a config",
-}
-
 func TestConfigConformance_EveryConfigTypeIsListed(t *testing.T) {
 	t.Parallel()
 
 	listed := map[string]bool{}
 	for _, c := range configTypes {
 		listed[c.name()] = true
-	}
-
-	for name := range notConfigs {
-		listed[name] = true
 	}
 
 	declared := declaredConfigTypes(t)

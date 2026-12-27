@@ -222,17 +222,32 @@ func TestSSMSecretSource_GetSecret(T *testing.T) {
 		test.EqOp(t, "/myapp/MY_PARAM", mc.lastName)
 	})
 
-	T.Run("name already path", func(t *testing.T) {
+	T.Run("an absolute name is used as given without a prefix", func(t *testing.T) {
 		t.Parallel()
-		cfg := &Config{Region: "us-east-1", Prefix: "/myapp/"}
 		mc := &mockSSMClient{value: "path-value"}
-		source, err := NewSecretSource(context.Background(), cfg, mc)
+		source, err := NewSecretSource(t.Context(), &Config{Region: "us-east-1"}, mc)
 		must.NoError(t, err)
 
-		got, err := source.GetSecret(context.Background(), "/existing/path/param")
+		got, err := source.GetSecret(t.Context(), "/existing/path/param")
 		must.NoError(t, err)
 		test.EqOp(t, "path-value", got)
 		test.EqOp(t, "/existing/path/param", mc.lastName)
+	})
+
+	T.Run("an absolute name is rejected without a call when a prefix is configured", func(t *testing.T) {
+		t.Parallel()
+		mc := &mockSSMClient{value: "path-value"}
+		source, obs := newRecordingSource(t, &Config{Region: "us-east-1", Prefix: "/myapp/"}, mc)
+
+		got, err := source.GetSecret(t.Context(), "/existing/path/param")
+		test.ErrorIs(t, err, secrets.ErrNameOutsideScope)
+		test.False(t, errors.Is(err, secrets.ErrSecretNotFound))
+		test.EqOp(t, "", got)
+		test.EqOp(t, "", mc.lastName)
+
+		obs.ObservedOperationWithData(t, map[string]any{
+			keys.SecretNameKey: "/existing/path/param",
+		})
 	})
 }
 
