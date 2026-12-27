@@ -62,7 +62,12 @@ func (m *mockMessageReceiver) ReceiveMessage(ctx context.Context, input *sqs.Rec
 	}
 }
 
-func (m *mockMessageReceiver) DeleteMessage(_ context.Context, input *sqs.DeleteMessageInput, _ ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error) {
+func (m *mockMessageReceiver) DeleteMessage(ctx context.Context, input *sqs.DeleteMessageInput, _ ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error) {
+	// As the AWS client does.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.deleted = append(m.deleted, aws.ToString(input.ReceiptHandle))
@@ -160,6 +165,29 @@ func Test_sqsConsumer_Consume(T *testing.T) {
 		test.Eq(t, []string{"good"}, receiver.deleted)
 		must.SliceLen(t, 1, reported)
 		test.ErrorIs(t, reported[0], errHandler)
+	})
+
+	T.Run("a message handled while Close waits is deleted", func(t *testing.T) {
+		t.Parallel()
+
+		receiver := newMockMessageReceiver([]types.Message{sqsMessage("body", "")})
+		started, returned := make(chan struct{}), make(chan error, 1)
+
+		c := buildTestConsumer(t, receiver, func(ctx context.Context, _ messagequeue.Message) error {
+			close(started)
+			<-ctx.Done()
+
+			return nil
+		}, messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+			t.Errorf("a handled message was reported as failed: %v", err)
+		}))
+
+		go func() { returned <- c.Consume(t.Context()) }()
+
+		<-started
+		must.NoError(t, c.Close(t.Context()))
+		test.ErrorIs(t, <-returned, messagequeue.ErrConsumerClosed)
+		test.Eq(t, []string{"body"}, receiver.deleted)
 	})
 
 	T.Run("a failed receive is retried", func(t *testing.T) {

@@ -63,7 +63,12 @@ func (m *mockKafkaReader) FetchMessage(ctx context.Context) (kafka.Message, erro
 	}
 }
 
-func (m *mockKafkaReader) CommitMessages(_ context.Context, msgs ...kafka.Message) error {
+func (m *mockKafkaReader) CommitMessages(ctx context.Context, msgs ...kafka.Message) error {
+	// As kafka-go's reader does.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.committed = append(m.committed, msgs...)
@@ -187,6 +192,30 @@ func Test_kafkaConsumer_Consume(T *testing.T) {
 		op := obs.ObservedOperationWithData(t, map[string]any{keys.TopicKey: observedTopic})
 		test.True(t, op.Ended)
 		must.SliceLen(t, 1, op.Errors)
+	})
+
+	T.Run("a message handled while Close waits is committed", func(t *testing.T) {
+		t.Parallel()
+
+		reader := newMockKafkaReader(kafka.Message{Offset: 7})
+		started, returned := make(chan struct{}), make(chan error, 1)
+
+		c, _ := buildTestConsumer(t, reader, func(ctx context.Context, _ messagequeue.Message) error {
+			close(started)
+			<-ctx.Done()
+
+			return nil
+		}, messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+			t.Errorf("a handled message was reported as failed: %v", err)
+		}))
+
+		go func() { returned <- c.Consume(t.Context()) }()
+
+		<-started
+		must.NoError(t, c.Close(t.Context()))
+		test.ErrorIs(t, <-returned, messagequeue.ErrConsumerClosed)
+		must.SliceLen(t, 1, reader.committed)
+		test.EqOp(t, int64(7), reader.committed[0].Offset)
 	})
 
 	T.Run("a commit error is reported and does not stop it", func(t *testing.T) {

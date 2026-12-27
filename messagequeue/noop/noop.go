@@ -74,7 +74,8 @@ func (n *ConsumerProvider) NewConsumer(context.Context, string, messagequeue.Han
 	return NewConsumer(), nil
 }
 
-// Consumer is the no-op messagequeue.Consumer.
+// Consumer is the no-op messagequeue.Consumer. Build one with NewConsumer: the
+// zero value panics when used.
 type Consumer struct {
 	lifecycle *consuming.Lifecycle
 }

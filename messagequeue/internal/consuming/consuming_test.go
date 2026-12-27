@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/messagequeue"
@@ -202,6 +203,42 @@ func TestDeliverer_Deliver(T *testing.T) {
 
 		test.NoError(t, d.Deliver(t.Context(), messagequeue.Message{}, func(context.Context, error) error { return errSettle }))
 		test.ErrorIs(t, reported, errSettle)
+	})
+
+	T.Run("settling outlives a stopped consumer, but not forever", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+
+			var reported error
+
+			d := newDeliverer(t, observability.NewRecordingObserver(),
+				func(context.Context, messagequeue.Message) error { return nil },
+				func(_ context.Context, _ messagequeue.Message, err error) { reported = err })
+
+			var stoppedAt time.Time
+
+			must.NoError(t, d.Deliver(ctx, messagequeue.Message{}, func(ctx context.Context, _ error) error {
+				// No limit while the consumer is running.
+				time.Sleep(time.Hour)
+				must.NoError(t, ctx.Err())
+
+				cancel()
+
+				stoppedAt = time.Now()
+
+				synctest.Wait()
+				must.NoError(t, ctx.Err())
+
+				<-ctx.Done()
+
+				return ctx.Err()
+			}))
+
+			test.EqOp(t, 5*time.Second, time.Since(stoppedAt))
+			test.ErrorIs(t, reported, context.Canceled)
+		})
 	})
 
 	T.Run("descends from the publisher's span and links to the local one", func(t *testing.T) {

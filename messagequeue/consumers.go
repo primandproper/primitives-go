@@ -77,8 +77,9 @@ type (
 
 		// Close stops Consume as canceling its context would, waits for it to
 		// return, and releases the topic, so that the provider can build another
-		// consumer for it. It works on a consumer that never consumed, and more
-		// than once.
+		// consumer for it. A message whose Handler succeeds meanwhile is still
+		// acknowledged. It works on a consumer that never consumed, and more than
+		// once.
 		//
 		// If ctx is done first Close returns its error, and the topic stays
 		// registered, because a handler is still running. Call it again to

@@ -21,6 +21,10 @@ const (
 	deliveryAttemptKey = "delivery_attempt"
 )
 
+// settleGrace is how long settling a message may go on once the consumer has been
+// told to stop.
+const settleGrace = 5 * time.Second
+
 // Deliverer hands messages to a consumer's handler, with the span, the metrics
 // and the error reporting that go around it.
 type Deliverer struct {
@@ -34,6 +38,10 @@ type Deliverer struct {
 // broker the outcome: it is given the handler's error and returns its own
 // failure. A handler that panics has failed. Either error is reported, and the
 // handler's is returned.
+//
+// settle's context outlives ctx by settleGrace. Stopping a consumer cancels ctx
+// and then waits for the handler, so on ctx itself a message handled during
+// shutdown could never be acknowledged, and would be delivered again.
 func (d *Deliverer) Deliver(ctx context.Context, msg messagequeue.Message, settle func(ctx context.Context, handlerErr error) error) error {
 	ctx, opts := extract(ctx, msg.Attributes)
 
@@ -58,7 +66,11 @@ func (d *Deliverer) Deliver(ctx context.Context, msg messagequeue.Message, settl
 		op.Acknowledge(handlerErr, "handling message")
 	}
 
-	settleErr := settle(ctx, handlerErr)
+	settleCtx, settled := settleContext(ctx)
+	settleErr := settle(settleCtx, handlerErr)
+
+	settled()
+
 	if settleErr != nil {
 		op.Acknowledge(settleErr, "settling message")
 	}
@@ -67,6 +79,29 @@ func (d *Deliverer) Deliver(ctx context.Context, msg messagequeue.Message, settl
 	d.report(ctx, op, msg, settleErr)
 
 	return handlerErr
+}
+
+// settleContext returns a context that ends settleGrace after ctx does, or that
+// long from now if ctx is already done. While ctx is live it sets no limit. The
+// caller must call the returned function.
+func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	settleCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	stop := context.AfterFunc(ctx, func() {
+		grace := time.NewTimer(settleGrace)
+		defer grace.Stop()
+
+		select {
+		case <-grace.C:
+			cancel()
+		case <-settleCtx.Done():
+		}
+	})
+
+	return settleCtx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // report tells the error handler about err, if there are both. A panic in it is
