@@ -85,8 +85,8 @@ var (
 // the PgxAccess capability) and derives its database/sql handle from that pool, so
 // both surfaces share one set of connections. The database/sql layer keeps its
 // otelsql instrumentation; if a metrics provider is supplied via
-// WithMetricsProvider, the driver emits SQL latency and other db.sql.* metrics
-// (e.g. db_sql_latency_milliseconds_bucket in Prometheus).
+// WithMetricsProvider, the driver emits the db.client.operation.duration
+// histogram, in seconds, and the db.sql.connection.* pool metrics.
 //
 // Both surfaces are traced through the provider given to WithTracerProvider, and
 // each statement is spanned once: otelsql spans what the database/sql handles
@@ -115,7 +115,7 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
 	logQueries := cfg.GetLogQueries()
 	if !logQueries {

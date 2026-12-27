@@ -201,7 +201,7 @@ func withoutStatementText(err error) error {
 // The password never appears in statement text. CREATE USER is a utility
 // statement and accepts no bind parameters, so the direct spelling has to
 // interpolate the credential into the SQL — and otelsql copies statement text
-// onto the db.statement span attribute whenever LOG_QUERIES is on, which puts a
+// onto the db.query.text span attribute whenever LOG_QUERIES is on, which puts a
 // live credential on a span that may well be exported to a third party. Binding
 // the arguments into settings and letting the server do the quoting means every
 // statement that goes over the wire is a constant.

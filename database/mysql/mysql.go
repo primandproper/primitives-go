@@ -39,8 +39,8 @@ var (
 
 // NewDatabaseClient provides a new DataManager client.
 // If a metrics provider is supplied via WithMetricsProvider, the DB driver will
-// use it so SQL latency and other db.sql.* metrics are emitted (e.g.
-// db_sql_latency_milliseconds_bucket in Prometheus).
+// use it to emit the db.client.operation.duration histogram, in seconds, and the
+// db.sql.connection.* pool metrics.
 func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...Option) (*Client, error) {
 	o := newOptions(opts)
 	o11y := observability.NewObserver(tracingName, o.logger, o.tracerProvider)
@@ -65,7 +65,7 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
 	if !cfg.GetLogQueries() {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
