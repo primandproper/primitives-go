@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 )
@@ -49,6 +50,22 @@ const (
 	// DefaultShutdownTimeout is how long Serve lets in-flight RPCs finish once
 	// its context is done, when Config.ShutdownTimeout is unset.
 	DefaultShutdownTimeout = 30 * time.Second
+
+	// DefaultMaxConcurrentStreams bounds the RPCs one client connection may have
+	// open at once. grpc-go's own default is no bound, which lets a single
+	// connection hold as many handlers open as it likes. A client that reaches
+	// the bound queues further calls until a stream closes.
+	//
+	// WithServerOptions(grpc.MaxConcurrentStreams(n)) overrides it.
+	DefaultMaxConcurrentStreams = 250
+
+	// DefaultKeepaliveMinTime is the shortest interval at which a client may send
+	// keepalive pings. One that pings more often is disconnected. grpc-go's own
+	// default is five minutes, and it refuses pings on a connection with no RPCs
+	// in flight, which this package permits.
+	//
+	// WithServerOptions(grpc.KeepaliveEnforcementPolicy(p)) overrides both.
+	DefaultKeepaliveMinTime = 30 * time.Second
 
 	// hardStopGrace is how long a forced stop waits for the RPCs it cancelled to
 	// return before leaving them behind.
@@ -164,6 +181,11 @@ func NewGRPCServer(
 		grpc.ChainStreamInterceptor(stream...),
 		grpc.MaxRecvMsgSize(maxReceive),
 		grpc.MaxSendMsgSize(maxSend),
+		grpc.MaxConcurrentStreams(DefaultMaxConcurrentStreams),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             DefaultKeepaliveMinTime,
+			PermitWithoutStream: true,
+		}),
 	}
 
 	if resolved.TLSCertificateKeyFile != "" && resolved.TLSCertificateFile != "" {
@@ -182,6 +204,10 @@ func NewGRPCServer(
 
 		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
+
+	// The caller's options go last, because grpc-go lets a later option override
+	// an earlier one.
+	serverOpts = append(serverOpts, o.serverOptions...)
 
 	grpcServer := grpc.NewServer(serverOpts...)
 	for _, rf := range registrationFunctions {

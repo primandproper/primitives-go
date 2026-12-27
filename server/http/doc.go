@@ -54,8 +54,9 @@ listener is said rather than inherited.
 # Static files and Universal Links
 
 RootLevelAssetsHandler serves root-level files out of a directory, refusing
-subdirectories and path traversal, for the single-page app whose bundle ships
-beside the binary. Register it last, as the catch-all.
+subdirectories, dotfiles and path traversal, for the single-page app whose bundle
+ships beside the binary. "/" serves index.html, and WithSPAFallback serves it for
+client-side routes as well. Register it last, as the catch-all.
 
 AppleAppSiteAssociationHandler serves /.well-known/apple-app-site-association
 from configuration — the document iOS fetches to associate a domain with an app.

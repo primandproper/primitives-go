@@ -18,6 +18,7 @@ type options struct {
 	serviceName      string
 	versionRoute     bool
 	verboseReadiness bool
+	spaFallback      bool
 }
 
 func newOptions(opts []Option) *options {
@@ -84,4 +85,18 @@ func WithVersionEndpoint() Option {
 // this is for a server or handler bound to a private listener.
 func WithVerboseReadiness() Option {
 	return func(o *options) { o.verboseReadiness = true }
+}
+
+// WithSPAFallback makes RootLevelAssetsHandler answer an unknown path with
+// index.html, for a single-page app that routes on the client. Loading
+// /users/123 directly then returns the app shell rather than a 404.
+//
+// It applies only to a path whose last segment has no file extension, so a
+// missing script or image is still a 404. A client-side route ending in
+// something that reads as an extension, such as /users/jane.doe, is a 404 too.
+//
+// It is off by default because it answers 200 for paths that do not exist. The
+// handler is the only thing that reads it.
+func WithSPAFallback() Option {
+	return func(o *options) { o.spaFallback = true }
 }
