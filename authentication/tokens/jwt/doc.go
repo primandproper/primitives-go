@@ -56,7 +56,9 @@ public, and presented as an HMAC secret it would verify whatever was signed with
 it.
 
 A token parses only as it was minted. Changing any character of it fails, including
-the last one of the signature, some of whose bits decode to nothing.
+the last one of the signature, some of whose bits decode to nothing. So does adding
+a line break anywhere, which base64 decoding would otherwise skip. Trim a token read
+from a file or an environment variable before parsing it.
 
 Beyond that, parsing requires exp to be present, and checks aud and iss against the
 values the issuer or verifier was built with.
