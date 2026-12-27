@@ -17,17 +17,37 @@ already exist — nothing here creates one.
 # Delivery
 
 At-least-once. A handler that succeeds deletes the message; one that returns an
-error leaves it, so it reappears after the queue's visibility timeout. Retry
+error leaves it, so it reappears after its visibility timeout, which is the
+queue's own unless Config.VisibilityTimeout is set. Retry
 limits and dead-lettering are the queue's own redrive policy, configured in AWS
 rather than here. Handlers must be idempotent; see the idempotency package.
 
-The consumer long-polls: each receive waits up to 20 seconds for up to 10
-messages, which paces the loop without spinning. A receive that fails returns
+The consumer long-polls: each receive waits up to 20 seconds for up to
+Config.MaxMessages messages, 10 by default, which paces the loop without spinning. A receive that fails returns
 immediately, so those are backed off explicitly before retrying.
 
 Messages are handled one at a time unless messagequeue.WithConcurrency says
-otherwise, so the visibility timeout has to cover the handling of a whole batch,
-not of one message. Messages of one message group are never handled concurrently.
+otherwise, so the last of a batch waits for all the others. Messages of one
+message group are never handled concurrently.
+
+# Visibility
+
+A received message is hidden from other consumers for the visibility timeout. So
+that a slow handler does not have its messages delivered twice, a heartbeat
+extends the timeout of every message the consumer holds, waiting ones included,
+each time half of it has passed. It stops for a message when its handler returns.
+SQS hides a message for 12 hours at most, however often it is extended.
+
+This needs the sqs:ChangeMessageVisibility permission and, unless
+Config.VisibilityTimeout is set, sqs:GetQueueAttributes, to read the queue's own
+timeout once. Without them the consumer still works, but logs errors and does not
+extend anything. Config.DisableHeartbeat turns the heartbeat off, and then the
+visibility timeout has to cover the handling of a whole batch.
+
+A consumer that is stopped calls no more handlers. Once the running ones have
+returned, it makes the messages it did not get to visible again, so that another
+consumer has them at once. That uses sqs:ChangeMessageVisibility too; without it,
+they come back after the visibility timeout.
 
 # Bodies and attributes
 

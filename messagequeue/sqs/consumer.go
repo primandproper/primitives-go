@@ -25,15 +25,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
-const (
-	longPollWaitSeconds = 20
-	maxNumberOfMessages = 10
-)
+const longPollWaitSeconds = 20
 
 type (
 	messageReceiver interface {
 		ReceiveMessage(ctx context.Context, input *sqs.ReceiveMessageInput, optFns ...func(*sqs.Options)) (*sqs.ReceiveMessageOutput, error)
 		DeleteMessage(ctx context.Context, input *sqs.DeleteMessageInput, optFns ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error)
+		ChangeMessageVisibilityBatch(ctx context.Context, input *sqs.ChangeMessageVisibilityBatchInput, optFns ...func(*sqs.Options)) (*sqs.ChangeMessageVisibilityBatchOutput, error)
+		GetQueueAttributes(ctx context.Context, input *sqs.GetQueueAttributesInput, optFns ...func(*sqs.Options)) (*sqs.GetQueueAttributesOutput, error)
 	}
 
 	sqsConsumer struct {
@@ -42,7 +41,9 @@ type (
 		deliverer   *consuming.Deliverer
 		lifecycle   *consuming.Lifecycle
 		receiver    messageReceiver
+		held        *heldMessages
 		queueURL    string
+		cfg         Config
 		concurrency int
 	}
 )
@@ -82,6 +83,7 @@ func provideSQSConsumer(
 	metricsProvider metrics.Provider,
 	receiver messageReceiver,
 	queueURL string,
+	cfg Config,
 	handler messagequeue.Handler,
 	opts *messagequeue.ConsumerOptions,
 	evict func(),
@@ -100,6 +102,8 @@ func provideSQSConsumer(
 		receiver:    receiver,
 		queueURL:    queueURL,
 		instruments: instruments,
+		held:        newHeldMessages(o11y, receiver, queueURL, cfg),
+		cfg:         cfg,
 		concurrency: opts.Concurrency,
 		deliverer: &consuming.Deliverer{
 			O11y:         o11y,
@@ -113,7 +117,8 @@ func provideSQSConsumer(
 
 // Consume polls the queue and hands messages to the handler until ctx is done.
 // A message whose handler succeeds is deleted; one whose handler fails is left,
-// and comes back after the queue's visibility timeout.
+// and comes back after its visibility timeout. Received messages the consumer
+// stops before handling are given back to the queue at once.
 func (c *sqsConsumer) Consume(ctx context.Context) error {
 	return c.lifecycle.Run(ctx, c.consume)
 }
@@ -124,6 +129,10 @@ func (c *sqsConsumer) Close(ctx context.Context) error {
 }
 
 func (c *sqsConsumer) consume(ctx context.Context) error {
+	// Runs after the handlers have returned, so that what is still held by then
+	// is what no handler was given.
+	defer c.held.release(ctx)
+
 	handlers := consuming.NewLimiter(c.concurrency)
 	defer handlers.Wait()
 
@@ -136,9 +145,12 @@ func (c *sqsConsumer) consume(ctx context.Context) error {
 			return err
 		}
 
+		c.held.ensureHeartbeat(ctx)
+
 		output, err := c.receiver.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
 			QueueUrl:              aws.String(c.queueURL),
-			MaxNumberOfMessages:   maxNumberOfMessages,
+			MaxNumberOfMessages:   int32(c.cfg.MaxMessages),
+			VisibilityTimeout:     wholeSeconds(c.cfg.VisibilityTimeout.Duration()),
 			WaitTimeSeconds:       longPollWaitSeconds,
 			MessageAttributeNames: []string{"All"},
 			MessageSystemAttributeNames: []types.MessageSystemAttributeName{
@@ -173,6 +185,12 @@ func (c *sqsConsumer) consume(ctx context.Context) error {
 			handlers.Release()
 
 			continue
+		}
+
+		// All of them, and not only the ones about to be handled: the last of a
+		// batch waits, hidden, for all the others.
+		for _, lane := range lanes {
+			c.held.add(lane...)
 		}
 
 		for i, lane := range lanes {
@@ -235,6 +253,8 @@ func (c *sqsConsumer) handle(ctx context.Context, msg *types.Message) {
 	// The handler's error has been reported by the time Deliver returns it, and
 	// leaving the message on the queue is all there is to do about it.
 	_ = c.deliverer.Deliver(ctx, toMessage(msg), func(ctx context.Context, handlerErr error) error { //nolint:errcheck // see above
+		c.held.remove(msg)
+
 		if handlerErr != nil {
 			return nil //nolint:nilerr // settling did not fail, and Deliver reports the handler's error itself
 		}
@@ -283,17 +303,23 @@ type ConsumerProvider struct {
 	metricsProvider metrics.Provider
 	consumerCache   map[string]messagequeue.Consumer
 	sqsClient       messageReceiver
+	cfg             Config
 	consumerCacheMu sync.RWMutex
 }
 
 // NewSQSConsumerProvider returns a ConsumerProvider for SQS.
 func NewSQSConsumerProvider(ctx context.Context, queueCfg Config, opts ...Option) (*ConsumerProvider, error) {
 	o := newOptions(opts)
+	resolved := queueCfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
+		return nil, errors.Wrap(err, "validating SQS config")
+	}
 
 	var loadOpts []func(*config.LoadOptions) error
-	if queueCfg.QueueAddress != "" {
+	if resolved.QueueAddress != "" {
 		// Override the AWS endpoint (e.g. to point at localstack) when configured.
-		loadOpts = append(loadOpts, config.WithBaseEndpoint(queueCfg.QueueAddress))
+		loadOpts = append(loadOpts, config.WithBaseEndpoint(resolved.QueueAddress))
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx, loadOpts...)
@@ -307,6 +333,7 @@ func NewSQSConsumerProvider(ctx context.Context, queueCfg Config, opts ...Option
 		tracerProvider:  o.tracerProvider,
 		metricsProvider: o.metricsProvider,
 		sqsClient:       svc,
+		cfg:             resolved,
 		consumerCache:   map[string]messagequeue.Consumer{},
 	}, nil
 }
@@ -345,7 +372,7 @@ func (p *ConsumerProvider) NewConsumer(ctx context.Context, topic string, handle
 
 	var c *sqsConsumer
 
-	c, err = provideSQSConsumer(op.Logger(), p.tracerProvider, p.metricsProvider, p.sqsClient, topic, handler, o, func() {
+	c, err = provideSQSConsumer(op.Logger(), p.tracerProvider, p.metricsProvider, p.sqsClient, topic, p.cfg, handler, o, func() {
 		topics.Evict[messagequeue.Consumer](&p.consumerCacheMu, p.consumerCache, topic, c)
 	})
 	if err != nil {

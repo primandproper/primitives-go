@@ -172,12 +172,13 @@ type PublisherProvider struct {
 // NewSQSPublisherProvider returns a PublisherProvider for a given address.
 func NewSQSPublisherProvider(ctx context.Context, queueCfg Config, opts ...Option) (*PublisherProvider, error) {
 	o := newOptions(opts)
+	resolved := queueCfg.WithDefaults()
 
 	var loadOpts []func(*config.LoadOptions) error
-	if queueCfg.QueueAddress != "" {
+	if resolved.QueueAddress != "" {
 		// Override the AWS endpoint (e.g. to point at localstack) when configured,
 		// mirroring the consumer provider.
-		loadOpts = append(loadOpts, config.WithBaseEndpoint(queueCfg.QueueAddress))
+		loadOpts = append(loadOpts, config.WithBaseEndpoint(resolved.QueueAddress))
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx, loadOpts...)
