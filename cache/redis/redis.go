@@ -789,6 +789,8 @@ func buildRedisClient(cfg *Config) (redisClient, error) {
 		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
 		Cluster:   cfg.clusterMode(),
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 }
 

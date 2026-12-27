@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
@@ -103,7 +104,7 @@ func (p *kafkaPublisher) PublishAsync(ctx context.Context, data any, opts ...mes
 	}
 }
 
-func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, brokers []string, topic string, evict func()) (*kafkaPublisher, error) {
+func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, transport kafka.RoundTripper, brokers []string, topic string, evict func()) (*kafkaPublisher, error) {
 	instruments, err := mqmetrics.NewPublisher(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -111,6 +112,7 @@ func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provide
 
 	writer := &kafka.Writer{
 		Addr:                   kafka.TCP(brokers...),
+		Transport:              transport,
 		Topic:                  topic,
 		AllowAutoTopicCreation: true,
 		RequiredAcks:           kafka.RequireAll,
@@ -150,6 +152,8 @@ type PublisherProvider struct {
 	publisherCache    map[string]messagequeue.Publisher
 	tracerProvider    tracing.Provider
 	metricsProvider   metrics.Provider
+	connection        *connection
+	connectionErr     error
 	brokers           []string
 	publisherCacheHat sync.RWMutex
 }
@@ -157,12 +161,21 @@ type PublisherProvider struct {
 var _ messagequeue.PublisherProvider = (*PublisherProvider)(nil)
 
 // NewKafkaPublisherProvider returns a PublisherProvider backed by Kafka.
+//
+// It does not fail. TLS or SASL settings it cannot use, such as a CA file that is
+// not there, are reported by NewPublisher and Ping.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewKafkaPublisherProvider(cfg Config, opts ...Option) *PublisherProvider {
 	o := newOptions(opts)
 	logger := logging.EnsureLogger(o.logger)
 	logger.WithValue("brokers", cfg.Brokers).Info("setting up kafka publisher")
 
+	conn, err := newConnection(&cfg, o)
+
 	return &PublisherProvider{
+		connection:      conn,
+		connectionErr:   err,
 		logger:          logger,
 		brokers:         cfg.Brokers,
 		publisherCache:  map[string]messagequeue.Publisher{},
@@ -177,6 +190,10 @@ func (p *PublisherProvider) NewPublisher(_ context.Context, topic string) (messa
 		return nil, messagequeue.ErrEmptyTopicName
 	}
 
+	if p.connectionErr != nil {
+		return nil, platformerrors.Wrap(p.connectionErr, "configuring kafka connection")
+	}
+
 	p.publisherCacheHat.Lock()
 	defer p.publisherCacheHat.Unlock()
 	if cached, ok := p.publisherCache[topic]; ok {
@@ -188,7 +205,7 @@ func (p *PublisherProvider) NewPublisher(_ context.Context, topic string) (messa
 		err error
 	)
 
-	pub, err = provideKafkaPublisher(p.logger, p.tracerProvider, p.metricsProvider, p.brokers, topic, func() {
+	pub, err = provideKafkaPublisher(p.logger, p.tracerProvider, p.metricsProvider, p.connection.transport, p.brokers, topic, func() {
 		topics.Evict[messagequeue.Publisher](&p.publisherCacheHat, p.publisherCache, topic, pub)
 	})
 	if err != nil {
@@ -200,13 +217,18 @@ func (p *PublisherProvider) NewPublisher(_ context.Context, topic string) (messa
 	return pub, nil
 }
 
-// Ping checks connectivity by attempting to dial a broker.
+// Ping checks connectivity by dialing the first broker, and authenticating to
+// it if SASL is configured. It gives up when ctx is done, or after ten seconds.
 func (p *PublisherProvider) Ping(ctx context.Context) error {
 	if len(p.brokers) == 0 {
 		return fmt.Errorf("no kafka brokers configured")
 	}
 
-	conn, err := kafka.DialContext(ctx, "tcp", p.brokers[0])
+	if p.connectionErr != nil {
+		return platformerrors.Wrap(p.connectionErr, "configuring kafka connection")
+	}
+
+	conn, err := p.connection.dialer.DialContext(ctx, "tcp", p.brokers[0])
 	if err != nil {
 		return err
 	}
@@ -222,6 +244,10 @@ func (p *PublisherProvider) Close() {
 
 	for _, pub := range publishers {
 		pub.Stop()
+	}
+
+	if p.connection != nil {
+		p.connection.close()
 	}
 }
 

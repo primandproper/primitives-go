@@ -147,6 +147,8 @@ type PublisherProvider struct {
 // QueueAddresses built cleanly and the provider came back holding a nil
 // client — which nothing noticed until the first Publish panicked, in
 // whichever goroutine happened to make it.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewRedisPublisherProvider(ctx context.Context, cfg Config, opts ...Option) (*PublisherProvider, error) {
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating redis publisher config")
@@ -163,6 +165,9 @@ func NewRedisPublisherProvider(ctx context.Context, cfg Config, opts ...Option) 
 		Username:  cfg.Username,
 		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.QueueAddresses,
+		Cluster:   cfg.Cluster,
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building redis client")

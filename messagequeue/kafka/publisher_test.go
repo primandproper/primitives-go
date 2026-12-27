@@ -364,7 +364,7 @@ func Test_provideKafkaPublisher_balancer(T *testing.T) {
 	T.Run("routes one key to one partition", func(t *testing.T) {
 		t.Parallel()
 
-		pub, err := provideKafkaPublisher(nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
+		pub, err := provideKafkaPublisher(nil, nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
 		must.NoError(t, err)
 
 		writer, ok := pub.writer.(*kafka.Writer)
@@ -383,7 +383,7 @@ func Test_provideKafkaPublisher_balancer(T *testing.T) {
 	T.Run("separates two keys", func(t *testing.T) {
 		t.Parallel()
 
-		pub, err := provideKafkaPublisher(nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
+		pub, err := provideKafkaPublisher(nil, nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
 		must.NoError(t, err)
 
 		writer, ok := pub.writer.(*kafka.Writer)

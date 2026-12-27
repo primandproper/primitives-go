@@ -201,7 +201,7 @@ precondition this transport has no business answering from a stored copy.
 
 # Request signing
 
-WithRequestSigning stamps an HMAC signature over every outgoing request body, so
+WithRequestSigning stamps an HMAC signature over every outgoing request, so
 a first-party callee can prove the call came from a holder of the shared key:
 
 	client, err := httpclient.NewHTTPClient(

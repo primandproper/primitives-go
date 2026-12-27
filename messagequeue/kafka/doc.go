@@ -61,11 +61,23 @@ messagequeue.WithDeduplicationKey is accepted and ignored. Kafka's idempotent
 producer deduplicates on its own producer/sequence numbers, not on a
 caller-supplied key.
 
+# TLS and authentication
+
+Connections are plaintext and unauthenticated by default. Set cfg.TLS.Enabled to
+encrypt them, with cfg.TLS.CAFile when the brokers' certificates are not from a
+public CA; see config.ClientTLS. Set cfg.SASL to authenticate with PLAIN,
+SCRAM-SHA-256 or SCRAM-SHA-512. PLAIN sends the password itself, so use it only
+with TLS.
+
+WithSASLMechanism supplies any other mechanism, which is how to reach an MSK
+cluster that uses IAM, and WithDialer any other way of opening a connection.
+
 # Lifecycle
 
 Constructing either provider does not touch the network; a bad broker list
-surfaces on the first publish or fetch. The publisher provider's Ping dials the
-first broker. Each consumer owns its reader, which joins the group as soon as the
+surfaces on the first publish or fetch. TLS or SASL settings that cannot be used
+are reported by NewPublisher, NewConsumer and Ping. The publisher provider's Ping
+dials the first broker, and authenticates to it. Each consumer owns its reader, which joins the group as soon as the
 consumer is built, and closes it when Consume returns or the consumer is closed. So
 the consumer provider's Close has nothing to do.
 

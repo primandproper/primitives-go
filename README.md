@@ -96,7 +96,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `authentication/oauth2server/mcp`   | An MCP server behind oauth2server's Verifier: bearer guard, RFC 9728 document, SDK `TokenVerifier` | — |
 | `authorization`                     | Role/permission policy, enforcement                                         | static (default), cached (+ http, grpc) |
 | `cryptography`                      | Cryptographic primitives                                                    | encryption (aes, kms), hashing |
-| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v1                             |
+| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v2, v1                         |
 | `random`                            | Secure randomness                                                           | —                              |
 | `identifiers`                       | ID generation                                                               | —                              |
 

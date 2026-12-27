@@ -133,6 +133,29 @@ func TestUploader_RefusedInputIsNotAFailure(T *testing.T) {
 	}
 }
 
+func TestIsRefused(T *testing.T) {
+	T.Parallel()
+
+	T.Run("accepts a failed precondition", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		b := memblob.OpenBucket(&memblob.Options{})
+		must.NoError(t, b.WriteAll(ctx, "a.txt", []byte("x"), nil))
+
+		test.True(t, isRefused(b.WriteAll(ctx, "a.txt", []byte("y"), &blob.WriterOptions{IfNotExist: true})))
+	})
+
+	T.Run("leaves an uncoded error a failure", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := newFailingBucket(t).ReadAll(t.Context(), "a.txt")
+		must.Error(t, err)
+		test.False(t, isRefused(err))
+		test.False(t, isNotFound(err))
+	})
+}
+
 func TestIsSigningRefused(T *testing.T) {
 	T.Parallel()
 

@@ -65,5 +65,16 @@ subscription when Consume returns or the consumer is closed.
 One consumer per topic per provider: a second NewConsumer for the same topic
 returns messagequeue.ErrConsumerAlreadyRegistered until the first is closed, rather
 than handing back the first caller's consumer wired to the first caller's handler.
+
+# TLS and clusters
+
+The connection is plaintext by default. Set cfg.TLS.Enabled to encrypt it, with
+cfg.TLS.CAFile when the server's certificate is not from a public CA; see
+config.ClientTLS.
+
+A cluster is inferred from more than one address, and one reached through a
+single address is declared with cfg.Cluster. cfg.DB selects a database other than
+0, but pub/sub ignores the database: a message published in one reaches the
+subscribers in all of them.
 */
 package redis
