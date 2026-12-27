@@ -210,6 +210,7 @@ func TestExponentialBackoffPolicy_SleepsOnTheInjectedClock(T *testing.T) {
 			InitialDelay: config.Duration(time.Hour),
 			MaxDelay:     config.Duration(4 * time.Hour),
 			Multiplier:   2,
+			Jitter:       JitterNone,
 		}, WithClock(injected))
 
 		err := policy.Execute(t.Context(), func(context.Context) error {
@@ -245,6 +246,7 @@ func TestExponentialBackoffPolicy_SleepsOnTheInjectedClock(T *testing.T) {
 		})
 
 		test.ErrorIs(t, err, failure)
+		test.ErrorIs(t, err, context.Canceled)
 		test.EqOp(t, 1, attempts)
 		// Cut short is not exhausted: the loop had attempts left.
 		_, ok := retry.Attempts(err)

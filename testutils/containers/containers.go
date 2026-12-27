@@ -82,7 +82,7 @@ func DefaultRetryConfig() retrycfg.Config {
 	return retrycfg.Config{
 		MaxAttempts:  defaultMaxAttempts,
 		InitialDelay: config.Duration(defaultInitialDelay),
-		UseJitter:    false,
+		Jitter:       retrycfg.JitterNone,
 	}
 }
 
@@ -122,7 +122,7 @@ func readinessRetryConfig() retrycfg.Config {
 		InitialDelay: config.Duration(100 * time.Millisecond),
 		MaxDelay:     config.Duration(2 * time.Second),
 		Multiplier:   2,
-		UseJitter:    false,
+		Jitter:       retrycfg.JitterNone,
 	}
 }
 

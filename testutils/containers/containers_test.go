@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"github.com/testcontainers/testcontainers-go"
@@ -45,7 +47,7 @@ func TestDefaultRetryConfig(T *testing.T) {
 	cfg := DefaultRetryConfig()
 	test.EqOp(T, uint(defaultMaxAttempts), cfg.MaxAttempts)
 	test.EqOp(T, defaultInitialDelay, cfg.InitialDelay.Duration())
-	test.False(T, cfg.UseJitter)
+	test.EqOp(T, retrycfg.JitterNone, cfg.Jitter)
 }
 
 func TestStartWithRetry(T *testing.T) {

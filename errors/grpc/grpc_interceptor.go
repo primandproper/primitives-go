@@ -13,10 +13,12 @@ import (
 	"github.com/cockroachdb/errors/errorspb"
 	"github.com/cockroachdb/errors/markers"
 	gogoproto "github.com/gogo/protobuf/proto"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 const encodedErrorTypeURL = "type.googleapis.com/cockroach.errorspb.EncodedError"
@@ -266,15 +268,18 @@ func RegisterClientSafeSentinels(sentinels ...error) {
 // statusWithDetails builds the status the interceptors return: the code and
 // message they settled on, carrying the details this package puts on the wire.
 //
-// There are two, for different readers, and they are attached separately so that
-// one failing to marshal does not cost the other. The ErrorInfo is the client's —
+// There are three, for different readers, and they are attached separately so that
+// one failing to marshal does not cost the others. The RetryInfo is carried over
+// from the status err was already shaped as, which is how the hint on
+// ratelimiting/grpc's refusal survives these interceptors being chained outside
+// it; whoever attached it chose to disclose it. The ErrorInfo is the client's —
 // a stable identifier to branch on, safe to forward — and is always attached
 // when there is one. The EncodedError is the peer's: the whole chain,
 // unredacted, and attached only when cfg asks for it with WithPeerDetail.
 // Keeping them in distinct details is what lets StripEncodedErrorDetail remove
 // one and leave the other; see ClientReason.
 //
-// Both are attached best-effort, as the encoded detail always has been: a status
+// All are attached best-effort, as the encoded detail always has been: a status
 // that says the right code and message without a detail is better than an error
 // about attaching one.
 func statusWithDetails(ctx context.Context, cfg *config, code codes.Code, msg string, err error) *status.Status {
@@ -283,6 +288,14 @@ func statusWithDetails(ctx context.Context, cfg *config, code codes.Code, msg st
 	if info := clientReasonDetail(err); info != nil {
 		if stWithInfo, withInfoErr := st.WithDetails(info); withInfoErr == nil {
 			st = stWithInfo
+		}
+	}
+
+	if shaped, ok := handlerStatus(err); ok {
+		if delay, hinted := retryDelay(shaped); hinted {
+			if stWithRetry, withRetryErr := st.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(delay)}); withRetryErr == nil {
+				st = stWithRetry
+			}
 		}
 	}
 
@@ -465,11 +478,17 @@ func (e *decodedError) Is(target error) bool { return markers.Is(e.decoded, targ
 // Std errors.Is works on what it returns, which is not free — see decodedError's
 // Is method for why it takes one, and what the alternative silently cost.
 //
+// A status carrying google.rpc.RetryInfo, which is how ratelimiting/grpc says
+// when to come back, is returned as an error with a RetryAfter method whether or
+// not there was a chain to decode, so a retry.Policy around the call waits at
+// least that long.
+//
 // Unary only, and that is narrower than the encoding side: the server has
 // StreamErrorEncodingInterceptor, so a streaming RPC's error does cross the
 // wire encoded, but nothing on the client decodes it yet. A client of a
 // streaming RPC therefore gets a *status.Error that std errors.Is does not
-// match, and DecodeErrorFromStatus is what such a client calls by hand today.
+// match, and DecodeErrorFromStatus is what such a client calls by hand today, with
+// RetryAfterFromStatus for the hint.
 func UnaryErrorDecodingInterceptor() grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
@@ -493,9 +512,9 @@ func UnaryErrorDecodingInterceptor() grpc.UnaryClientInterceptor {
 		if decoded == nil || stderrors.Is(decoded, err) {
 			// Nothing was encoded in the details, so the status error is
 			// already the best answer and wrapping it would only hide it.
-			return err
+			return withRetryHint(err, st)
 		}
 
-		return &decodedError{decoded: decoded, status: st}
+		return withRetryHint(&decodedError{decoded: decoded, status: st}, st)
 	}
 }

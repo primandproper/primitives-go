@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/retry"
 
@@ -40,7 +41,7 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 			MaxAttempts:  5,
 			InitialDelay: 1,
 			MaxDelay:     10,
-			UseJitter:    false,
+			Jitter:       JitterNone,
 		})
 		ctx := context.Background()
 		attempts := 0
@@ -64,7 +65,7 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 			MaxAttempts:  3,
 			InitialDelay: 1,
 			MaxDelay:     10,
-			UseJitter:    false,
+			Jitter:       JitterNone,
 		})
 		ctx := context.Background()
 		attempts := 0
@@ -170,7 +171,7 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 			MaxAttempts:  3,
 			InitialDelay: 1,
 			MaxDelay:     10,
-			UseJitter:    true,
+			Jitter:       JitterEqual,
 		})
 		ctx := context.Background()
 		attempts := 0
@@ -190,7 +191,7 @@ func TestExponentialBackoffPolicy_Execute(T *testing.T) {
 		policy := newPolicy(t, Config{
 			MaxAttempts:  10,
 			InitialDelay: config.Duration(time.Hour),
-			UseJitter:    false,
+			Jitter:       JitterNone,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -287,7 +288,7 @@ func TestExponentialBackoffPolicy_ContextCancellation(T *testing.T) {
 		test.EqOp(t, 0, attempts)
 	})
 
-	T.Run("cancellation after a failure reports the failure, not the cancellation", func(t *testing.T) {
+	T.Run("cancellation after a failure reports both", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -309,9 +310,10 @@ func TestExponentialBackoffPolicy_ContextCancellation(T *testing.T) {
 			return sentinel
 		})
 
-		// The operation's error is the useful one — "context canceled" would
-		// lose why the work was failing in the first place.
+		// The operation's error says why the work was failing, and the context's
+		// says the loop was told to stop rather than gave up.
 		test.ErrorIs(t, err, sentinel)
+		test.ErrorIs(t, err, context.Canceled)
 		test.EqOp(t, 1, attempts)
 	})
 
@@ -358,7 +360,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("is DelayFor when jitter is off", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second)}
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second), Jitter: JitterNone}
 
 		test.EqOp(t, time.Second, ScheduledDelayFor(cfg, 1))
 		test.EqOp(t, 2*time.Second, ScheduledDelayFor(cfg, 2))
@@ -371,7 +373,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("jitter stays within the un-jittered bound", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second), UseJitter: true}
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second), Jitter: JitterFull}
 
 		for range 500 {
 			got := ScheduledDelayFor(cfg, 3)
@@ -385,13 +387,26 @@ func TestScheduledDelayFor(T *testing.T) {
 		}
 	})
 
+	T.Run("equal jitter is the default", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{InitialDelay: config.Duration(time.Second), Multiplier: 2, MaxDelay: config.Duration(10 * time.Second)}
+
+		for range 500 {
+			got := ScheduledDelayFor(cfg, 3)
+
+			must.GreaterEq(t, 2*time.Second, got)
+			must.Less(t, 4*time.Second, got)
+		}
+	})
+
 	// A jittered delay can land arbitrarily close to zero, and a row that
 	// becomes claimable immediately spins against whatever failure put it
 	// there rather than waiting the failure out.
 	T.Run("floors a near-zero draw at a millisecond", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: config.Duration(time.Microsecond), Multiplier: 1, MaxDelay: config.Duration(time.Second), UseJitter: true}
+		cfg := Config{InitialDelay: config.Duration(time.Microsecond), Multiplier: 1, MaxDelay: config.Duration(time.Second), Jitter: JitterFull}
 
 		for range 500 {
 			test.EqOp(t, time.Millisecond, ScheduledDelayFor(cfg, 1))
@@ -403,7 +418,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("floors an un-jittered delay below a millisecond", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: config.Duration(time.Nanosecond), Multiplier: 1, MaxDelay: config.Duration(time.Second)}
+		cfg := Config{InitialDelay: config.Duration(time.Nanosecond), Multiplier: 1, MaxDelay: config.Duration(time.Second), Jitter: JitterNone}
 
 		test.EqOp(t, time.Millisecond, ScheduledDelayFor(cfg, 1))
 	})
@@ -415,7 +430,7 @@ func TestScheduledDelayFor(T *testing.T) {
 	T.Run("treats a non-positive attempt as the first", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := Config{InitialDelay: config.Duration(250 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Minute)}
+		cfg := Config{InitialDelay: config.Duration(250 * time.Millisecond), Multiplier: 2, MaxDelay: config.Duration(time.Minute), Jitter: JitterNone}
 
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, 0))
 		test.EqOp(t, ScheduledDelayFor(cfg, 1), ScheduledDelayFor(cfg, -5))
@@ -448,4 +463,175 @@ func TestNewExponentialBackoffPolicy(T *testing.T) {
 		must.Error(t, err)
 		test.Nil(t, policy)
 	})
+}
+
+// recordingClock never sleeps, and hands each wait it was asked for to record.
+func recordingClock(record func(time.Duration)) *clockmock.ClockMock {
+	return &clockmock.ClockMock{
+		SleepFunc: func(ctx context.Context, d time.Duration) error {
+			record(d)
+
+			return ctx.Err()
+		},
+	}
+}
+
+// waitsFor runs cfg's policy against an operation that always returns failure,
+// and returns the waits between the attempts.
+func waitsFor(t *testing.T, cfg Config, failure error, opts ...Option) []time.Duration {
+	t.Helper()
+
+	var waits []time.Duration
+
+	c := recordingClock(func(d time.Duration) { waits = append(waits, d) })
+	policy := newPolicy(t, cfg, append([]Option{WithClock(c)}, opts...)...)
+
+	must.ErrorIs(t, policy.Execute(t.Context(), func(context.Context) error { return failure }), failure)
+
+	return waits
+}
+
+func TestExponentialBackoffPolicy_Jitter(T *testing.T) {
+	T.Parallel()
+
+	failure := errors.New("transient")
+
+	T.Run("the zero config spreads its waits within the equal-jitter bounds", func(t *testing.T) {
+		t.Parallel()
+
+		distinct := map[time.Duration]struct{}{}
+
+		for range 1000 {
+			waits := waitsFor(t, Config{}, failure)
+			must.SliceLen(t, 2, waits)
+
+			must.GreaterEq(t, 100*time.Millisecond, waits[1])
+			must.Less(t, 200*time.Millisecond, waits[1])
+
+			distinct[waits[1]] = struct{}{}
+		}
+
+		test.Greater(t, 1, len(distinct))
+	})
+
+	T.Run("none waits the exact schedule", func(t *testing.T) {
+		t.Parallel()
+
+		test.Eq(t,
+			[]time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond},
+			waitsFor(t, Config{MaxAttempts: 4, Jitter: JitterNone}, failure))
+	})
+
+	T.Run("full reaches the bottom of the interval, which equal does not", func(t *testing.T) {
+		t.Parallel()
+
+		zero := WithRand(func() float64 { return 0 })
+
+		test.Eq(t, []time.Duration{0}, waitsFor(t, Config{MaxAttempts: 2, Jitter: JitterFull}, failure, zero))
+		test.Eq(t, []time.Duration{50 * time.Millisecond}, waitsFor(t, Config{MaxAttempts: 2, Jitter: JitterEqual}, failure, zero))
+	})
+}
+
+func TestExponentialBackoffPolicy_DelayHint(T *testing.T) {
+	T.Parallel()
+
+	failure := errors.New("throttled")
+
+	T.Run("the next wait is at least the hint", func(t *testing.T) {
+		t.Parallel()
+
+		waits := waitsFor(t, Config{MaxAttempts: 2}, retry.After(failure, 2*time.Second))
+		test.Eq(t, []time.Duration{2 * time.Second}, waits)
+	})
+
+	T.Run("a hint above MaxDelay waits MaxDelay", func(t *testing.T) {
+		t.Parallel()
+
+		waits := waitsFor(t, Config{MaxAttempts: 2}, retry.After(failure, time.Hour))
+		test.Eq(t, []time.Duration{defaultMaxDelay}, waits)
+	})
+
+	T.Run("a hint below the backoff does not shorten it", func(t *testing.T) {
+		t.Parallel()
+
+		waits := waitsFor(t, Config{MaxAttempts: 2, Jitter: JitterNone}, retry.After(failure, time.Millisecond))
+		test.Eq(t, []time.Duration{defaultInitialDelay}, waits)
+	})
+}
+
+func TestWithRetryIf(T *testing.T) {
+	T.Parallel()
+
+	transient := errors.New("transient")
+	invalid := errors.New("invalid")
+
+	run := func(t *testing.T, failure error, opts ...Option) (attempts int, err error) {
+		t.Helper()
+
+		policy := newPolicy(t, Config{}, append([]Option{WithClock(recordingClock(func(time.Duration) {}))}, opts...)...)
+		err = policy.Execute(t.Context(), func(context.Context) error {
+			attempts++
+
+			return failure
+		})
+
+		return attempts, err
+	}
+
+	onlyTransient := WithRetryIf(func(err error) bool { return errors.Is(err, transient) })
+
+	T.Run("a rejected error runs the operation once", func(t *testing.T) {
+		t.Parallel()
+
+		attempts, err := run(t, invalid, onlyTransient)
+		test.EqOp(t, 1, attempts)
+		test.ErrorIs(t, err, invalid)
+		// Refused rather than exhausted: the loop had attempts left.
+		test.False(t, errors.Is(err, retry.ErrExhausted))
+	})
+
+	T.Run("an accepted error is retried", func(t *testing.T) {
+		t.Parallel()
+
+		attempts, err := run(t, transient, onlyTransient)
+		test.EqOp(t, defaultMaxAttempts, attempts)
+		test.ErrorIs(t, err, retry.ErrExhausted)
+	})
+
+	T.Run("Unretryable wins over a predicate that accepts everything", func(t *testing.T) {
+		t.Parallel()
+
+		attempts, err := run(t, retry.Unretryable(transient), WithRetryIf(func(error) bool { return true }))
+		test.EqOp(t, 1, attempts)
+		test.ErrorIs(t, err, transient)
+	})
+
+	T.Run("nil is ignored", func(t *testing.T) {
+		t.Parallel()
+
+		attempts, err := run(t, invalid, WithRetryIf(nil))
+		test.EqOp(t, defaultMaxAttempts, attempts)
+		test.Error(t, err)
+	})
+}
+
+func TestExponentialBackoffPolicy_CancelledDuringBackoff(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	lastOpErr := errors.New("connection refused")
+	attempts := 0
+
+	policy := newPolicy(t, Config{}, WithClock(recordingClock(func(time.Duration) { cancel() })))
+	err := policy.Execute(ctx, func(context.Context) error {
+		attempts++
+
+		return lastOpErr
+	})
+
+	test.ErrorIs(t, err, context.Canceled)
+	test.ErrorIs(t, err, lastOpErr)
+	test.EqOp(t, 1, attempts)
 }
