@@ -10,6 +10,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
@@ -146,6 +147,7 @@ func provideKafkaPublisher(logger logging.Logger, tracerProvider tracing.Provide
 // Kafka can depend on that choice rather than on the interface every
 // broker shares.
 type PublisherProvider struct {
+	closing           teardown.Once
 	logger            logging.Logger
 	publisherCache    map[string]messagequeue.Publisher
 	tracerProvider    tracing.Provider
@@ -247,4 +249,14 @@ func (p *PublisherProvider) Close() {
 	if p.connection != nil {
 		p.connection.close()
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. A publisher that fails to flush logs it.
+func (p *PublisherProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, func() error {
+		p.Close()
+
+		return nil
+	})
 }

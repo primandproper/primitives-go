@@ -128,6 +128,12 @@ func (m *Manager[T]) Close() error {
 	return platformerrors.Wrap(m.store.Close(), "closing idempotency record store")
 }
 
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done.
+func (m *Manager[T]) Shutdown(ctx context.Context) error {
+	return m.closing.Do(ctx, m.Close)
+}
+
 // Do runs fn at most once for key, within the key space of the principal named
 // by WithPrincipal.
 //

@@ -6,6 +6,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/cache"
 	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
@@ -119,8 +120,6 @@ type (
 		o11y   observability.Observer
 		clock  clock.Clock
 
-		recordable func(*T) bool
-
 		requestCounter       metrics.Int64Counter
 		claimLostCounter     metrics.Int64Counter
 		recordFailureCounter metrics.Int64Counter
@@ -131,7 +130,10 @@ type (
 		tracerProvider  tracing.Provider
 		metricsProvider metrics.Provider
 
+		recordable func(*T) bool
+
 		keyPrefix          string
+		closing            teardown.Once
 		ttl                time.Duration
 		inFlightTTL        time.Duration
 		maxKeyLength       int

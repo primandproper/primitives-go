@@ -86,3 +86,8 @@ func (e *SecretSource) Close() error {
 	e.o11y.Logger().Debug("closing env secret source")
 	return nil
 }
+
+// Shutdown is Close under the name a do container calls.
+func (e *SecretSource) Shutdown(context.Context) error {
+	return e.Close()
+}

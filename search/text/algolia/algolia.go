@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -65,7 +66,7 @@ func NewIndexManager[T any](
 		o11y: observability.NewObserverWithValues(fmt.Sprintf("search_%s", indexName), o.logger, o.tracerProvider,
 			map[string]any{keys.IndexNameKey: indexName}),
 		client:         algolia.NewClientWithConfig(clientConfig).InitIndex(indexName),
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 		instruments:    instruments,
 	}
 

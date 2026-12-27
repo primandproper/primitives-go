@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consuming"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
@@ -198,6 +199,7 @@ type ConsumerProvider struct {
 	metricsProvider metrics.Provider
 	consumerCache   map[string]messagequeue.Consumer
 	pubsubClient    *pubsub.Client
+	closing         teardown.Once
 	consumerCacheMu sync.RWMutex
 }
 
@@ -225,9 +227,15 @@ func NewPubSubConsumerProvider(ctx context.Context, cfg Config, opts ...Option) 
 // Close closes the Pub/Sub client the provider built. Every consumer it
 // returned reads through that client, so none of them can consume afterwards.
 func (p *ConsumerProvider) Close() {
-	if err := p.pubsubClient.Close(); err != nil {
+	if err := p.Shutdown(context.Background()); err != nil {
 		p.logger.Error("closing pubsub connection", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *ConsumerProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, p.pubsubClient.Close)
 }
 
 // NewConsumer returns a Consumer for the subscription named after topic. It does

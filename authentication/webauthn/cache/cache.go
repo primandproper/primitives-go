@@ -52,6 +52,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
 	"github.com/primandproper/primitives-go/v3/cache"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -78,6 +79,7 @@ const keyPrefix = "webauthn:ceremony:"
 type SessionStore struct {
 	cache     cache.Cache[webauthn.SessionData]
 	o11y      observability.Observer
+	closing   teardown.Once
 	ownsCache bool
 }
 
@@ -114,6 +116,12 @@ func (s *SessionStore) Close() error {
 	}
 
 	return platformerrors.Wrap(s.cache.Close(), "closing webauthn ceremony session cache")
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done.
+func (s *SessionStore) Shutdown(ctx context.Context) error {
+	return s.closing.Do(ctx, s.Close)
 }
 
 // cacheKey is the key a challenge's ceremony is stored under.

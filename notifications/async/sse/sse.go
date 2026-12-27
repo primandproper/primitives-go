@@ -143,9 +143,15 @@ func (n *Notifier) AcceptConnection(w http.ResponseWriter, r *http.Request, chan
 // It waits up to five seconds for them to finish closing, and returns an error if
 // some had not. Closing more than once is harmless.
 func (n *Notifier) Close() error {
+	return n.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls. It waits no
+// longer than Close does, and stops sooner if ctx is done sooner.
+func (n *Notifier) Shutdown(ctx context.Context) error {
 	n.closed.Store(true)
 
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 
 	ctx, op := n.o11y.Begin(ctx)

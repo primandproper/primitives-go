@@ -17,6 +17,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -41,8 +42,6 @@ func isUnlockNotHeld(err error) bool {
 
 type Locker struct {
 	o11y            observability.Observer
-	readDB          *sql.DB
-	writeDB         *sql.DB
 	circuitBreaker  circuitbreaking.CircuitBreaker
 	acquireCounter  metrics.Int64Counter
 	releaseCounter  metrics.Int64Counter
@@ -50,10 +49,13 @@ type Locker struct {
 	contendCounter  metrics.Int64Counter
 	errCounter      metrics.Int64Counter
 	latencyHist     metrics.Float64Histogram
+	readDB          *sql.DB
+	writeDB         *sql.DB
 	outstanding     map[string]*lock
+	closing         teardown.Once
 	connWaitTimeout time.Duration
-	namespace       int32
 	mu              sync.Mutex
+	namespace       int32
 }
 
 // NewPostgresLocker constructs a new postgres-backed distributedlock.Locker.
@@ -234,6 +236,12 @@ func (l *Locker) Close() error {
 		}
 	}
 	return firstErr
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done.
+func (l *Locker) Shutdown(ctx context.Context) error {
+	return l.closing.Do(ctx, l.Close)
 }
 
 // release runs the unlock SQL on the dedicated conn and returns it to the pool.

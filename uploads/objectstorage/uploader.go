@@ -9,6 +9,7 @@ import (
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,12 +36,13 @@ var ErrNilConfig = platformerrors.New("nil object storage config provided")
 type (
 	// Uploader implements the uploads.UploadManager interface.
 	Uploader struct {
-		bucket         *blob.Bucket
 		o11y           observability.Observer
 		circuitBreaker circuitbreaking.CircuitBreaker
+		bucket         *blob.Bucket
 		instruments    *instruments
 		// filesystem is set only for the filesystem provider.
 		filesystem *filesystemCommitter
+		closing    teardown.Once
 	}
 
 	// Config configures our UploadManager.

@@ -163,6 +163,11 @@ func (l *Locker) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (l *Locker) Shutdown(context.Context) error {
+	return l.Close()
+}
+
 // release is the internal release path called by lock handles. It runs under the
 // Locker's mutex and verifies the token still owns the key.
 //

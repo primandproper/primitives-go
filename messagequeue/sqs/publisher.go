@@ -234,3 +234,10 @@ func (p *PublisherProvider) Ping(context.Context) error { return nil }
 // Close is a no-op: the SQS client is a stateless HTTP client with nothing to
 // release.
 func (p *PublisherProvider) Close() {}
+
+// Shutdown is Close under the name a do container calls.
+func (p *PublisherProvider) Shutdown(context.Context) error {
+	p.Close()
+
+	return nil
+}

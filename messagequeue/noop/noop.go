@@ -38,6 +38,13 @@ func NewPublisherProvider() *PublisherProvider {
 
 func (n *PublisherProvider) Close() {}
 
+// Shutdown is Close under the name a do container calls.
+func (n *PublisherProvider) Shutdown(context.Context) error {
+	n.Close()
+
+	return nil
+}
+
 func (n *PublisherProvider) Ping(context.Context) error { return nil }
 
 func (n *PublisherProvider) NewPublisher(context.Context, string) (messagequeue.Publisher, error) {
@@ -69,6 +76,13 @@ func NewConsumerProvider() *ConsumerProvider {
 }
 
 func (n *ConsumerProvider) Close() {}
+
+// Shutdown is Close under the name a do container calls.
+func (n *ConsumerProvider) Shutdown(context.Context) error {
+	n.Close()
+
+	return nil
+}
 
 func (n *ConsumerProvider) NewConsumer(context.Context, string, messagequeue.Handler, ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	return NewConsumer(), nil

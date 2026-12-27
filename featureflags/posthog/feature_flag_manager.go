@@ -1,14 +1,17 @@
 package posthog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/featureflags"
 	"github.com/primandproper/primitives-go/v3/featureflags/internal/openfeatureflags"
 	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
@@ -44,6 +47,7 @@ type (
 		// this type still presents the whole featureflags.FeatureFlagManager
 		// surface.
 		openfeatureflags.Evaluator
+		closing teardown.Once
 	}
 )
 
@@ -140,7 +144,7 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 		posthogClient:   client,
 		O11y:            o11y,
 		Client:          ofClient,
-		CircuitBreaker:  circuitBreaker,
+		CircuitBreaker:  circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 		Domain:          domain,
 		EvalCounter:     evalCounter,
 		ErrorCounter:    errorCounter,
@@ -161,6 +165,20 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 // registration with the no-op provider releases the client; the (small,
 // clientless) map entry itself is not removable and is left behind.
 func (f *FeatureFlagManager) Close() error {
+	return f.Shutdown(context.Background())
+}
+
+// Shutdown does what Close does, and returns when that finishes or when ctx is
+// done, whichever is first. An error matching ctx's means the client was still
+// flushing.
+//
+// Close and Shutdown share one release: whichever is called first performs it,
+// and both report how it went.
+func (f *FeatureFlagManager) Shutdown(ctx context.Context) error {
+	return f.closing.Do(ctx, f.release)
+}
+
+func (f *FeatureFlagManager) release() error {
 	var errs []error
 
 	if err := f.Detach(); err != nil {

@@ -8,6 +8,7 @@ import (
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consuming"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
@@ -139,8 +140,9 @@ type ConsumerProvider struct {
 	o11y            observability.Observer
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
-	consumerCache   map[string]messagequeue.Consumer
 	redisClient     subscriptionProvider
+	consumerCache   map[string]messagequeue.Consumer
+	closing         teardown.Once
 	consumerCacheMu sync.RWMutex
 }
 
@@ -188,11 +190,21 @@ func NewRedisConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (
 // Close closes the shared Redis client, mirroring the publisher provider. Consumers
 // close their own subscriptions, when they are closed or their Consume returns.
 func (p *ConsumerProvider) Close() {
-	if closer, ok := p.redisClient.(io.Closer); ok {
-		if err := closer.Close(); err != nil {
-			p.o11y.Logger().Error("closing redis consumer client", err)
-		}
+	if err := p.Shutdown(context.Background()); err != nil {
+		p.o11y.Logger().Error("closing redis consumer client", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *ConsumerProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, func() error {
+		if closer, ok := p.redisClient.(io.Closer); ok {
+			return closer.Close()
+		}
+
+		return nil
+	})
 }
 
 // NewConsumer returns a Consumer for a given topic.

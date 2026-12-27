@@ -11,6 +11,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -93,25 +94,24 @@ type TTLCachingSource struct {
 	rotationCounter       metrics.Int64Counter
 	staleReadCounter      metrics.Int64Counter
 	stalenessGauge        metrics.Float64Gauge
+	// flight collapses concurrent resolutions of one name, so a cold-key
+	// stampede costs one backend call rather than one per caller.
+	flight singleflight.Group
 	// jitter spreads a fleet's refreshes apart, and only ever shortens the
 	// interval. retry.Equal is what gives it that property: a wait that could
 	// land *after* its configured interval could land after the TTL too, and
 	// the interval-shorter-than-TTL check at construction would then be
 	// promising something the scheduling does not deliver.
-	jitter retry.Jitter
-	// flight collapses concurrent resolutions of one name, so a cold-key
-	// stampede costs one backend call rather than one per caller.
-	flight      singleflight.Group
-	closeErr    error
+	jitter      retry.Jitter
 	stopRefresh context.CancelFunc
 	refreshDone chan struct{}
 	entries     map[string]cachedSecret
 	hooks       map[string]map[uint64]ChangeFunc
+	closing     teardown.Once
 	ttl         time.Duration
 	nextHookID  uint64
 	entriesMu   sync.RWMutex
 	hooksMu     sync.RWMutex
-	closeOnce   sync.Once
 }
 
 // NewCachingSource wraps source in a read-through cache whose entries live for
@@ -299,16 +299,21 @@ func (c *TTLCachingSource) OnChange(name string, fn ChangeFunc) func() {
 // source twice is the wrapped source's problem, and a decorator should not
 // create it.
 func (c *TTLCachingSource) Close() error {
-	c.closeOnce.Do(func() {
+	return c.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (c *TTLCachingSource) Shutdown(ctx context.Context) error {
+	return c.closing.Do(ctx, func() error {
 		if c.stopRefresh != nil {
 			c.stopRefresh()
 			<-c.refreshDone
 		}
 
-		c.closeErr = c.source.Close()
+		return c.source.Close()
 	})
-
-	return c.closeErr
 }
 
 // resolve reads name through the wrapped source, collapsing concurrent

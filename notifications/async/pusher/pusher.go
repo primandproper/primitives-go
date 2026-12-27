@@ -90,3 +90,8 @@ func (n *Notifier) Publish(ctx context.Context, channel string, event *async.Eve
 func (n *Notifier) Close() error {
 	return nil
 }
+
+// Shutdown is Close under the name a do container calls.
+func (n *Notifier) Shutdown(context.Context) error {
+	return n.Close()
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/primandproper/primitives-go/v3/clock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -142,6 +143,11 @@ type Pool struct {
 	wg           sync.WaitGroup
 	stopOnce     sync.Once
 	ownsProvider bool
+
+	// claimed is set by whichever of Run and Shutdown comes first. A Shutdown that
+	// finds it unset has nothing to drain, and a Run that finds it set has
+	// nothing to start.
+	claimed atomic.Bool
 }
 
 // NewPool subscribes to cfg.Topic and returns a Pool bound to handler. It does
@@ -283,7 +289,13 @@ func (p *Pool) buildInstruments() error {
 // request-scoped or server-scoped context stops mid-message when that context
 // is canceled; the owner ends it explicitly with Close instead, which drains
 // first.
+//
+// A Pool runs once. Run returns at once if the Pool has already run or been shut down.
 func (p *Pool) Run() {
+	if !p.claimed.CompareAndSwap(false, true) {
+		return
+	}
+
 	defer close(p.done)
 
 	p.wg.Add(p.cfg.Concurrency)
@@ -315,7 +327,9 @@ func (p *Pool) Run() {
 		p.consumerStopped(err)
 	}
 
-	p.releaseConsumer()
+	// Close has nothing left to wait for, and a canceled context would only
+	// make it say so less clearly.
+	p.releaseConsumer(context.WithoutCancel(p.workerCtx))
 	close(p.noMoreWork)
 	p.wg.Wait()
 }
@@ -337,12 +351,10 @@ func (p *Pool) consumerStopped(err error) {
 	p.o11y.Logger().Error("consuming messages", p.err)
 }
 
-// releaseConsumer closes a consumer whose Consume has returned, so that its
+// releaseConsumer closes a consumer that is not consuming, so that its
 // provider can build another for the topic, and the provider if it is the Pool's.
-func (p *Pool) releaseConsumer() {
-	// Close has nothing left to wait for, and a canceled context would only
-	// make it say so less clearly.
-	if err := p.consumer.Close(context.WithoutCancel(p.workerCtx)); err != nil {
+func (p *Pool) releaseConsumer(ctx context.Context) {
+	if err := p.consumer.Close(ctx); err != nil {
 		p.o11y.Logger().Error("closing consumer", err)
 	}
 
@@ -382,6 +394,7 @@ func (p *Pool) reportMessageError(ctx context.Context, _ messagequeue.Message, e
 // Close stops the consumer, waits for the in-flight messages to finish, and
 // returns. Safe to call more than once, and only meaningful after Run — there
 // is nothing to drain before it, so Close would wait out its whole context.
+// Shutdown is the one to call when Run may never have been.
 //
 // It returns nil for a Pool that had already stopped by itself; Err has why.
 //
@@ -405,6 +418,21 @@ func (p *Pool) Close(ctx context.Context) error {
 
 		return op.Error(ctx.Err(), "waiting for job pool to drain")
 	}
+}
+
+// Shutdown is Close under the name a do container calls, for a Pool that may
+// never have been run. Such a Pool has nothing to drain, so Shutdown releases the
+// topic and returns, and a later Run does nothing.
+func (p *Pool) Shutdown(ctx context.Context) error {
+	if p.claimed.CompareAndSwap(false, true) {
+		p.releaseConsumer(ctx)
+		p.cancelWorker()
+		close(p.done)
+
+		return nil
+	}
+
+	return p.Close(ctx)
 }
 
 // submit is the messagequeue handler. It hands the payload to a worker and

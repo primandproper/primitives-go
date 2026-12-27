@@ -127,6 +127,11 @@ func (s *SecretSource) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (s *SecretSource) Shutdown(context.Context) error {
+	return s.Close()
+}
+
 func (s *SecretSource) resolveName(name string) string {
 	if strings.HasPrefix(name, "/") {
 		return name

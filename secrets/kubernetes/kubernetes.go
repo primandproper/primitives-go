@@ -159,6 +159,11 @@ func (k *SecretSource) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (k *SecretSource) Shutdown(context.Context) error {
+	return k.Close()
+}
+
 // resolveName splits a name in the form "secret-name/key" into its components.
 func resolveName(input string) (secretName, key string, err error) {
 	before, after, ok := strings.Cut(input, "/")

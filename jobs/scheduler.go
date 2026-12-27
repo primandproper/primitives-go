@@ -342,10 +342,19 @@ func (s *Scheduler) Register(jobs ...Job) error {
 // Like Pool.Run it takes no context: a scheduler tied to a request- or
 // server-scoped context stops mid-job when that context is canceled, and the
 // slot it was working on stays claimed. The owner ends it explicitly with Close.
+//
+// A Scheduler runs once. Run returns at once if the Scheduler has already run or
+// been shut down.
 func (s *Scheduler) Run() {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+
+		return
+	}
+
 	defer close(s.done)
 
-	s.mu.Lock()
 	s.running = true
 	scheduled := slices.Collect(maps.Values(s.jobs))
 	s.mu.Unlock()
@@ -364,6 +373,7 @@ func (s *Scheduler) Run() {
 // Close stops the Scheduler, waits for the in-flight runs to finish, and
 // returns. Safe to call more than once, and only meaningful after Run — there
 // is nothing to stop before it, so Close would wait out its whole context.
+// Shutdown is the one to call when Run may never have been.
 //
 // If ctx expires first, the context of every running job is canceled and the
 // error is returned — but the goroutines are not waited on, so a job that
@@ -387,6 +397,27 @@ func (s *Scheduler) Close(ctx context.Context) error {
 
 		return op.Error(ctx.Err(), "waiting for job scheduler to stop")
 	}
+}
+
+// Shutdown is Close under the name a do container calls, for a Scheduler that may
+// never have been run. Such a Scheduler has nothing to stop, so Shutdown returns
+// at once, and a later Run does nothing.
+func (s *Scheduler) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	neverRan := !s.running
+	if neverRan {
+		// Claimed, so that a Run after this finds nothing to do.
+		s.running = true
+		s.cancelRuns()
+		close(s.done)
+	}
+	s.mu.Unlock()
+
+	if neverRan {
+		return nil
+	}
+
+	return s.Close(ctx)
 }
 
 // runJob owns one job's cadence for the life of the Scheduler, on a ticker or

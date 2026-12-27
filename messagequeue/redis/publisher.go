@@ -11,6 +11,7 @@ import (
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
 	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
@@ -130,10 +131,11 @@ var _ messagequeue.PublisherProvider = (*PublisherProvider)(nil)
 // broker shares.
 type PublisherProvider struct {
 	o11y              observability.Observer
-	publisherCache    map[string]messagequeue.Publisher
 	redisClient       messagePublisher
 	tracerProvider    tracing.Provider
 	metricsProvider   metrics.Provider
+	publisherCache    map[string]messagequeue.Publisher
+	closing           teardown.Once
 	publisherCacheHat sync.RWMutex
 }
 
@@ -219,7 +221,13 @@ func (p *PublisherProvider) Ping(ctx context.Context) error {
 
 // Close closes the publisher.
 func (p *PublisherProvider) Close() {
-	if err := p.redisClient.Close(); err != nil {
+	if err := p.Shutdown(context.Background()); err != nil {
 		p.o11y.Logger().Error("closing redis publisher", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *PublisherProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, p.redisClient.Close)
 }
