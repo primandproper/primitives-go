@@ -257,6 +257,100 @@ func TestCircuitBreaker_States(T *testing.T) {
 		})
 	})
 
+	T.Run("a late success from a trial that was given up on closes it", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			cb, counts := newTestBreaker(t)
+			trip(t, cb)
+
+			time.Sleep(testOpenDuration)
+			must.True(t, cb.CanProceed())
+			time.Sleep(2*testOpenDuration + time.Nanosecond)
+			must.False(t, cb.CanProceed())
+			counts.expect(t, 2, testMinimumSamples, 0)
+
+			cb.Succeeded()
+
+			test.True(t, cb.CanProceed())
+			test.True(t, cb.CanProceed())
+			counts.expect(t, 2, testMinimumSamples, 1)
+		})
+	})
+
+	T.Run("a late failure from a trial that was given up on leaves it open", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			cb, counts := newTestBreaker(t)
+			trip(t, cb)
+
+			time.Sleep(testOpenDuration)
+			must.True(t, cb.CanProceed())
+			time.Sleep(2*testOpenDuration + time.Nanosecond)
+			must.False(t, cb.CanProceed())
+
+			cb.Failed()
+			// The trial has reported, so a success after it is some other call's.
+			cb.Succeeded()
+
+			test.False(t, cb.CanProceed())
+			counts.expect(t, 2, testMinimumSamples+1, 0)
+		})
+	})
+
+	T.Run("a success reported while it is open, with no trial given up on, does not close it", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			cb, counts := newTestBreaker(t)
+			trip(t, cb)
+
+			// A call admitted before the trip.
+			cb.Succeeded()
+
+			test.False(t, cb.CanProceed())
+			counts.expect(t, 1, testMinimumSamples, 0)
+		})
+	})
+
+	T.Run("it closes however slow its successful calls are", func(t *testing.T) {
+		t.Parallel()
+
+		// Multiples of testOpenDuration.
+		for _, multiple := range []float64{0.5, 1.5, 1.9, 2.1, 2.5, 2.9, 3.2, 4, 4.9, 5.5, 7.5} {
+			callDuration := time.Duration(multiple * float64(testOpenDuration))
+
+			t.Run(callDuration.String(), func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					cb, counts := newTestBreaker(t)
+					trip(t, cb)
+
+					for range 600 {
+						time.Sleep(time.Second)
+						if counts.reset.Load() > 0 {
+							break
+						}
+						if cb.CanProceed() {
+							go func() {
+								time.Sleep(callDuration)
+								cb.Succeeded()
+							}()
+						}
+					}
+
+					test.EqOp(t, 1, counts.reset.Load())
+
+					// A bubble may not end with calls still in flight. This comes after
+					// the check because, with nobody polling, any trial can finish.
+					time.Sleep(callDuration)
+				})
+			})
+		}
+	})
+
 	T.Run("polling a half-open breaker does not wedge it", func(t *testing.T) {
 		t.Parallel()
 

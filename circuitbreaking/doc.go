@@ -34,7 +34,9 @@ a caller that asks twice is refused by its own first question.
 A trial call that never reports does not wedge the breaker. Once a breaker has
 been half-open for more than twice OpenDuration, the next caller it refuses opens
 it again, which counts as a trip, and a new trial call is admitted after
-OpenDuration. That is a backstop. Each call lost that way still costs at least
+OpenDuration. If the trial was only slow, and reports a success after all, that
+success closes the breaker, unless a failure has been reported since. That is a
+backstop. Each call that never reports still costs at least
 three times OpenDuration of refusals, so report the outcome.
 
 # Telemetry

@@ -177,6 +177,9 @@ type baseImplementation struct {
 	// by mu.
 	transitions  []circuitbreaker.State
 	openDuration time.Duration
+	// awaitingLateTrial is whether a trial call was given up on and the breaker
+	// has neither closed nor heard a failure since. Guarded by mu.
+	awaitingLateTrial bool
 	// mu makes "half-open for too long, so open it" one step. Without it, the
 	// trial call's success could close the breaker in between, and the healthy
 	// breaker would be opened.
@@ -191,13 +194,21 @@ func (b *baseImplementation) Failed() {
 	b.failureCounter.Add(context.Background(), 1, b.addOptions...)
 
 	b.mu.Lock()
+	b.awaitingLateTrial = false
 	b.breaker.RecordFailure()
 	b.unlockAndAnnounce()
 }
 
 func (b *baseImplementation) Succeeded() {
 	b.mu.Lock()
-	b.breaker.RecordSuccess()
+	if b.awaitingLateTrial && b.breaker.IsOpen() {
+		// The trial was slow, not lost. The library ignores an outcome recorded
+		// while it is open, so without this a dependency whose calls all succeed,
+		// but take longer than a trial is waited for, could stay refused forever.
+		b.breaker.Close()
+	} else {
+		b.breaker.RecordSuccess()
+	}
 	b.unlockAndAnnounce()
 }
 
@@ -212,6 +223,7 @@ func (b *baseImplementation) CanProceed() bool {
 		// lost one would leave the breaker refusing forever. Opening it again
 		// gets a fresh permit once OpenDuration has passed.
 		b.breaker.Open()
+		b.awaitingLateTrial = true
 	}
 
 	b.unlockAndAnnounce()
@@ -236,8 +248,12 @@ func (b *baseImplementation) trialAbandoned() bool {
 // goroutine that caused the change, which holds mu, so it only takes note;
 // unlockAndAnnounce does the rest.
 func (b *baseImplementation) onStateChanged(event circuitbreaker.StateChangedEvent) {
-	if event.NewState == circuitbreaker.HalfOpenState {
+	switch event.NewState {
+	case circuitbreaker.HalfOpenState:
 		b.halfOpenedAt = time.Now()
+	case circuitbreaker.ClosedState:
+		b.awaitingLateTrial = false
+	case circuitbreaker.OpenState:
 	}
 
 	b.transitions = append(b.transitions, event.NewState)
