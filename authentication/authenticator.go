@@ -29,4 +29,15 @@ type (
 		// says why the error that covers all three belongs to the caller.
 		PasswordMatches(ctx context.Context, hash, password string) (bool, error)
 	}
+
+	// Rehasher reports when a stored hash is out of date. It is separate from
+	// Authenticator so that an implementation with nothing to report need not
+	// pretend to.
+	Rehasher interface {
+		// NeedsRehash reports whether hash was minted under parameters other than
+		// the ones this implementation mints with. A malformed hash is an error.
+		// Ask after PasswordMatches has succeeded, while the password is still at
+		// hand to hash again.
+		NeedsRehash(hash string) (bool, error)
+	}
 )

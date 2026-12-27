@@ -4,7 +4,9 @@ sign-in flow sits on the other side of.
 
 [Authenticator] hashes a password and compares one against a stored hash, and
 [github.com/primandproper/primitives-go/v3/authentication/argon2] is the
-implementation this module recommends and the only one it ships. Four of the
+implementation this module recommends and the only one it ships. [Rehasher]
+reports a stored hash minted under parameters other than the current ones, so a
+sign-in can replace it while it holds the password. Four of the
 other pieces a sign-in touches are packages beside this one:
 [github.com/primandproper/primitives-go/v3/authentication/totp] verifies the
 second factor, [github.com/primandproper/primitives-go/v3/authentication/webauthn]
