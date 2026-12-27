@@ -71,17 +71,19 @@ func runWithTestMySQL(t *testing.T, fn func(ctx context.Context, adminDB *sql.DB
 // runWithTestMySQLInstance is runWithTestMySQL without the root connection, for
 // the tests that need the container itself — to open a pool of their own
 // instrumentation, or to connect as a user they just created.
-func runWithTestMySQLInstance(t *testing.T, fn func(ctx context.Context, my *mysqltest.Instance)) {
+//
+// The image is defaultMySQLImage unless opts say otherwise.
+func runWithTestMySQLInstance(t *testing.T, fn func(ctx context.Context, my *mysqltest.Instance), opts ...mysqltest.Option) {
 	t.Helper()
 
 	dbUsername := fmt.Sprintf("u%d", hashStringToNumber(t.Name()))
 	dbPassword := reverseString(dbUsername)
 	dbName := splitReverseConcat(dbUsername)
 
-	mysqltest.Run(t, fn,
+	mysqltest.Run(t, fn, append([]mysqltest.Option{
 		mysqltest.WithImage(defaultMySQLImage),
 		mysqltest.WithCredentials(dbName, dbUsername, dbPassword),
-	)
+	}, opts...)...)
 }
 
 func TestQuoteLiteral(T *testing.T) {
@@ -169,6 +171,32 @@ func TestIsTablePrivilege(T *testing.T) {
 			test.False(t, isTablePrivilege(p), test.Sprintf("expected %q to be invalid", p))
 		}
 	})
+}
+
+func TestQuoteGrantee(T *testing.T) {
+	T.Parallel()
+
+	tests := []struct {
+		name     string
+		user     string
+		host     string
+		expected string
+		mariaDB  bool
+	}{
+		{name: "account", user: "alice", host: "%", expected: `'alice'@'%'`},
+		{name: "account on MariaDB", user: "alice", host: "%", mariaDB: true, expected: `'alice'@'%'`},
+		{name: "role on MariaDB", user: "readers", mariaDB: true, expected: `'readers'`},
+		{name: "empty host on MySQL", user: "alice", expected: `'alice'@''`},
+		{name: "both parts are escaped", user: `a'b`, host: `c\`, expected: `'a''b'@'c\\'`},
+	}
+
+	for _, tt := range tests {
+		T.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, tt.expected, quoteGrantee(tt.user, tt.host, tt.mariaDB))
+		})
+	}
 }
 
 func TestManager_GrantUserAccessToTable_InvalidPrivilege(T *testing.T) {

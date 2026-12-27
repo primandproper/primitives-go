@@ -301,11 +301,164 @@ func (m *Manager) CreateDatabase(ctx context.Context, dbName, owner string) erro
 	return nil
 }
 
+// The queries DeleteDatabase finds grants with. Each selects the user, the host,
+// whether the server is MariaDB, whether the row holds the grant option, and the
+// name or names the grant is on.
+//
+// A server with lower_case_table_names set stores the database name of a grant
+// lower-cased, and the columns compare case-sensitively, so the name is folded
+// the same way before it is compared.
+const (
+	// findDatabaseGrants takes the escaped name twice and then the name four
+	// times. The unescaped row is the one a CreateDatabase that did not escape
+	// wrote, and it is taken only when, read as the pattern it is, it reaches the
+	// database.
+	// Without that check, deleting a database literally named a\_b would revoke
+	// the escaped grant on the unrelated a_b.
+	findDatabaseGrants = `SELECT User, Host, VERSION() LIKE '%MariaDB%', Grant_priv = 'Y', Db FROM mysql.db ` +
+		`WHERE Db = IF(@@lower_case_table_names = 0, ?, LOWER(?)) ` +
+		`OR (Db = IF(@@lower_case_table_names = 0, ?, LOWER(?)) AND IF(@@lower_case_table_names = 0, ?, LOWER(?)) LIKE Db)`
+
+	// findTableGrants compares the name as it is: a table-level grant's database
+	// name is not a pattern. Column-level grants have a row here too.
+	findTableGrants = `SELECT User, Host, VERSION() LIKE '%MariaDB%', FIND_IN_SET('Grant', Table_priv) > 0, Db, Table_name FROM mysql.tables_priv ` +
+		`WHERE Db = IF(@@lower_case_table_names = 0, ?, LOWER(?))`
+)
+
+// storedGrant is one row of a grant table, rendered for a REVOKE.
+type storedGrant struct {
+	// object is the quoted ON clause, spelled as the grant table stores it.
+	object string
+	// grantee is the quoted account or role.
+	grantee string
+	// grantOption is whether the row holds GRANT OPTION, which REVOKE ALL
+	// PRIVILEGES leaves in place.
+	grantOption bool
+}
+
+// quoteGrantee renders the grantee of a stored grant. MariaDB stores a role's
+// grants under an empty host and takes the role's name only without one. In
+// MySQL a role is an account like any other, and an empty host is part of the
+// account's name.
+func quoteGrantee(user, host string, mariaDB bool) string {
+	if mariaDB && host == "" {
+		return quoteLiteral(user)
+	}
+
+	return quoteLiteral(user) + "@" + quoteLiteral(host)
+}
+
+// grantsOnDatabase finds every database-level grant on dbName, whichever way its
+// name was written, and every table-level grant on a table in it.
+func (m *Manager) grantsOnDatabase(ctx context.Context, dbName string) ([]storedGrant, error) {
+	escaped := grantWildcardEscaper.Replace(dbName)
+
+	databaseGrants, err := database.ScanAll(ctx, m.db, "database grant", findDatabaseGrants,
+		[]any{escaped, escaped, dbName, dbName, dbName, dbName},
+		func(row database.Scanner) (storedGrant, error) {
+			var (
+				user, host, pattern  string
+				mariaDB, grantOption bool
+			)
+
+			if scanErr := row.Scan(&user, &host, &mariaDB, &grantOption, &pattern); scanErr != nil {
+				return storedGrant{}, scanErr
+			}
+
+			return storedGrant{
+				// The stored pattern is already escaped if it was written that
+				// way, and REVOKE has to name it exactly, so it is only quoted.
+				object:      dialect.MySQL.QuoteIdentifier(pattern) + ".*",
+				grantee:     quoteGrantee(user, host, mariaDB),
+				grantOption: grantOption,
+			}, nil
+		},
+	)
+	if err != nil {
+		return nil, errors.Wrap(err, "finding database-level grants")
+	}
+
+	tableGrants, err := database.ScanAll(ctx, m.db, "table grant", findTableGrants,
+		[]any{dbName, dbName},
+		func(row database.Scanner) (storedGrant, error) {
+			var (
+				user, host, schema, table string
+				mariaDB, grantOption      bool
+			)
+
+			if scanErr := row.Scan(&user, &host, &mariaDB, &grantOption, &schema, &table); scanErr != nil {
+				return storedGrant{}, scanErr
+			}
+
+			return storedGrant{
+				object:      dialect.MySQL.QuoteIdentifier(schema) + "." + dialect.MySQL.QuoteIdentifier(table),
+				grantee:     quoteGrantee(user, host, mariaDB),
+				grantOption: grantOption,
+			}, nil
+		},
+	)
+	if err != nil {
+		return nil, errors.Wrap(err, "finding table-level grants")
+	}
+
+	return append(databaseGrants, tableGrants...), nil
+}
+
+// revoke removes g from the grant tables entirely.
+func (m *Manager) revoke(ctx context.Context, g *storedGrant) error {
+	if _, err := m.db.ExecContext(ctx, fmt.Sprintf("REVOKE ALL PRIVILEGES ON %s FROM %s", g.object, g.grantee)); err != nil {
+		return err
+	}
+
+	if !g.grantOption {
+		return nil
+	}
+
+	// Second, because revoking the last thing a row holds deletes the row, and
+	// REVOKE ALL PRIVILEGES would then fail for want of a grant. The grant
+	// option keeps the row in place until here.
+	_, err := m.db.ExecContext(ctx, fmt.Sprintf("REVOKE GRANT OPTION ON %s FROM %s", g.object, g.grantee))
+
+	return err
+}
+
+// DeleteDatabase revokes every grant on a database and its tables, and then
+// drops it. Deleting a database that does not exist is not an error, and still
+// revokes whatever grants an earlier drop left behind.
+//
+// MySQL keeps a database's grants when the database is dropped, so without the
+// revokes the old owner would have full access to the next database created
+// under the same name. Both the database-level grants CreateDatabase makes and
+// the table-level ones GrantUserAccessToTable makes are removed, whoever holds
+// them and however they were made.
+//
+// The revokes come first. If one fails, DeleteDatabase returns the error and
+// does not drop the database; grants already revoked stay revoked. If the drop
+// fails after the revokes, the database still exists and its users have lost
+// access to it. That is deliberate: a lockout is visible and can be retried,
+// while dropping first would let a failed revoke leave a hidden grant waiting
+// for the next database of that name.
+//
+// A grant from before CreateDatabase escaped the name, such as one on tenant_1
+// rather than tenant\_1, is revoked as well. If its holder was relying on the
+// wildcard to reach some other database, that access goes with it; see the
+// package documentation.
 func (m *Manager) DeleteDatabase(ctx context.Context, dbName string) error {
 	ctx, op := m.o11y.Begin(ctx, observability.WithValue(databaseKey, dbName))
 	defer op.End()
 
-	if _, err := m.db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", dialect.MySQL.QuoteIdentifier(dbName))); err != nil {
+	grants, err := m.grantsOnDatabase(ctx, dbName)
+	if err != nil {
+		return op.Error(err, "finding grants on database")
+	}
+
+	for i := range grants {
+		if err = m.revoke(ctx, &grants[i]); err != nil {
+			return op.Error(err, "revoking grant on database")
+		}
+	}
+
+	if _, err = m.db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", dialect.MySQL.QuoteIdentifier(dbName))); err != nil {
 		return op.Error(err, "dropping database")
 	}
 
