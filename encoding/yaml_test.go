@@ -1,0 +1,186 @@
+package encoding_test
+
+import (
+	"testing"
+
+	"github.com/primandproper/primitives-go/v3/encoding"
+
+	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
+	"gopkg.in/yaml.v3"
+)
+
+func TestEncode_YAMLRoundTripsStringsYAMLv3Misreads(T *testing.T) {
+	T.Parallel()
+
+	for name, value := range map[string]string{
+		"newline alone":                "\n",
+		"leading newline":              "\na",
+		"leading tab, multi-line":      "\ta\n",
+		"leading space, multi-line":    " a\nb",
+		"leading U+2028, multi-line":   "\u2028a\n",
+		"leading U+2029, multi-line":   "\u2029a\n",
+		"merge key":                    "<<",
+		"looks like a block scalar":    "a |4",
+		"multi-line, holding a header": "a: |4\n    b\n",
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			t.Run("alone", func(t *testing.T) {
+				t.Parallel()
+				roundTripYAML(t, value)
+			})
+
+			t.Run("map value", func(t *testing.T) {
+				t.Parallel()
+				roundTripYAML(t, map[string]string{"s": value})
+			})
+
+			t.Run("map key", func(t *testing.T) {
+				t.Parallel()
+				roundTripYAML(t, map[string]string{value: "v"})
+			})
+
+			t.Run("key of a map of maps", func(t *testing.T) {
+				t.Parallel()
+				roundTripYAML(t, map[string]map[string]string{value: {"a": "b"}})
+			})
+
+			t.Run("nested sequences", func(t *testing.T) {
+				t.Parallel()
+				roundTripYAML(t, [][]map[string][]string{{{"s": {value, "a"}}}, {{"t": {value}}}})
+			})
+		})
+	}
+}
+
+func roundTripYAML[T any](t *testing.T, want T) {
+	t.Helper()
+
+	encoded, err := encoding.Encode(want, encoding.ContentTypeYAML)
+	must.NoError(t, err)
+
+	var got T
+	must.NoError(t, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("decoding %q", encoded))
+	test.Eq(t, want, got, test.Sprintf("decoding %q", encoded))
+}
+
+func TestEncode_YAMLOnlyRestylesWhatIsMisread(T *testing.T) {
+	T.Parallel()
+
+	T.Run("leaves a document that reads back as yaml.v3 wrote it", func(t *testing.T) {
+		t.Parallel()
+
+		type document struct {
+			Text   string   `yaml:"text"`
+			Shift  string   `yaml:"shift"`
+			Header string   `yaml:"header"`
+			Tags   []string `yaml:"tags,flow"`
+		}
+
+		in := document{Text: "a\nb\n", Shift: "1 << 2", Header: "a |4", Tags: []string{"x", "y"}}
+
+		want, err := yaml.Marshal(in)
+		must.NoError(t, err)
+
+		got, err := encoding.Encode(in, encoding.ContentTypeYAML)
+		must.NoError(t, err)
+		test.EqOp(t, string(want), string(got))
+	})
+
+	T.Run("keeps the usual style of the other strings", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := encoding.Encode(map[string]any{
+			"bad":   "\n",
+			"comma": "a, b",
+			"empty": "",
+			"list":  []string{"yes", "x"},
+			"lines": "a\nb\n",
+			"num":   "12",
+		}, encoding.ContentTypeYAML)
+		must.NoError(t, err)
+		test.EqOp(t, `bad: "\n"
+comma: a, b
+empty: ""
+lines: |
+    a
+    b
+list:
+    - "yes"
+    - x
+num: "12"
+`, string(got))
+	})
+}
+
+// TestEncode_YAMLKeepsMergeKeys checks that a real merge key, which only a
+// yaml.Node can hold, is not quoted along with the strings.
+func TestEncode_YAMLKeepsMergeKeys(T *testing.T) {
+	T.Parallel()
+
+	const source = `
+# comment on base
+base: &base {a: x} # beside base
+inline:
+    <<: {a: x}
+    # comment on b
+    b: y
+aliased:
+    <<: *base
+    b: y
+`
+
+	want := map[string]string{"a": "x", "b": "y"}
+
+	for name, wrap := range map[string]func(document *yaml.Node) any{
+		"document": func(document *yaml.Node) any { return document },
+		"mapping":  func(document *yaml.Node) any { return document.Content[0] },
+		"beside a misread string": func(document *yaml.Node) any {
+			mapping := document.Content[0]
+			mapping.Content = append(mapping.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: "bad"},
+				&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+					{Kind: yaml.ScalarNode, Value: "s"},
+					{Kind: yaml.ScalarNode, Value: "\n"},
+				}},
+			)
+
+			return mapping
+		},
+		"untagged alias beside a misread string": func(document *yaml.Node) any {
+			mapping := document.Content[0]
+			mapping.Content[5].Content[0].Tag = ""
+			mapping.Content = append(mapping.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: "bad"},
+				&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+					{Kind: yaml.ScalarNode, Value: "s"},
+					{Kind: yaml.ScalarNode, Value: "\n"},
+				}},
+			)
+
+			return mapping
+		},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var document yaml.Node
+			must.NoError(t, yaml.Unmarshal([]byte(source), &document))
+
+			encoded, err := encoding.Encode(wrap(&document), encoding.ContentTypeYAML)
+			must.NoError(t, err)
+			t.Logf("%s", encoded)
+
+			var got map[string]map[string]string
+			must.NoError(t, encoding.Decode(encoded, encoding.ContentTypeYAML, &got), must.Sprintf("decoding %q", encoded))
+			test.Eq(t, want, got["inline"])
+			test.Eq(t, want, got["aliased"])
+
+			if bad, ok := got["bad"]; ok {
+				test.EqOp(t, "\n", bad["s"])
+			}
+		})
+	}
+}

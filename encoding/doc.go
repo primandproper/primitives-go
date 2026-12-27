@@ -51,6 +51,11 @@ so EncodeJSON(v) returns exactly what json.Marshal(v) returns. In particular no
 trailing newline is appended — the streaming encoders in the standard library
 add one, and this package deliberately does not use them for that reason.
 
+YAML has one exception. yaml.v3 writes a multi-line string that starts with
+whitespace, and a map key of "<<", as something that does not read back as the
+same value, so a document holding either is written again with those strings
+quoted. Every other document is what yaml.Marshal returns.
+
 That is the whole of the claim: nothing is added, removed, or reordered on the
 way out. It is not a promise that a value has one canonical encoding. Some
 marshalers do not offer that — CBOR does not sort map keys, so encoding the same

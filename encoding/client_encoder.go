@@ -86,7 +86,7 @@ func marshalFuncFor(ct ContentType) (func(v any) ([]byte, error), error) {
 	case ContentTypeTOML:
 		return tomlMarshalFunc, nil
 	case ContentTypeYAML:
-		return yaml.Marshal, nil
+		return marshalYAML, nil
 	case ContentTypeCBOR:
 		return cbormode.Marshal, nil
 	default:
