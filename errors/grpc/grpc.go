@@ -1,6 +1,8 @@
 package grpc
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -51,7 +53,8 @@ func RegisterGRPCErrorMapper(m GRPCErrorMapper) {
 //
 // What comes back is still the error that went in. The chain is intact under a
 // status, not rendered into one, so UnaryErrorEncodingInterceptor has a chain to
-// encode and a client's errors.Is matches the sentinel a handler returned. See
+// map and, with WithPeerDetail, to encode, and then a client's errors.Is matches
+// the sentinel a handler returned. See
 // observability.GRPCStatusError for what that costs and why the message is the
 // description rather than the chain.
 //
@@ -78,7 +81,8 @@ func PrepareAndLogGRPCStatus(err error, logger logging.Logger, span tracing.Span
 }
 
 // MapToGRPC returns the appropriate gRPC code for known sentinel errors.
-// It tries PlatformMapper first, then each registered domain mapper.
+// It tries PlatformMapper first, then each registered domain mapper, then the
+// context errors.
 // Use std errors.Is for matching. Returns defaultCode if no match.
 func MapToGRPC(err error, defaultCode codes.Code) codes.Code {
 	if err == nil {
@@ -95,5 +99,23 @@ func MapToGRPC(err error, defaultCode codes.Code) codes.Code {
 			return c
 		}
 	}
+	if c, ok := mapContextError(err); ok {
+		return c
+	}
 	return defaultCode
+}
+
+// mapContextError maps context.Canceled and context.DeadlineExceeded. It runs
+// after every mapper, so that a sentinel joined to a context error answers for
+// itself, whether the sentinel is the platform's or a registered domain's: the
+// more specific of the two is the one that says what to do.
+func mapContextError(err error) (code codes.Code, ok bool) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return codes.Canceled, true
+	case errors.Is(err, context.DeadlineExceeded):
+		return codes.DeadlineExceeded, true
+	default:
+		return codes.Unknown, false
+	}
 }

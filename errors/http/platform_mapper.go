@@ -19,6 +19,9 @@ import (
 // PlatformMapper maps platform-level errors to HTTP error codes and messages.
 // It does not depend on any domain.
 //
+// Context errors are not here. ToAPIError matches them itself, after the
+// registered mappers, which run after this one.
+//
 // "Platform" is a narrower word here than it looks. It means the primitives —
 // database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
 // search indexes, sms, and the platformerrors sentinels — and nothing built on
@@ -44,7 +47,7 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrDataNotFound, "data not found", true
 	case errors.Is(err, database.ErrUserAlreadyExists):
-		return ErrValidatingRequestInput, "user already exists", true
+		return ErrUserAlreadyExists, "user already exists", true
 	case errors.Is(err, circuitbreaking.ErrCircuitBroken):
 		return ErrCircuitBroken, "service temporarily unavailable", true
 	case errors.Is(err, platformerrors.ErrPermissionDenied):

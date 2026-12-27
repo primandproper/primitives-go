@@ -26,6 +26,9 @@ import (
 // a considered status on one and codes.Unknown on the other, and which one a
 // client got would depend on how it happened to connect.
 //
+// Context errors are not here. MapToGRPC matches them itself, after the
+// registered mappers, which run after this one.
+//
 // "Platform" is a narrower word here than it looks. It means the primitives —
 // database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
 // search indexes, sms, and the platformerrors sentinels — and nothing built on

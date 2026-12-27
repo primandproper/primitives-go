@@ -79,11 +79,9 @@ func encodeErrorToDetails(ctx context.Context, err error) *anypb.Any {
 // else returned bare — and pass "". PrepareAndLogGRPCStatus has one, and passes
 // it. Neither outranks a registered client-safe sentinel's own words.
 //
-// The full error still crosses the wire in the status *details*, encoded, which
-// is what DecodeErrorFromStatus reads to keep errors.Is working between
-// services. That detail is for trusted service-to-service callers; do not expose
-// an interceptor-wrapped server directly to untrusted clients without stripping
-// it at the edge.
+// The full error crosses the wire only when the interceptor was built with
+// WithPeerDetail, in the status *details*, which is what DecodeErrorFromStatus
+// reads to keep errors.Is working between services.
 func clientMessage(code codes.Code, err error, description string) string {
 	if msg, ok := ClientSafeMessage(err); ok {
 		return msg
@@ -266,26 +264,30 @@ func RegisterClientSafeSentinels(sentinels ...error) {
 }
 
 // statusWithDetails builds the status the interceptors return: the code and
-// message they settled on, carrying the two details this package puts on the
-// wire.
+// message they settled on, carrying the details this package puts on the wire.
 //
-// The two are for different readers and are attached separately so that one
-// failing to marshal does not cost the other. The ErrorInfo is the client's —
-// a stable identifier to branch on, safe to forward — and the EncodedError is
-// the peer's: the whole chain, unredacted, which an edge reachable by untrusted
-// clients strips with StripEncodedErrorDetail. Keeping them in distinct details
-// is what makes that stripping selective; see ClientReason.
+// There are two, for different readers, and they are attached separately so that
+// one failing to marshal does not cost the other. The ErrorInfo is the client's —
+// a stable identifier to branch on, safe to forward — and is always attached
+// when there is one. The EncodedError is the peer's: the whole chain,
+// unredacted, and attached only when cfg asks for it with WithPeerDetail.
+// Keeping them in distinct details is what lets StripEncodedErrorDetail remove
+// one and leave the other; see ClientReason.
 //
 // Both are attached best-effort, as the encoded detail always has been: a status
 // that says the right code and message without a detail is better than an error
 // about attaching one.
-func statusWithDetails(ctx context.Context, code codes.Code, msg string, err error) *status.Status {
+func statusWithDetails(ctx context.Context, cfg *config, code codes.Code, msg string, err error) *status.Status {
 	st := status.New(code, msg)
 
 	if info := clientReasonDetail(err); info != nil {
 		if stWithInfo, withInfoErr := st.WithDetails(info); withInfoErr == nil {
 			st = stWithInfo
 		}
+	}
+
+	if !cfg.peerDetail {
+		return st
 	}
 
 	if detail := encodeErrorToDetails(ctx, err); detail != nil {
@@ -320,29 +322,17 @@ func handlerStatus(err error) (*status.Status, bool) {
 	return st, true
 }
 
-// UnaryErrorEncodingInterceptor returns a unary interceptor that encodes handler
-// errors into gRPC status details for wire transmission.
-// Handlers should return errors (optionally wrapped); the interceptor will
-// derive the gRPC code via MapToGRPC and attach the encoded error to details.
-// The details channel is not redacted, and that is the half of this file worth
-// reading before installing either interceptor.
+// UnaryErrorEncodingInterceptor returns a unary interceptor that turns whatever
+// a handler returns into a gRPC status: the code from MapToGRPC, a message a
+// client may read, and the ErrorInfo of a registered ClientReason if there is
+// one. Handlers should return errors, optionally wrapped.
 //
-// clientMessage below takes care to keep the wrapped chain — table names,
-// connection strings, the permission that was missing — off the status message.
-// encodeErrorToDetails then puts that same chain into the status details of the
-// same response, because reconstructing the error on the far side is what these
-// interceptors are for. The two are not protecting the same thing and are not
-// meant to: the message is for whoever is calling, the details are for a peer
-// this process trusts.
-//
-// So a server running these and reachable by untrusted clients — a mobile app,
-// a browser — needs the detail stripped at the edge, or the text the message
-// channel refused to carry is available beside it, and DecodeErrorFromStatus is
-// the supported way to unpack it. The package documentation states this too;
-// it is repeated here because this is the file somebody reads when they are
-// deciding to install one, and clientMessage's own comment reads like an
-// assurance that covers the whole response.
-func UnaryErrorEncodingInterceptor() grpc.UnaryServerInterceptor {
+// The error chain itself — table names, connection strings, the permission that
+// was missing, and the stack frames recorded with them — stays in this process.
+// WithPeerDetail sends it too, for a server whose callers are all trusted.
+func UnaryErrorEncodingInterceptor(opts ...Option) grpc.UnaryServerInterceptor {
+	cfg := newConfig(opts...)
+
 	return func(
 		ctx context.Context,
 		req any,
@@ -364,15 +354,15 @@ func UnaryErrorEncodingInterceptor() grpc.UnaryServerInterceptor {
 			msg = st.Message()
 		}
 
-		return nil, statusWithDetails(ctx, code, msg, err).Err()
+		return nil, statusWithDetails(ctx, cfg, code, msg, err).Err()
 	}
 }
 
-// StreamErrorEncodingInterceptor returns a stream interceptor that encodes
-// handler errors into gRPC status details for wire transmission.
-//
-// The same unredacted-details caveat applies — see UnaryErrorEncodingInterceptor.
-func StreamErrorEncodingInterceptor() grpc.StreamServerInterceptor {
+// StreamErrorEncodingInterceptor is UnaryErrorEncodingInterceptor for streaming
+// RPCs. It sends no encoded chain unless given WithPeerDetail, on the same terms.
+func StreamErrorEncodingInterceptor(opts ...Option) grpc.StreamServerInterceptor {
+	cfg := newConfig(opts...)
+
 	return func(
 		srv any,
 		ss grpc.ServerStream,
@@ -394,7 +384,7 @@ func StreamErrorEncodingInterceptor() grpc.StreamServerInterceptor {
 			msg = st.Message()
 		}
 
-		return statusWithDetails(ss.Context(), code, msg, err).Err()
+		return statusWithDetails(ss.Context(), cfg, code, msg, err).Err()
 	}
 }
 
@@ -455,13 +445,17 @@ func (e *decodedError) Is(target error) bool { return markers.Is(e.decoded, targ
 // UnaryErrorDecodingInterceptor is DecodeErrorFromStatus as a client
 // interceptor, so a caller gets sentinels back without remembering to ask.
 //
+// There is something to decode only when the server built its encoding
+// interceptor with WithPeerDetail. From any other server the status arrives
+// without the chain and is returned as it came.
+//
 // DecodeErrorFromStatus on its own is a function every call site has to wrap its
 // result in, and the one that forgets gets a *status.Error that no errors.Is
 // matches — which reads exactly like a server that failed to encode, and is why
 // the encoding side has been an interceptor from the start and this side was
-// not. The two are now symmetric: the server encodes on the way out, the client
-// decodes on the way in, and the sentinel a store returned is the sentinel the
-// caller compares against.
+// not. The two are now symmetric: the server encodes on the way out if asked,
+// the client decodes on the way in, and the sentinel a store returned is the
+// sentinel the caller compares against.
 //
 // The error it returns answers to both idioms — see decodedError — because
 // making the decode automatic would otherwise silently break every caller that

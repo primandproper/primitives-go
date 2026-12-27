@@ -32,7 +32,7 @@ opting in is the only way to be affected.
 Use NewManager rather than idempotency.NewManager directly. The core package
 records every result, which is right for something that knows nothing about
 status codes and wrong here: a 500 recorded once would replay for the whole
-TTL. NewManager applies Recordable, which draws the line at 5xx.
+TTL. NewManager applies Recordable, which refuses a 5xx, and a 499.
 
 # Client
 
@@ -88,9 +88,10 @@ rather canonicalize, and its function is handed the principal as well.
 
 # Recording
 
-Anything short of 5xx is recorded. A 4xx is a stable answer, so replaying it is
+Anything short of 5xx is recorded, except a 499. A 4xx is a stable answer, so replaying it is
 correct and cheaper than running the handler again. A 5xx is not: it usually
-means the work never landed, so the claim is released and the retry runs.
+means the work never landed, so the claim is released and the retry runs. A 499
+means the client went away while the handler ran, and is treated the same way.
 
 The cost is the one hole in the guarantee — a handler that has its effect and
 then fails will repeat that effect on retry. Recording 5xx would trade that

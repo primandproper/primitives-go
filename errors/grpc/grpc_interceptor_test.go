@@ -103,10 +103,10 @@ func TestUnaryErrorEncodingInterceptor(T *testing.T) {
 		test.Eq[any](t, "ok", resp)
 	})
 
-	T.Run("encodes platform error into status details", func(t *testing.T) {
+	T.Run("WithPeerDetail encodes platform error into status details", func(t *testing.T) {
 		t.Parallel()
 
-		interceptor := UnaryErrorEncodingInterceptor()
+		interceptor := UnaryErrorEncodingInterceptor(WithPeerDetail())
 		handler := func(ctx context.Context, req any) (any, error) {
 			return nil, platformerrors.ErrNilInputParameter
 		}
@@ -219,10 +219,10 @@ func TestStreamErrorEncodingInterceptor(T *testing.T) {
 		test.NoError(t, err)
 	})
 
-	T.Run("encodes platform error into status details", func(t *testing.T) {
+	T.Run("WithPeerDetail encodes platform error into status details", func(t *testing.T) {
 		t.Parallel()
 
-		interceptor := StreamErrorEncodingInterceptor()
+		interceptor := StreamErrorEncodingInterceptor(WithPeerDetail())
 		handler := func(srv any, stream grpc.ServerStream) error {
 			return platformerrors.ErrInvalidIDProvided
 		}
@@ -420,7 +420,7 @@ func TestUnaryErrorDecodingInterceptorKeepsBothIdioms(T *testing.T) {
 	sentinel := platformerrors.ErrPermissionDenied
 
 	// The server side, in one line: map, encode into the details, send.
-	server := UnaryErrorEncodingInterceptor()
+	server := UnaryErrorEncodingInterceptor(WithPeerDetail())
 
 	sent, err := server(context.Background(), nil, &grpc.UnaryServerInfo{},
 		func(context.Context, any) (any, error) {
