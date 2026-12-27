@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	loggingcfg "github.com/primandproper/primitives-go/v3/observability/logging/config"
@@ -71,6 +73,8 @@ type stoppableLogger struct {
 	*recordingLogger
 	lines   []string
 	stopped bool
+	// timeLeft is how long its Shutdown was given.
+	timeLeft time.Duration
 }
 
 func (l *stoppableLogger) WithValue(string, any) logging.Logger { return l }
@@ -81,10 +85,23 @@ func (l *stoppableLogger) Info(line string) {
 	}
 }
 
-func (l *stoppableLogger) Shutdown(context.Context) error {
+func (l *stoppableLogger) Shutdown(ctx context.Context) error {
 	l.stopped = true
+	if deadline, ok := ctx.Deadline(); ok {
+		l.timeLeft = time.Until(deadline)
+	}
 
-	return nil
+	return ctx.Err()
+}
+
+// busyProfiler does not stop until its context is done, as a pprof server with a
+// long CPU profile in progress does not.
+type busyProfiler struct{}
+
+func (busyProfiler) Shutdown(ctx context.Context) error {
+	<-ctx.Done()
+
+	return ctx.Err()
 }
 
 // freePort returns a loopback port nothing was listening on a moment ago.
@@ -126,6 +143,46 @@ func TestPillars_Shutdown(T *testing.T) {
 
 		test.True(t, slices.Contains(logger.lines, "stopped pprof server"), test.Sprintf("got %q", logger.lines))
 		test.True(t, logger.stopped)
+	})
+
+	for name, tc := range map[string]struct {
+		timeout, reserved time.Duration
+	}{
+		"a slow pillar leaves the logger a quarter of a short deadline": {timeout: 4 * time.Second, reserved: time.Second},
+		"a slow pillar leaves the logger five seconds of a long one":    {timeout: time.Minute, reserved: 5 * time.Second},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+				defer cancel()
+
+				logger := &stoppableLogger{recordingLogger: newRecordingLogger()}
+				err := (&Pillars{Logger: logger, Profiler: busyProfiler{}}).Shutdown(ctx)
+
+				test.ErrorIs(t, err, context.DeadlineExceeded)
+				test.StrContains(t, err.Error(), "shutting down profiler")
+				test.StrNotContains(t, err.Error(), "shutting down logger")
+				test.True(t, logger.stopped)
+				test.EqOp(t, tc.reserved, logger.timeLeft)
+			})
+		})
+	}
+
+	T.Run("a logger with nothing to flush takes no time from the others", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+
+			start := time.Now()
+			err := (&Pillars{Logger: newRecordingLogger(), Profiler: busyProfiler{}}).Shutdown(ctx)
+
+			test.ErrorIs(t, err, context.DeadlineExceeded)
+			test.EqOp(t, 4*time.Second, time.Since(start))
+		})
 	})
 
 	T.Run("safe on empty Pillars", func(t *testing.T) {

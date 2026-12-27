@@ -29,6 +29,7 @@ import (
 	"maps"
 	"net/http"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
@@ -38,8 +39,9 @@ import (
 	"github.com/grafana/pyroscope-go"
 )
 
-// uploadTimeout bounds one upload, and so how long a stalled server can hold up
-// Shutdown. It is the timeout pyroscope-go gives its own client.
+// uploadTimeout bounds one upload, and so how long a stalled server can hold up a
+// Shutdown whose context has no deadline. It is the timeout pyroscope-go gives its
+// own client.
 const uploadTimeout = 30 * time.Second
 
 // NewProfilingProvider starts a Pyroscope-based profiling provider.
@@ -104,6 +106,7 @@ func NewProfilingProvider(ctx context.Context, cfg *Config, opts ...Option) (*Pr
 	return &Provider{
 		profiler: profiler,
 		logger:   logger,
+		stopped:  make(chan struct{}),
 	}, nil
 }
 
@@ -144,15 +147,36 @@ var _ profiling.Provider = (*Provider)(nil)
 type Provider struct {
 	profiler *pyroscope.Profiler
 	logger   logging.Logger
+	// stopped is closed once the profiler's Stop has returned, with stopErr set.
+	stopped  chan struct{}
+	stopErr  error
+	stopOnce sync.Once
 }
 
-// Shutdown stops the profiler and waits for uploads already in progress.
+// Shutdown stops the profiler, waiting for uploads already in progress until ctx
+// is done. Those uploads carry on after an early return, each until its own
+// timeout, and a further call waits for them again.
 func (p *Provider) Shutdown(ctx context.Context) error {
-	if p.profiler != nil {
-		if err := p.profiler.Stop(); err != nil {
-			return err
-		}
-		p.logger.Info("stopped pyroscope profiler")
+	// Stop takes no context and panics if called twice, so it runs once, on its own
+	// goroutine.
+	p.stopOnce.Do(func() {
+		go func() {
+			defer close(p.stopped)
+			p.stopErr = p.profiler.Stop()
+		}()
+	})
+
+	select {
+	case <-p.stopped:
+	case <-ctx.Done():
+		return errors.Wrap(ctx.Err(), "waiting for pyroscope uploads")
 	}
+
+	if p.stopErr != nil {
+		return errors.Wrap(p.stopErr, "stopping pyroscope profiler")
+	}
+
+	p.logger.Info("stopped pyroscope profiler")
+
 	return nil
 }

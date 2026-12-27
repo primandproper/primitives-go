@@ -1,8 +1,10 @@
 package pyroscope
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -148,6 +150,47 @@ func TestProvider_Shutdown(T *testing.T) {
 		must.NoError(t, err)
 
 		test.NoError(t, p.Shutdown(ctx))
+	})
+}
+
+func TestProvider_Shutdown_StalledServer(T *testing.T) {
+	T.Parallel()
+
+	T.Run("returns when its context is done, and can be called again", func(t *testing.T) {
+		t.Parallel()
+
+		uploading := make(chan struct{}, 1)
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			select {
+			case uploading <- struct{}{}:
+			default:
+			}
+			<-release
+		}))
+		t.Cleanup(server.Close)
+
+		unstall := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(unstall)
+
+		p, err := NewProfilingProvider(t.Context(), &Config{ServerAddress: server.URL}, WithServiceName("test-service"))
+		must.NoError(t, err)
+
+		p.profiler.Flush(false)
+
+		select {
+		case <-uploading:
+		case <-time.After(20 * time.Second):
+			t.Fatal("no upload was started")
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+
+		test.ErrorIs(t, p.Shutdown(ctx), context.DeadlineExceeded)
+
+		unstall()
+		test.NoError(t, p.Shutdown(t.Context()))
 	})
 }
 

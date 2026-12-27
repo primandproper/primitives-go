@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -144,8 +145,22 @@ func (cfg *Config) NewPillars(ctx context.Context) (*Pillars, error) {
 // telemetry so records are not dropped on exit. The logger is stopped last, so
 // what the others log on the way down is kept. It is safe to call on a
 // partially populated Pillars.
+//
+// When ctx has a deadline and the logger has records to flush, the other pillars
+// get all but the last quarter of the time left, or all but the last five seconds
+// if that is more. One that uses up its time, such as a pprof server with a CPU
+// profile in progress, then does not cost the logger its final export.
 func (p *Pillars) Shutdown(ctx context.Context) error {
 	var errs []error
+
+	logger, flushesLogs := p.Logger.(interface{ Shutdown(context.Context) error })
+
+	loggerCtx := ctx
+	if flushesLogs {
+		var cancel context.CancelFunc
+		ctx, cancel = reserveForLogger(ctx)
+		defer cancel()
+	}
 
 	if p.TracerProvider != nil {
 		// Flush first, then shut down: Shutdown stops the span processor and
@@ -175,11 +190,28 @@ func (p *Pillars) Shutdown(ctx context.Context) error {
 	// Last, because the others report through it while they stop: the profiler
 	// logs that it did, and a failed final export reaches the error handler
 	// InstallGlobals sets.
-	if s, ok := p.Logger.(interface{ Shutdown(context.Context) error }); ok {
-		if err := s.Shutdown(ctx); err != nil {
+	if flushesLogs {
+		if err := logger.Shutdown(loggerCtx); err != nil {
 			errs = append(errs, errors.Wrap(err, "shutting down logger"))
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// maxLoggerReserve caps the time Shutdown holds back for the logger. A flush that
+// needs longer than this is waiting on a collector that is not answering.
+const maxLoggerReserve = 5 * time.Second
+
+// reserveForLogger returns the context the pillars stopped before the logger are
+// given. It ends early enough to leave the logger time of its own within ctx's
+// deadline, so Shutdown as a whole still finishes when its caller said to. A ctx
+// with no deadline sets no limit to share out, and its cancellation still applies.
+func reserveForLogger(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+
+	return context.WithDeadline(ctx, deadline.Add(-min(time.Until(deadline)/4, maxLoggerReserve)))
 }
