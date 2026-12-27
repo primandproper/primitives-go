@@ -214,6 +214,23 @@ func TestNewServer_Issuer(T *testing.T) {
 		test.ErrorIs(t, err, oauth2server.ErrInvalidIssuer)
 	})
 
+	T.Run("an empty query is refused", func(t *testing.T) {
+		t.Parallel()
+
+		// Its endpoints would be advertised as "https://auth.example?/token".
+		server, err := oauth2server.NewServer("https://auth.example?", memory.NewStore(), &passwordAuthenticator{})
+		test.Nil(t, server)
+		test.ErrorIs(t, err, oauth2server.ErrInvalidIssuer)
+	})
+
+	T.Run("a port with no host is refused", func(t *testing.T) {
+		t.Parallel()
+
+		server, err := oauth2server.NewServer("https://:443", memory.NewStore(), &passwordAuthenticator{})
+		test.Nil(t, server)
+		test.ErrorIs(t, err, oauth2server.ErrInvalidIssuer)
+	})
+
 	T.Run("a scheme other than http or https is refused", func(t *testing.T) {
 		t.Parallel()
 

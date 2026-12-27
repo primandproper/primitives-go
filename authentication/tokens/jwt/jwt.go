@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/tokens"
@@ -207,6 +208,12 @@ func verifyToken[K any](
 		key    *keyring.Key[K]
 	)
 
+	// base64 decoding skips CR and LF, strict or not, so a token with line breaks
+	// added to its signature would otherwise still parse.
+	if strings.ContainsAny(tokenString, "\r\n") {
+		return nil, nil, platformerrors.Wrap(jwt.ErrTokenMalformed, "token contains a line break")
+	}
+
 	_, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
 		if !accepts(token.Method) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -227,6 +234,9 @@ func verifyToken[K any](
 		jwt.WithAudience(audience),
 		jwt.WithIssuer(issuer),
 		jwt.WithExpirationRequired(),
+		// Without this, bits of the signature's last character that decode to
+		// nothing are ignored, and one token has several spellings that parse.
+		jwt.WithStrictDecoding(),
 	)
 	if err != nil {
 		return nil, key, mapParseError(err)

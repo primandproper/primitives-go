@@ -2,6 +2,7 @@ package jwt
 
 import (
 	"crypto/ed25519"
+	"strings"
 	"testing"
 	"time"
 
@@ -315,4 +316,60 @@ func TestIssuer_ParseToken_mapsProviderSentinels(T *testing.T) {
 		test.Nil(t, claims)
 		test.ErrorIs(t, err, tokens.ErrTokenExpired)
 	})
+}
+
+// A signature's length leaves unused bits in its last base64url character: two
+// under HS256, four under EdDSA. A minted token has them zero, so the character
+// after the minted one decodes to the same signature.
+func TestIssuers_ParseToken_rejectsUnusedSignatureBits(T *testing.T) {
+	T.Parallel()
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+	for name, issuer := range map[string]tokens.IssuerVerifier{
+		"Issuer":      newRotationIssuer(T, "k1", tokens.Keyset{"k1": rotationKey1}),
+		"EdDSAIssuer": newEdDSAIssuer(T, "k1", privateKeyset{"k1": edKey1}),
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token := mustIssue(t, issuer)
+			last := len(token) - 1
+
+			claims, err := issuer.ParseToken(t.Context(), token[:last]+string(alphabet[strings.IndexByte(alphabet, token[last])+1]))
+			test.ErrorIs(t, err, jwt.ErrTokenMalformed)
+			test.Nil(t, claims)
+		})
+	}
+}
+
+// base64 decoding skips CR and LF, so a line break added to a minted token's
+// signature leaves the signature it decodes to unchanged.
+func TestIssuers_ParseToken_rejectsLineBreaks(T *testing.T) {
+	T.Parallel()
+
+	for name, issuer := range map[string]tokens.IssuerVerifier{
+		"Issuer":      newRotationIssuer(T, "k1", tokens.Keyset{"k1": rotationKey1}),
+		"EdDSAIssuer": newEdDSAIssuer(T, "k1", privateKeyset{"k1": edKey1}),
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token := mustIssue(t, issuer)
+			inSignature := len(token) - 10
+
+			for _, altered := range []string{
+				token + "\n",
+				token + "\r",
+				token + "\r\n",
+				"\n" + token,
+				token[:inSignature] + "\n" + token[inSignature:],
+				token[:inSignature] + "\r" + token[inSignature:],
+			} {
+				claims, err := issuer.ParseToken(t.Context(), altered)
+				test.ErrorIs(t, err, jwt.ErrTokenMalformed, test.Sprintf("token %q", altered))
+				test.Nil(t, claims)
+			}
+		})
+	}
 }
