@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 
@@ -19,6 +18,9 @@ import (
 
 // PlatformMapper maps platform-level errors to HTTP error codes and messages.
 // It does not depend on any domain.
+//
+// Context errors are not here. ToAPIError matches them itself, after the
+// registered mappers, which run after this one.
 //
 // "Platform" is a narrower word here than it looks. It means the primitives —
 // database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
@@ -166,12 +168,6 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 		errors.Is(err, platformerrors.ErrEmptyInputProvided),
 		errors.Is(err, platformerrors.ErrUnrecognizedInputValue):
 		return ErrValidatingRequestInput, "invalid input", true
-	// Last, so that a sentinel joined to a context error answers for itself: the
-	// more specific of the two is the one that says what to do.
-	case errors.Is(err, context.Canceled):
-		return ErrRequestCanceled, "request canceled", true
-	case errors.Is(err, context.DeadlineExceeded):
-		return ErrRequestTimedOut, "request timed out", true
 	default:
 		return "", "", false
 	}

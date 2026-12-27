@@ -39,10 +39,30 @@ func TestContextErrorMapping(T *testing.T) {
 		})
 	}
 
-	T.Run("a sentinel joined to a context error answers for itself", func(t *testing.T) {
+	T.Run("a platform sentinel joined to a context error answers for itself", func(t *testing.T) {
 		t.Parallel()
 
 		code, _ := ToAPIError(platformerrors.Join(context.Canceled, database.ErrUserAlreadyExists))
 		test.EqOp(t, ErrUserAlreadyExists, code)
+	})
+
+	T.Run("a registered sentinel joined to a context error answers for itself", func(t *testing.T) {
+		t.Parallel()
+
+		sentinel := platformerrors.New("http-context-test-error")
+		RegisterHTTPErrorMapper(testHTTPMapper{err: sentinel, code: ErrResourceConflict, msg: "registered message"})
+
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			for _, err := range []error{
+				platformerrors.Join(ctxErr, sentinel),
+				fmt.Errorf("%w: %w", sentinel, ctxErr),
+			} {
+				status, body := ToAPIResponse(err)
+				test.EqOp(t, http.StatusConflict, status)
+				must.NotNil(t, body.Error)
+				test.EqOp(t, ErrResourceConflict, body.Error.Code)
+				test.EqOp(t, "registered message", body.Error.Message)
+			}
+		}
 	})
 }

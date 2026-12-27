@@ -3,7 +3,9 @@ Package grpc translates errors into gRPC statuses, and back again on the other
 side of the wire.
 
 MapToGRPC resolves a Go error to a codes.Code, consulting PlatformMapper first
-and then whatever mappers domains have registered. The interceptors apply that
+and then whatever mappers domains have registered. context.Canceled and
+context.DeadlineExceeded come last, so a sentinel joined to one keeps its own
+code. The interceptors apply that
 mapping to whatever a handler returns. Between services that trust each other,
 WithPeerDetail also sends the error chain, and DecodeErrorFromStatus reconstructs
 the original error on the client, so errors.Is keeps matching across a service

@@ -118,10 +118,29 @@ func TestContextErrorMapping(T *testing.T) {
 		})
 	}
 
-	T.Run("a sentinel joined to a context error answers for itself", func(t *testing.T) {
+	T.Run("a platform sentinel joined to a context error answers for itself", func(t *testing.T) {
 		t.Parallel()
 
 		test.EqOp(t, codes.AlreadyExists,
 			MapToGRPC(platformerrors.Join(context.Canceled, database.ErrUserAlreadyExists), codes.Unknown))
+	})
+
+	T.Run("a registered sentinel joined to a context error answers for itself", func(t *testing.T) {
+		t.Parallel()
+
+		sentinel := platformerrors.New("grpc-context-test-error")
+		RegisterGRPCErrorMapper(testGRPCMapper{err: sentinel, code: codes.FailedPrecondition})
+
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			for _, err := range []error{
+				platformerrors.Join(ctxErr, sentinel),
+				fmt.Errorf("%w: %w", sentinel, ctxErr),
+			} {
+				test.EqOp(t, codes.FailedPrecondition, MapToGRPC(err, codes.Unknown))
+
+				_, unaryErr := UnaryErrorEncodingInterceptor()(t.Context(), nil, nil, failingHandler(err))
+				test.EqOp(t, codes.FailedPrecondition, status.Code(unaryErr))
+			}
+		}
 	})
 }

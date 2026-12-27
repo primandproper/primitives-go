@@ -69,8 +69,6 @@ var mappedSentinels = []error{
 	sms.ErrRecipientOptedOut,
 	sms.ErrInvalidRecipient,
 	sms.ErrUnverifiedRecipient,
-	context.Canceled,
-	context.DeadlineExceeded,
 }
 
 func TestPlatformMappers_coverTheSameSentinels(T *testing.T) {
@@ -108,6 +106,32 @@ func TestPlatformMappers_wrappedSentinelsStillMap(T *testing.T) {
 
 			_, grpcOK := grpcerrors.PlatformMapper.Map(wrapped)
 			test.True(t, grpcOK)
+		})
+	}
+}
+
+// Context errors belong to neither PlatformMapper, because they are matched after
+// the registered mappers, so their parity is asserted through the entry points.
+func TestContextErrors_mapOnBothTransports(T *testing.T) {
+	T.Parallel()
+
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded} {
+		T.Run(sentinel.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			for _, err := range []error{sentinel, platformerrors.Wrap(sentinel, "doing the thing")} {
+				_, _, httpOK := httperrors.PlatformMapper.Map(err)
+				test.False(t, httpOK)
+
+				_, grpcOK := grpcerrors.PlatformMapper.Map(err)
+				test.False(t, grpcOK)
+
+				code, msg := httperrors.ToAPIError(err)
+				test.NotEqOp(t, httperrors.ErrNothingSpecific, code)
+				test.NotEqOp(t, "", msg)
+
+				test.NotEqOp(t, codes.Unknown, grpcerrors.MapToGRPC(err, codes.Unknown))
+			}
 		})
 	}
 }

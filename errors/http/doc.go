@@ -3,7 +3,9 @@ Package http translates errors into HTTP responses, in both directions.
 
 The forward direction is a Go error to the response a client sees: ToAPIError
 resolves it to an ErrorCode and a safe message, HTTPStatusForCode turns that code
-into a status, and ToAPIResponse does both and builds the envelope. The reverse
+into a status, and ToAPIResponse does both and builds the envelope.
+context.Canceled and context.DeadlineExceeded are matched after every mapper, so a
+sentinel joined to one keeps its own answer. The reverse
 direction is ErrorForCode, which a typed client uses to turn a code it received
 back into the platform sentinel it stands for — so a caller of a remote service
 matches ratelimiting.ErrRateLimited with errors.Is exactly as it would inside the
