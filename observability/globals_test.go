@@ -21,7 +21,6 @@ import (
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -43,7 +42,7 @@ func currentGlobals() otelGlobals {
 	return otelGlobals{
 		tracerProvider: otel.GetTracerProvider(),
 		meterProvider:  otel.GetMeterProvider(),
-		loggerProvider: global.GetLoggerProvider(),
+		loggerProvider: otel.GetLoggerProvider(),
 		propagator:     otel.GetTextMapPropagator(),
 		errorHandler:   otel.GetErrorHandler(),
 	}
@@ -61,7 +60,7 @@ func isolateGlobals(t *testing.T) {
 	t.Cleanup(func() {
 		otel.SetTracerProvider(previous.tracerProvider)
 		otel.SetMeterProvider(previous.meterProvider)
-		global.SetLoggerProvider(previous.loggerProvider)
+		otel.SetLoggerProvider(previous.loggerProvider)
 		otel.SetTextMapPropagator(previous.propagator)
 		// OpenTelemetry's default handler forwards to the first one installed,
 		// so it is not put back: that handler could be itself.
