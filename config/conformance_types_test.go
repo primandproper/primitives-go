@@ -16,6 +16,7 @@ import (
 	capitalismstripepkg "github.com/primandproper/primitives-go/v3/capitalism/stripe"
 	circuitbreakingconfigpkg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	circuitbreakingpartitionedconfigpkg "github.com/primandproper/primitives-go/v3/circuitbreaking/partitioned/config"
+	"github.com/primandproper/primitives-go/v3/config"
 	cookiespkg "github.com/primandproper/primitives-go/v3/cookies"
 	cryptographyencryptionconfigpkg "github.com/primandproper/primitives-go/v3/cryptography/encryption/config"
 	cryptographyencryptionkmsawspkg "github.com/primandproper/primitives-go/v3/cryptography/encryption/kms/aws"
@@ -126,6 +127,7 @@ var configTypes = []conformanceCase{
 	{zero: capitalismstripepkg.Config{}, operatorRequired: "the API key and webhook secret are credentials"},
 	{zero: circuitbreakingconfigpkg.Config{}},
 	{zero: circuitbreakingpartitionedconfigpkg.Config{}},
+	{zero: config.ClientTLS{}},
 	{zero: cookiespkg.Config{}, operatorRequired: "how long a cookie lasts is the deployment's own choice"},
 	{zero: cryptographyencryptionconfigpkg.Config{}, operatorRequired: "the provider and key are the deployment's own"},
 	{zero: cryptographyencryptionkmsawspkg.Config{}, operatorRequired: "the key and region are the deployment's own"},
@@ -166,6 +168,7 @@ var configTypes = []conformanceCase{
 	{zero: llmopenaipkg.Config{}, operatorRequired: "the API key is a credential"},
 	{zero: messagequeueconfigpkg.MessageQueueConfig{}, operatorRequired: "the queue provider is a deployment choice"},
 	{zero: messagequeueconfigpkg.Config{}, operatorRequired: "the queue providers are deployment choices"},
+	{zero: messagequeuekafkapkg.SASLConfig{}},
 	{zero: messagequeuekafkapkg.Config{}, operatorRequired: "the brokers and group are the deployment's own"},
 	{zero: messagequeuepubsubpkg.Config{}, operatorRequired: "the project is the deployment's own"},
 	{zero: messagequeueredispkg.Config{}, operatorRequired: "the Redis addresses are the deployment's own"},

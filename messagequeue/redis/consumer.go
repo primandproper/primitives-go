@@ -151,6 +151,8 @@ type ConsumerProvider struct {
 // refuses is a startup error. Without either, a config naming no
 // QueueAddresses built cleanly and the provider came back holding a nil
 // client — which nothing noticed until the first Ping panicked.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewRedisConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (*ConsumerProvider, error) {
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating redis consumer config")
@@ -166,6 +168,9 @@ func NewRedisConsumerProvider(ctx context.Context, cfg Config, opts ...Option) (
 		Username:  cfg.Username,
 		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.QueueAddresses,
+		Cluster:   cfg.Cluster,
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building redis client")

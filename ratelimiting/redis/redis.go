@@ -32,6 +32,17 @@ type Config struct {
 	Username  string        `env:"USERNAME"  json:"username,omitempty"  yaml:"username,omitempty"`
 	Password  config.Secret `env:"PASSWORD"  json:"password,omitzero"   yaml:"password,omitempty"`
 	Addresses []string      `env:"ADDRESSES" json:"addresses,omitempty" yaml:"addresses,omitempty"`
+	// TLS encrypts the connection. It is off by default, in which case the
+	// password and everything else travel in the clear.
+	TLS config.ClientTLS `envPrefix:"TLS_" json:"tls,omitzero" yaml:"tls,omitempty"`
+	// Cluster declares that Addresses reaches a Redis Cluster. Two or more
+	// addresses already imply one; set it when a cluster is reached through a
+	// single address, where Allow otherwise fails with MOVED for a
+	// key another node holds.
+	Cluster bool `env:"CLUSTER" json:"cluster,omitempty" yaml:"cluster,omitempty"`
+	// DB is the index of the database to select. A cluster has only database 0,
+	// so any other index is an error with one.
+	DB int `env:"DB" json:"db,omitempty" yaml:"db,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -41,6 +52,10 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Name, validation.By(limitername.Validate)),
 		validation.Field(&cfg.Addresses, validation.Required, validation.Length(1, 0)),
+		validation.Field(&cfg.TLS, validation.By(func(any) error { return cfg.TLS.ValidateWithContext(ctx) })),
+		validation.Field(&cfg.DB, validation.By(func(any) error {
+			return redisclient.ValidateDB(cfg.DB, cfg.Addresses, cfg.Cluster)
+		})),
 	)
 }
 
@@ -130,6 +145,8 @@ type RateLimiter struct {
 // rather than through a restatement of one of its rules: the address check here
 // used to be spelled out by hand, which is how it came to be the only rule of
 // the three that ran.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewRedisRateLimiter(ctx context.Context, cfg Config, requestsPerSec float64, burstSize int, opts ...Option) (*RateLimiter, error) {
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating redis rate limiter config")
@@ -139,6 +156,9 @@ func NewRedisRateLimiter(ctx context.Context, cfg Config, requestsPerSec float64
 		Username:  cfg.Username,
 		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
+		Cluster:   cfg.Cluster,
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "building redis client")
