@@ -75,7 +75,7 @@ func TestConfig_WithDefaults(T *testing.T) {
 
 		test.Eq(t, &Config{}, original)
 		test.EqOp(t, "UNKNOWN", cfg.Base.Name)
-		test.EqOp(t, float64(100), cfg.Base.ErrorRate)
+		test.EqOp(t, float64(50), cfg.Base.ErrorRate)
 		test.EqOp(t, uint64(20), cfg.Base.MinimumSampleThreshold)
 	})
 }
