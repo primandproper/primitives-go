@@ -5,7 +5,6 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/config"
@@ -161,38 +160,6 @@ func revealed(cfg *serviceProperty) []string {
 	return values
 }
 
-// misreadByYAML reports whether cfg, as rendered, holds a string yaml.v3 writes
-// as something that does not read back: a multi-line one starting with
-// whitespace, or a map key of "<<". See #289.
-func misreadByYAML(cfg *serviceProperty) bool {
-	held := append([]string{cfg.Name, cfg.Primary.Host}, cfg.Tags...)
-	held = append(held, revealed(cfg)...)
-
-	if cfg.Fallback != nil {
-		held = append(held, cfg.Fallback.Host)
-	}
-
-	for i := range cfg.Replicas {
-		held = append(held, cfg.Replicas[i].Host)
-	}
-
-	for key := range cfg.Limits {
-		if key == "<<" {
-			return true
-		}
-
-		held = append(held, key)
-	}
-
-	for _, value := range held {
-		if strings.Contains(value, "\n") && strings.ContainsAny(string([]rune(value)[:1]), "\n\t \u2028\u2029") {
-			return true
-		}
-	}
-
-	return false
-}
-
 // TestProperty_Render_LoadRoundTrip checks a rendered config loads back equal in
 // every format: whole when its secrets are revealed, and without them otherwise.
 func TestProperty_Render_LoadRoundTrip(T *testing.T) {
@@ -215,10 +182,6 @@ func TestProperty_Render_LoadRoundTrip(T *testing.T) {
 				if rapid.Bool().Draw(rt, "revealSecrets") {
 					want = original
 					opts = append(opts, config.WithSecretsRevealed())
-				}
-
-				if name == "yaml" && misreadByYAML(want) {
-					rt.Skip("blocked by #289")
 				}
 
 				path := filepath.Join(dir, "config."+name)

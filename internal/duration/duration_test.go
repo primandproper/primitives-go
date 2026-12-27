@@ -12,7 +12,7 @@ import (
 	"github.com/caarlos0/env/v11"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // holder is shaped like a config in this module: a Duration, an optional one,

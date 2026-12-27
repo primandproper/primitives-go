@@ -16,7 +16,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/panicking"
 
 	"github.com/BurntSushi/toml"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -92,9 +92,9 @@ func (j *jsonDecoder) Decode(v any) error {
 	return decodeJSON(j.reader, rejectUnknownFields, v)
 }
 
-// yamlDecoder reads its input before parsing it. yaml.v3 flattens a read error
-// into a string, which would hide the *http.MaxBytesError that makes an
-// oversized body a 413 rather than a 400.
+// yamlDecoder reads all of its input before parsing it, so that a read error
+// reaches the caller as it is, wherever in the input it happens. One of them is
+// the *http.MaxBytesError that makes an oversized body a 413 rather than a 400.
 type yamlDecoder struct {
 	reader io.Reader
 }

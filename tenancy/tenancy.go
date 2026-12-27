@@ -10,7 +10,7 @@ import (
 
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 var (
@@ -116,9 +116,10 @@ func (s Scope) IsGlobal() bool {
 
 // IsZero reports whether the scope is unset. Global is not zero.
 //
-// Encoders call it to decide what to leave out: yaml.v3 for omitempty,
-// encoding/json for omitzero. Without it yaml.v3 looks only at exported fields,
-// of which Scope has none, and omits every scope with no error.
+// Encoders call it to decide what to leave out: the YAML library
+// for omitempty, encoding/json for omitzero. Without it the YAML library looks
+// only at exported fields, of which Scope has none, and omits every scope with no
+// error.
 func (s Scope) IsZero() bool {
 	return !s.known
 }
@@ -291,9 +292,10 @@ func (s *Scope) UnmarshalBinary(data []byte) error {
 // MarshalYAML renders the scope as MarshalJSON does: null when unset, "" for
 // Global, and the owner's ID otherwise.
 //
-// An owner containing a newline is double-quoted. yaml.v3 would otherwise write
-// it as a block scalar, which it does not always read back as the same string:
-// "\n" came back as "", which is Global.
+// An owner containing a newline is a double-quoted node, not a plain string, for
+// the sake of a caller still marshaling with gopkg.in/yaml.v3. That library writes
+// the string "\n" as something it reads back as "", which is Global. It does not
+// know this node, and writes a mapping that UnmarshalYAML refuses.
 func (s Scope) MarshalYAML() (any, error) {
 	var rendered any
 
@@ -314,11 +316,12 @@ func (s Scope) MarshalYAML() (any, error) {
 // that is not a string is an error, so an owner's ID that YAML reads as a number
 // has to be quoted.
 //
-// yaml.v3 does not call this for a null, and leaves a struct it is decoding into
-// as it was. Decode into a fresh value, or a null keeps the scope already there.
+// go.yaml.in/yaml/v4 does not call this for a null, and leaves a struct it is
+// decoding into as it was. Decode into a fresh value, or a null keeps the scope
+// already there.
 //
-// It takes a function rather than a *yaml.Node, which yaml.v3 also accepts, so
-// that no YAML library's type appears in this package's API.
+// It takes a function rather than a *yaml.Node, which the library also accepts,
+// so that no YAML library's type appears in this package's API.
 func (s *Scope) UnmarshalYAML(unmarshal func(any) error) error {
 	// Into an any, because decoding into a string would accept a number or a
 	// boolean as its source text.

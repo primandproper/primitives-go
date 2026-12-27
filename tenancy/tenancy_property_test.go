@@ -10,7 +10,7 @@ import (
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 	"pgregory.net/rapid"
 )
 

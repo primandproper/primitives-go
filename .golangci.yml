@@ -131,6 +131,10 @@ linters:
               desc: >-
                 Use math/rand/v2. The v1 package has a globally-shared
                 Source and is race-prone; this repo standardized on v2.
+            - pkg: gopkg.in/yaml.v3
+              desc: >-
+                Archived upstream, and writes some strings it cannot read
+                back. Use go.yaml.in/yaml/v4; the two Node types do not mix.
             - pkg: github.com/dgrijalva/jwt-go
               desc: >-
                 Abandoned upstream with known CVEs. Use

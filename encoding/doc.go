@@ -58,5 +58,18 @@ map twice can produce different bytes — and no caller here needs it. What is
 guaranteed is the round trip: bytes produced by one content type decode back
 into the value they came from. Code that wants a stable digest should hash the
 bytes it stored rather than re-encoding the value to compare.
+
+# Upgrading from v2
+
+YAML is read and written with go.yaml.in/yaml/v4, the maintained successor to
+gopkg.in/yaml.v3. A type with an UnmarshalYAML(*yaml.Node) method has to take the
+new library's Node: decoding into one that takes the old Node is an error. One
+whose MarshalYAML returns an old Node has to change as well, and there nothing
+fails, so look for the old import path. UnmarshalYAML(func(any) error) works as
+it did.
+
+A multi-line string that starts with a line break, a space or a tab, and a map key
+of "<<", now read back as they were written. In v2 some came back changed with no
+error. A file v2 wrote with one of them may already hold the changed value.
 */
 package encoding
