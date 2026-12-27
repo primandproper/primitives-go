@@ -1,6 +1,7 @@
 package retry
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -147,4 +148,22 @@ func TestDefaultRand(T *testing.T) {
 
 		must.NotEq(t, time.Duration(0), Equal(nil)(time.Hour))
 	})
+}
+
+// Delays that a float64 rounds up, so that multiplying by a draw of one used to
+// come back longer than the delay, or overflow it. Found by
+// TestProperty_Jitter_StaysWithinItsBounds.
+func TestJitter_unroundableDelays(T *testing.T) {
+	T.Parallel()
+
+	whole := func() float64 { return 1 }
+
+	for _, d := range []time.Duration{1<<53 + 3, math.MaxInt64 - 1024, math.MaxInt64} {
+		T.Run(d.String(), func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, d, Full(whole)(d))
+			test.EqOp(t, d, Equal(whole)(d))
+		})
+	}
 }

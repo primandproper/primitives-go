@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -231,6 +232,18 @@ func TestDelayFor(T *testing.T) {
 		test.EqOp(t, 30*time.Second, DelayFor(cfg, 3))
 		// Far enough out that the unclamped value would overflow a Duration.
 		test.EqOp(t, 30*time.Second, DelayFor(cfg, 500))
+	})
+
+	// Each of these MaxDelays rounds up as a float64, and the last overflows a
+	// Duration when it does. Found by TestProperty_DelayFor_NeverExceedsMaxDelay.
+	T.Run("caps at a MaxDelay that a float64 rounds up", func(t *testing.T) {
+		t.Parallel()
+
+		for _, maxDelay := range []config.Duration{1<<53 + 3, math.MaxInt64 - 1024, math.MaxInt64} {
+			cfg := Config{InitialDelay: maxDelay, Multiplier: 1, MaxDelay: maxDelay}
+
+			test.EqOp(t, maxDelay.Duration(), DelayFor(cfg, 1))
+		}
 	})
 
 	// Attempt counts arrive from stored rows and from loop indices, so a zero

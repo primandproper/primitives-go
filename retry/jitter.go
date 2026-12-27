@@ -57,7 +57,7 @@ func Full(r Rand) Jitter {
 			return d
 		}
 
-		return time.Duration(float64(d) * r())
+		return portion(d, r())
 	}
 }
 
@@ -85,8 +85,24 @@ func Equal(r Rand) Jitter {
 			return d
 		}
 
-		return half + time.Duration(float64(d-half)*r())
+		return half + portion(d-half, r())
 	}
+}
+
+// portion returns the share of d that draw says to take, and never more than d.
+//
+// A float64 holds a delay beyond about a hundred days only approximately, and
+// may round it up, so a draw of one would otherwise come back longer than d, or
+// past what a time.Duration holds.
+func portion(d time.Duration, draw float64) time.Duration {
+	whole := float64(d)
+
+	share := whole * draw
+	if share >= whole {
+		return d
+	}
+
+	return time.Duration(share)
 }
 
 // None returns the delay unchanged.

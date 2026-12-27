@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/primandproper/primitives-go/v3/idempotency"
 )
@@ -20,6 +21,11 @@ import (
 // The query is taken from Query().Encode(), which sorts by key. Using RawQuery
 // would make ?a=1&b=2 and ?b=2&a=1 different requests and report an ordinary
 // retry as key reuse.
+//
+// URL.Path has its escapes decoded, so it is the same for /files/a%2Fb and
+// /files/a/b, which routing serves as different routes. The escaped path goes in
+// as well when it has an escaped slash, and only then, so that no other
+// request's fingerprint depends on how its path was escaped.
 //
 // The body is hashed as raw bytes, which is strict: a client that
 // re-serializes its JSON between attempts changes the fingerprint and is told
@@ -46,6 +52,10 @@ func fingerprint(req *http.Request, principal string, body []byte) idempotency.F
 	_, _ = sum.Write([]byte(strconv.Itoa(len(body))))
 	_, _ = sum.Write([]byte(":"))
 	_, _ = sum.Write(body)
+
+	if escaped := req.URL.EscapedPath(); strings.Contains(strings.ToUpper(escaped), "%2F") {
+		write(escaped)
+	}
 
 	return idempotency.Fingerprint(hex.EncodeToString(sum.Sum(nil)))
 }

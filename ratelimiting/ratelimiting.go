@@ -118,7 +118,7 @@ func NewInMemoryRateLimiter(requestsPerSec float64, burstSize int, opts ...Optio
 		requestsPerSec:         requestsPerSec,
 		burstSize:              burstSize,
 		maxLimiters:            o.maxLimiters,
-		idleTTL:                2 * window,
+		idleTTL:                limiterIdleTTL(requestsPerSec, window),
 		sweepInterval:          max(window, minSweepInterval),
 		allowedCounter:         allowedCounter,
 		rejectedCounter:        rejectedCounter,

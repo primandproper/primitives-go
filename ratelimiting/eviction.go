@@ -146,7 +146,8 @@ func refillTime(tokens, perSec float64) (time.Duration, bool) {
 // same principle.
 //
 // A zero or negative rate and a zero or negative burst are both read as one,
-// matching the redis backend, so the window is always positive.
+// matching the redis backend, so the window is always positive. One too long for
+// a time.Duration is the longest there is.
 func limiterWindow(requestsPerSec float64, burstSize int) time.Duration {
 	burst := max(float64(burstSize), 1)
 
@@ -159,7 +160,26 @@ func limiterWindow(requestsPerSec float64, burstSize int) time.Duration {
 		return time.Nanosecond
 	}
 
-	return max(time.Duration(burst/perSec*float64(time.Second)), time.Nanosecond)
+	nanoseconds := burst / perSec * float64(time.Second)
+	if nanoseconds >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+
+	return max(time.Duration(nanoseconds), time.Nanosecond)
+}
+
+// limiterIdleTTL is how long a key goes unconsulted before its bucket is
+// dropped: twice the window, by when the bucket is full again.
+//
+// A rate of zero or less never refills a bucket, so there is no such time, and
+// dropping one would hand its key a second burst. Those buckets are kept, and
+// only WithMaxLimiters bounds them.
+func limiterIdleTTL(requestsPerSec float64, window time.Duration) time.Duration {
+	if requestsPerSec <= 0 || window > math.MaxInt64/2 {
+		return math.MaxInt64
+	}
+
+	return 2 * window
 }
 
 // sweepEvery evicts idle limiters on every tick until Close.

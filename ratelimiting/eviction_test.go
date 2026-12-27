@@ -478,6 +478,7 @@ func TestLimiterWindow(T *testing.T) {
 		"a negative burst counts as one":  {requestsPerSec: 10, burstSize: -5, expected: 100 * time.Millisecond},
 		"a zero rate counts as one":       {requestsPerSec: 0, burstSize: 2, expected: 2 * time.Second},
 		"a negative rate counts as one":   {requestsPerSec: -1, burstSize: 2, expected: 2 * time.Second},
+		"a window too long to represent":  {requestsPerSec: 1e-12, burstSize: 1, expected: math.MaxInt64},
 	}
 
 	for name, tc := range cases {
@@ -497,6 +498,37 @@ func TestLimiterWindow(T *testing.T) {
 			test.Greater(t, time.Duration(0), limiterWindow(requestsPerSec, 1))
 		}
 	})
+}
+
+// A sweep must not forgive what a bucket still owes. Found by
+// TestProperty_InMemoryRateLimiter_BoundsEveryWindow.
+func TestInMemoryRateLimiter_sweepKeepsUnrefilledBuckets(T *testing.T) {
+	T.Parallel()
+
+	for name, requestsPerSec := range map[string]float64{
+		"a rate that never refills":               0,
+		"a window longer than a Duration":         1e-12,
+		"a window whose double is longer than it": 1.1641532182693481e-10,
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				limiter := newTestLimiter(t, requestsPerSec, 1)
+
+				first, err := limiter.Allow(t.Context(), "key")
+				must.NoError(t, err)
+				test.True(t, first.Allowed)
+
+				time.Sleep(time.Hour)
+				limiter.sweep(t.Context())
+
+				second, err := limiter.Allow(t.Context(), "key")
+				must.NoError(t, err)
+				test.False(t, second.Allowed)
+			})
+		})
+	}
 }
 
 func TestInMemoryRateLimiter_sweepInterval(T *testing.T) {
