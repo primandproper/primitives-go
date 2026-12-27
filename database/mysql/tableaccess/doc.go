@@ -51,7 +51,9 @@ reaches.
 Escaping applies to grants made from now on. A database whose owner was granted
 it by an earlier version of CreateDatabase still has the unescaped grant, and
 that grant still reaches every database its pattern matches. Nothing in this
-package rewrites it; an operator has to.
+package rewrites it; an operator has to. DeleteDatabase does revoke it along with
+the database it was made for, so an owner who came to rely on the wildcard to
+reach another database needs a grant on that one first.
 
 To find them, list the database-level grants whose stored pattern has an `_` or
 `%` that no backslash escapes:
@@ -74,6 +76,17 @@ REVOKE names the grant exactly as it was written, which here is unescaped. Escap
 partial_revokes on, the server already reads an unescaped wildcard literally,
 so the old grants are not over-broad there. Replacing them anyway leaves the
 server correct if partial_revokes is ever turned off.
+
+# Dropping a database
+
+MySQL does not remove the grants on a database when it is dropped, so they would
+apply to the next database of the same name. DeleteDatabase revokes them, on the
+database and on its tables, and only then drops it; its documentation says what a
+failure part way leaves. Finding them reads mysql.db and mysql.tables_priv, so
+the account a Manager connects as needs SELECT on both, and the right to revoke
+what it finds.
+
+# Errors and telemetry
 
 A name already taken comes back wrapping database.ErrUserAlreadyExists, but only
 after a read confirms it. MySQL spends one error number on every CREATE USER it
