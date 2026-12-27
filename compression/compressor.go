@@ -27,6 +27,11 @@ const (
 	// maxDecompressedBytesCeiling is the largest limit NewCompressor accepts.
 	// copyBounded reads one byte past the limit, and that sum has to fit in an int64.
 	maxDecompressedBytesCeiling uint64 = math.MaxInt64 - 1
+
+	// zstdWindowSize is the window CompressBytes writes zstd frames with. A frame
+	// declares its window whatever the size of its content, so DecompressBytes has
+	// to accept this much even under a smaller limit.
+	zstdWindowSize = 8 << 20 // 8 MiB
 )
 
 var (
@@ -107,7 +112,7 @@ func (c *StandardCompressor) CompressBytes(in []byte) ([]byte, error) {
 	switch c.algo {
 	case AlgorithmZstd:
 		var b bytes.Buffer
-		enc, err := zstd.NewWriter(&b)
+		enc, err := zstd.NewWriter(&b, zstd.WithWindowSize(zstdWindowSize))
 		if err != nil {
 			return nil, err
 		}
@@ -165,11 +170,13 @@ func (c *StandardCompressor) copyBounded(r io.Reader) ([]byte, error) {
 func (c *StandardCompressor) DecompressBytes(in []byte) ([]byte, error) {
 	switch c.algo {
 	case AlgorithmZstd:
-		// WithDecoderMaxMemory is a *per-frame* cap, not a total-output one: N
-		// concatenated frames each just under the limit decompress to N times it,
-		// which is the whole bound walked straight around. It stays on as a cheap
-		// early failure, and the copy below enforces the documented total.
-		d, err := zstd.NewReader(bytes.NewReader(in), zstd.WithDecoderMaxMemory(c.maxDecompressedBytes))
+		// On a stream, WithDecoderMaxMemory caps the window a frame may declare and
+		// not the output it produces, so it is a bound on memory and the copy below
+		// enforces the documented total. It never goes under the window CompressBytes
+		// uses: that refused small payloads which were well within a small limit.
+		maxMemory := max(c.maxDecompressedBytes, zstdWindowSize)
+
+		d, err := zstd.NewReader(bytes.NewReader(in), zstd.WithDecoderMaxMemory(maxMemory))
 		if err != nil {
 			return nil, err
 		}

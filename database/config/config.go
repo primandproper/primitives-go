@@ -424,12 +424,61 @@ func (x *ConnectionDetails) SQLiteDSN() string {
 	return x.Database
 }
 
+// parseConnectionURL is url.Parse, returning the decoded host separately, for a
+// URL whose host may be percent-encoded. url.Parse refuses an encoded ASCII
+// character there, so such a host is decoded here and a stand-in parsed in its
+// place. A socket path holding a colon is in brackets, as an IPv6 address is.
+func parseConnectionURL(u string) (parsed *url.URL, host string, err error) {
+	scheme, rest, _ := strings.Cut(u, "://")
+	if strings.ContainsAny(scheme, "/?#") {
+		// That was not a scheme, so there is no host to decode.
+		rest = ""
+	}
+
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+
+	encoded, standIn := rest[strings.LastIndexByte(rest, '@')+1:], "host"
+	start := strings.Index(u, "://") + len("://") + len(rest) - len(encoded)
+
+	if end := strings.LastIndexByte(encoded, ']'); end > 0 && encoded[0] == '[' {
+		encoded, standIn = encoded[1:end], "::"
+		start++
+	} else if colon := strings.LastIndexByte(encoded, ':'); colon >= 0 {
+		encoded = encoded[:colon]
+	}
+
+	if strings.Contains(encoded, "%") {
+		if host, err = url.PathUnescape(encoded); err != nil {
+			return nil, "", errors.Wrap(err, "decoding host")
+		}
+	}
+
+	// In brackets, anything but a path is an IPv6 address, which url.Parse checks.
+	if host == "" || standIn == "::" && !strings.HasPrefix(host, "/") {
+		if parsed, err = url.Parse(u); err != nil {
+			return nil, "", err
+		}
+
+		host = parsed.Hostname()
+
+		return parsed, host, nil
+	}
+
+	parsed, err = url.Parse(u[:start] + standIn + u[start+len(encoded):])
+
+	return parsed, host, err
+}
+
 // LoadFromURL replaces these details with the ones in a connection URL. A URL
 // with no port gets its scheme's default: 3306 for mysql://, and 5432 otherwise.
 // Of the query parameters, sslmode and sslrootcert are kept, under the names and
 // meanings libpq gives them; a URL without sslmode leaves SSLMode to its default.
+// The host may be percent-encoded, which is how libpq and URI write the path of a
+// Unix socket directory.
 func (x *ConnectionDetails) LoadFromURL(u string) error {
-	z, err := url.Parse(u)
+	z, host, err := parseConnectionURL(u)
 	if err != nil {
 		return err
 	}
@@ -449,7 +498,7 @@ func (x *ConnectionDetails) LoadFromURL(u string) error {
 
 	x.Username = z.User.Username()
 	x.Password = config.Secret(password)
-	x.Host = z.Hostname()
+	x.Host = host
 	x.Port = uint16(port)
 	x.Database = strings.TrimPrefix(z.Path, "/")
 	x.SSLMode = z.Query().Get("sslmode")
