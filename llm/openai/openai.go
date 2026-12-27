@@ -3,15 +3,17 @@ package openai
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/llm"
-	"github.com/primandproper/primitives-go/v3/llm/internal/bridge"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
-	anyllm "github.com/mozilla-ai/any-llm-go"
-	anyllmopenai "github.com/mozilla-ai/any-llm-go/providers/openai"
+	openaisdk "github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
 )
 
 const (
@@ -23,6 +25,11 @@ const (
 	providerName = "openai"
 	// fallbackModel is used when neither the request nor the config names one.
 	fallbackModel = "gpt-4o-mini"
+	// defaultBaseURL is spelled here, rather than left to the SDK, so that the
+	// SDK does not take one from OPENAI_BASE_URL that the config never named.
+	defaultBaseURL = "https://api.openai.com/v1"
+	// defaultCompletionTimeout bounds a Completion when Config.Timeout is unset.
+	defaultCompletionTimeout = 10 * time.Minute
 )
 
 var _ llm.Provider = (*Provider)(nil)
@@ -33,19 +40,18 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 		return nil, errors.New("openai config is required")
 	}
 
-	providerOpts := []anyllm.Option{
-		anyllm.WithAPIKey(cfg.APIKey.Reveal()),
-	}
-	if cfg.BaseURL != "" {
-		providerOpts = append(providerOpts, anyllm.WithBaseURL(cfg.BaseURL))
-	}
-	if cfg.Timeout > 0 {
-		providerOpts = append(providerOpts, anyllm.WithTimeout(cfg.Timeout.Duration()))
-	}
-
-	provider, err := anyllmopenai.New(providerOpts...)
+	clientOpts, err := clientOptions(cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "create openai provider")
+	}
+
+	client := openaisdk.NewClient(clientOpts...)
+
+	timeout := max(0, cfg.Timeout.Duration())
+
+	completionTimeout := timeout
+	if completionTimeout == 0 {
+		completionTimeout = defaultCompletionTimeout
 	}
 
 	o := newOptions(opts)
@@ -62,11 +68,44 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 	}
 
 	return &Provider{
-		o11y:         observability.NewObserver(name, o.logger, o.tracerProvider),
-		instruments:  instruments,
-		tokenCounter: tokenCounter,
-		provider:     provider,
-		defaultModel: cfg.DefaultModel,
+		o11y:              observability.NewObserver(name, o.logger, o.tracerProvider),
+		instruments:       instruments,
+		tokenCounter:      tokenCounter,
+		completions:       client.Chat.Completions,
+		completionTimeout: completionTimeout,
+		stallTimeout:      timeout,
+		defaultModel:      cfg.DefaultModel,
+	}, nil
+}
+
+// clientOptions translates the config into the SDK's client options.
+func clientOptions(cfg *Config) ([]option.RequestOption, error) {
+	key := strings.TrimSpace(cfg.APIKey.Reveal())
+	if key == "" {
+		return nil, errors.Wrap(llm.ErrAuthentication, "no API key configured")
+	}
+
+	baseURL := strings.TrimSpace(cfg.BaseURL)
+	if baseURL == "" {
+		baseURL = defaultBaseURL
+	}
+
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, errors.Wrap(err, "parsing base URL")
+	}
+
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return nil, errors.Newf("base URL %q must have a scheme and a host", baseURL)
+	}
+
+	return []option.RequestOption{
+		// The SDK retries twice by default. llm promises that nothing here
+		// does, and a caller wrapping calls in its own retry policy would
+		// otherwise make three attempts for each one it counted.
+		option.WithMaxRetries(0),
+		option.WithAPIKey(key),
+		option.WithBaseURL(baseURL),
 	}, nil
 }
 
@@ -77,11 +116,12 @@ type Provider struct {
 	o11y         observability.Observer
 	instruments  *metrics.OperationSet
 	tokenCounter metrics.Int64Counter
-	// provider is the interface rather than the concrete OpenAI provider, so
-	// that the observability and translation seams around it can be exercised
-	// without an HTTP round trip.
-	provider     anyllm.Provider
 	defaultModel string
+	completions  openaisdk.ChatCompletionService
+	// completionTimeout bounds a whole Completion.
+	completionTimeout time.Duration
+	// stallTimeout bounds each wait for a stream's next event. Zero is no bound.
+	stallTimeout time.Duration
 }
 
 // Name implements llm.Provider.
@@ -90,12 +130,19 @@ func (*Provider) Name() string {
 }
 
 // Capabilities implements llm.Provider.
+//
+// Each one is demonstrated by a test that reads the request this provider sends
+// or the response it decodes; see TestOpenAIProvider_Capabilities.
+//
+// Reasoning is false because it promises PartThinking parts, and the Chat
+// Completions API never returns the reasoning itself. ReasoningEffort is still
+// forwarded, and Usage.ReasoningTokens still says what it cost.
 func (*Provider) Capabilities() llm.Capabilities {
 	return llm.Capabilities{
 		Streaming:        true,
 		Tools:            true,
 		Images:           true,
-		Reasoning:        true,
+		Reasoning:        false,
 		StructuredOutput: true,
 	}
 }
@@ -126,14 +173,17 @@ func (p *Provider) Completion(ctx context.Context, req *llm.CompletionRequest) (
 		return nil, op.Error(err, "building request")
 	}
 
-	resp, err := p.provider.Completion(ctx, params)
+	callCtx, cancel := context.WithTimeout(ctx, p.completionTimeout)
+	defer cancel()
+
+	resp, err := p.completions.New(callCtx, *params)
 	if err != nil {
 		p.instruments.Failed(ctx)
 
-		return nil, op.Error(bridge.NormalizeError(err), "completing request")
+		return nil, op.Error(normalizeError(err), "completing request")
 	}
 
-	out := bridge.Response(resp)
+	out := response(resp)
 	p.recordUsage(ctx, op, out.Usage)
 	op.Set("llm.stop_reason", string(out.StopReason))
 
@@ -150,28 +200,43 @@ func (p *Provider) Completion(ctx context.Context, req *llm.CompletionRequest) (
 func (p *Provider) Stream(ctx context.Context, req *llm.CompletionRequest) (llm.Stream, error) {
 	ctx, op := p.o11y.Begin(ctx)
 
+	// Counted before anything can fail, as in Completion, so that _errors never
+	// exceeds _requests.
+	p.instruments.Attempt(ctx)
+	recordLatency := op.Time(ctx, nil, p.instruments.Latency)
+
 	params, err := p.params(req, op)
 	if err != nil {
 		defer op.End()
+		recordLatency()
 		p.instruments.Failed(ctx)
 
 		return nil, op.Error(err, "building request")
 	}
 
 	// OpenAI omits token accounting from a stream unless asked, so a streamed
-	// llm.EventDone would otherwise carry no Usage at all. Anthropic reports it
-	// unconditionally and ignores this option, which is why it is set here
-	// rather than in the shared translation.
-	params.StreamOptions = &anyllm.StreamOptions{IncludeUsage: true}
+	// llm.EventDone would otherwise carry no Usage at all.
+	params.StreamOptions.IncludeUsage = openaisdk.Bool(true)
 
-	recordLatency := op.Time(ctx, nil, p.instruments.Latency)
-	p.instruments.Attempt(ctx)
+	streamCtx, guard := newStallGuard(ctx, p.stallTimeout)
 
-	streamCtx, cancel := context.WithCancel(ctx)
-	chunks, errs := p.provider.CompletionStream(streamCtx, params)
+	// The SDK sends the request here and returns once the response headers are
+	// in, so a refusal is reported by this call rather than by Stream.Err.
+	guard.arm()
+	upstream := p.completions.NewStreaming(streamCtx, *params)
+	guard.disarm()
 
-	return bridge.Stream(chunks, errs, func(streamErr error, streamUsage *llm.Usage) {
-		cancel()
+	if err = upstream.Err(); err != nil {
+		defer op.End()
+		err = guard.explain(err)
+		guard.release()
+		recordLatency()
+		p.instruments.Failed(ctx)
+
+		return nil, op.Error(normalizeError(err), "starting stream")
+	}
+
+	return newStream(upstream, guard, func(streamErr error, streamUsage *llm.Usage) {
 		recordLatency()
 		p.recordUsage(ctx, op, streamUsage)
 
@@ -187,11 +252,8 @@ func (p *Provider) Stream(ctx context.Context, req *llm.CompletionRequest) (llm.
 // recordUsage puts a request's token accounting on the span and the token
 // counter.
 //
-// Streaming reached neither until now. The usage is only known from the final
-// chunk, so it was not available when Stream returned, and nothing carried it
-// back afterwards — which meant a service doing all its work through Stream had
-// no token numbers at all, despite this provider asking the API for them
-// specifically.
+// A stream only learns its usage near the end, so it arrives here through the
+// stream's finish hook rather than when Stream returns.
 func (p *Provider) recordUsage(ctx context.Context, op observability.Operation, u *llm.Usage) {
 	if u == nil {
 		return
@@ -203,7 +265,7 @@ func (p *Provider) recordUsage(ctx context.Context, op observability.Operation, 
 
 // params resolves the model and translates the request, recording what was
 // asked for on the operation either way.
-func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation) (anyllm.CompletionParams, error) {
+func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation) (*openaisdk.ChatCompletionNewParams, error) {
 	model := ""
 	messageCount := 0
 	if req != nil {
@@ -220,5 +282,5 @@ func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation
 
 	op.Set("llm.model", model).Set("llm.message_count", messageCount)
 
-	return bridge.Params(req, model)
+	return completionParams(req, model)
 }
