@@ -42,33 +42,49 @@ func jsonValue(depth int) *rapid.Generator[any] {
 	return rapid.OneOf(options...)
 }
 
-// ordered and reordered are one set of fields declared in two orders, so each
-// converts to neither but encodes to the same members.
+// ordered and reordered are one set of fields declared in two orders, as nested
+// and nestedReordered are, so each converts to neither but encodes to the same
+// members. Every field is an any so that all are one width: betteralign sorts
+// fields of different widths, which would put both declarations in one order.
 type (
 	ordered struct {
-		Labels map[string]any `json:"labels"`
-		Name   string         `json:"name"`
-		Nested nested         `json:"nested"`
-		Count  int64          `json:"count"`
+		Labels any `json:"labels"`
+		Name   any `json:"name"`
+		Nested any `json:"nested"`
+		Count  any `json:"count"`
 	}
 
 	nested struct {
-		First  string  `json:"first"`
-		Second float64 `json:"second"`
+		First  any `json:"first"`
+		Second any `json:"second"`
 	}
 
 	reordered struct {
-		Labels map[string]any  `json:"labels"`
-		Name   string          `json:"name"`
-		Nested nestedReordered `json:"nested"`
-		Count  int64           `json:"count"`
+		Count  any `json:"count"`
+		Nested any `json:"nested"`
+		Name   any `json:"name"`
+		Labels any `json:"labels"`
 	}
 
 	nestedReordered struct {
-		First  string  `json:"first"`
-		Second float64 `json:"second"`
+		Second any `json:"second"`
+		First  any `json:"first"`
 	}
 )
+
+// mustEncodeDifferently fails unless encoding/json, which writes struct fields
+// in the order they are declared, gives a and b different bytes.
+func mustEncodeDifferently(t *rapid.T, a, b any) {
+	t.Helper()
+
+	first, err := json.Marshal(a)
+	must.NoError(t, err)
+
+	second, err := json.Marshal(b)
+	must.NoError(t, err)
+
+	must.NotEqOp(t, string(first), string(second), must.Sprintf("%T and %T declare their fields in the same order", a, b))
+}
 
 func TestProperty_Sum_IgnoresKeyOrder(T *testing.T) {
 	T.Parallel()
@@ -91,12 +107,22 @@ func TestProperty_Sum_IgnoresKeyOrder(T *testing.T) {
 			inserted[key] = labels[key]
 		}
 
+		inner := nested{First: text().Draw(t, "first"), Second: rapid.Float64().Draw(t, "second")}
+		innerReordered := nestedReordered{First: inner.First, Second: inner.Second}
+
 		original := ordered{
 			Labels: labels,
 			Name:   text().Draw(t, "name"),
 			Count:  rapid.Int64().Draw(t, "count"),
-			Nested: nested{First: text().Draw(t, "first"), Second: rapid.Float64().Draw(t, "second")},
+			Nested: inner,
 		}
+
+		// If the declarations ever come to agree, the struct field order cases
+		// below compare a thing with itself.
+		mustEncodeDifferently(t, inner, innerReordered)
+		mustEncodeDifferently(t, original, reordered{
+			Labels: original.Labels, Name: original.Name, Count: original.Count, Nested: original.Nested,
+		})
 
 		want, err := canonical.Sum(original)
 		must.NoError(t, err)
@@ -107,10 +133,16 @@ func TestProperty_Sum_IgnoresKeyOrder(T *testing.T) {
 				Labels: inserted,
 				Name:   original.Name,
 				Count:  original.Count,
-				Nested: nestedReordered{First: original.Nested.First, Second: original.Nested.Second},
+				Nested: original.Nested,
+			},
+			"nested struct field order": ordered{
+				Labels: inserted,
+				Name:   original.Name,
+				Count:  original.Count,
+				Nested: innerReordered,
 			},
 			"map in place of a struct": map[string]any{
-				"nested": map[string]any{"second": original.Nested.Second, "first": original.Nested.First},
+				"nested": map[string]any{"second": inner.Second, "first": inner.First},
 				"name":   original.Name,
 				"count":  original.Count,
 				"labels": inserted,
