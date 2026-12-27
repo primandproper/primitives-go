@@ -56,13 +56,13 @@ func TestGenerator_substringMatch(T *testing.T) {
 	T.Run("per dialect", func(t *testing.T) {
 		t.Parallel()
 
-		test.EqOp(t, `things.name ILIKE '%' || sqlc.arg(q)::text || '%'`,
+		test.EqOp(t, `(things.name ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.arg(q)::text, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!')`,
 			For(dialect.Postgres).substringMatch("things.name", "q"))
 
-		test.EqOp(t, `LOWER(things.name) LIKE CONCAT('%', LOWER(sqlc.arg(q)), '%')`,
+		test.EqOp(t, `(LOWER(things.name) LIKE CONCAT('%', REPLACE(REPLACE(REPLACE(LOWER(sqlc.arg(q)), '!', '!!'), '%', '!%'), '_', '!_'), '%') ESCAPE '!')`,
 			For(dialect.MySQL).substringMatch("things.name", "q"))
 
-		test.EqOp(t, `LOWER(things.name) LIKE '%' || LOWER(sqlc.arg(q)) || '%'`,
+		test.EqOp(t, `(LOWER(things.name) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER(sqlc.arg(q)), '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!')`,
 			For(dialect.SQLite).substringMatch("things.name", "q"))
 	})
 
