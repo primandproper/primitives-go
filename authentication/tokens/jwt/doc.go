@@ -55,6 +55,9 @@ Accepting both families in one parser would let anyone mint: a public key is
 public, and presented as an HMAC secret it would verify whatever was signed with
 it.
 
+A token parses only as it was minted. Changing any character of it fails, including
+the last one of the signature, some of whose bits decode to nothing.
+
 Beyond that, parsing requires exp to be present, and checks aud and iss against the
 values the issuer or verifier was built with.
 

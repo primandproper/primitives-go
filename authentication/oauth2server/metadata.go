@@ -154,7 +154,9 @@ func normalizeIssuer(issuer string) (string, error) {
 		return "", platformerrors.Wrap(ErrInvalidIssuer, "parsing oauth2 issuer")
 	}
 
-	if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Host == "" {
+	// ForceQuery is a "?" with nothing after it, which String would write back out.
+	// Hostname rather than Host, because the Host of "https://:8443" is ":8443".
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Hostname() == "" {
 		return "", platformerrors.Wrapf(ErrInvalidIssuer, "oauth2 issuer %q", issuer)
 	}
 

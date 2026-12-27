@@ -227,6 +227,9 @@ func verifyToken[K any](
 		jwt.WithAudience(audience),
 		jwt.WithIssuer(issuer),
 		jwt.WithExpirationRequired(),
+		// Without this, bits of the signature's last character that decode to
+		// nothing are ignored, and one token has several spellings that parse.
+		jwt.WithStrictDecoding(),
 	)
 	if err != nil {
 		return nil, key, mapParseError(err)

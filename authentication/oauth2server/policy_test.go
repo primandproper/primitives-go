@@ -99,6 +99,22 @@ func TestValidateRedirectURI_Bounds(T *testing.T) {
 		test.ErrorIs(t, oauth2server.ValidateRedirectURI("https:///callback"), oauth2server.ErrRedirectURINotAbsolute)
 	})
 
+	T.Run("a port is not a host", func(t *testing.T) {
+		t.Parallel()
+
+		for _, uri := range []string{"https://:", "https://:443/callback", "https://user@:443/callback"} {
+			test.ErrorIs(t, oauth2server.ValidateRedirectURI(uri), oauth2server.ErrRedirectURINotAbsolute, test.Sprintf("redirect_uri %q", uri))
+		}
+	})
+
+	T.Run("an empty fragment is still a fragment", func(t *testing.T) {
+		t.Parallel()
+
+		for _, uri := range []string{"https://client.example/callback#", "http://127.0.0.1/#", "com.example.app:/callback#"} {
+			test.ErrorIs(t, oauth2server.ValidateRedirectURI(uri), oauth2server.ErrRedirectURIHasFragment, test.Sprintf("redirect_uri %q", uri))
+		}
+	})
+
 	T.Run("an empty URI is refused", func(t *testing.T) {
 		t.Parallel()
 

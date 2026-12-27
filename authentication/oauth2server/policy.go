@@ -143,7 +143,9 @@ func ValidateRedirectURI(raw string) error {
 		return platformerrors.Wrap(ErrRedirectURINotAbsolute, "parsing redirect_uri")
 	}
 
-	if parsed.Fragment != "" || parsed.RawFragment != "" {
+	// Looked for in the string, because an empty fragment leaves nothing behind in
+	// the parsed URL.
+	if strings.Contains(raw, "#") {
 		return ErrRedirectURIHasFragment
 	}
 
@@ -155,7 +157,8 @@ func ValidateRedirectURI(raw string) error {
 		// which would send a client author looking for a TLS problem.
 		return ErrRedirectURINotAbsolute
 	case parsed.Scheme == schemeHTTPS:
-		if parsed.Host == "" {
+		// Not Host, which is ":443" for "https://:443/callback".
+		if parsed.Hostname() == "" {
 			return ErrRedirectURINotAbsolute
 		}
 	case parsed.Scheme == schemeHTTP:
