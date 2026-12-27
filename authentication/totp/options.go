@@ -1,22 +1,24 @@
 package totp
 
 import (
+	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
-// Option configures the Verifier this package constructs. The zero
-// configuration works: an absent logger logs nowhere and an absent tracer
-// provider traces nowhere.
+// Option configures the Verifier and the Generator this package constructs. The
+// zero configuration works: an absent logger logs nowhere, an absent tracer
+// provider traces nowhere, and an absent clock is the wall clock.
 type Option func(*options)
 
 type options struct {
 	logger         logging.Logger
 	tracerProvider tracing.Provider
+	clock          clock.Clock
 }
 
 func newOptions(opts []Option) *options {
-	cfg := &options{}
+	cfg := &options{clock: clock.NewClock()}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(cfg)
@@ -40,4 +42,14 @@ func WithLogger(logger logging.Logger) Option {
 // operation.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
+}
+
+// WithClock swaps the clock the Verifier derives the current step from. The
+// Generator reads no time and ignores it. A nil clock is ignored.
+func WithClock(c clock.Clock) Option {
+	return func(o *options) {
+		if c != nil {
+			o.clock = c
+		}
+	}
 }

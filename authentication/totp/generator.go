@@ -66,20 +66,20 @@ type Generator interface {
 	Generate(ctx context.Context, issuer, accountName string) (*Enrollment, error)
 }
 
-var _ Generator = (*TOTPGenerator)(nil)
+var _ Generator = (*SecretGenerator)(nil)
 
-// TOTPGenerator is the github.com/pquerna/otp-backed Generator. It is exported,
+// SecretGenerator is the github.com/pquerna/otp-backed Generator. It is exported,
 // and returned by NewGenerator, so a caller can depend on the generator it built
 // rather than on the Generator seam.
-type TOTPGenerator struct {
+type SecretGenerator struct {
 	o11y observability.Observer
 }
 
 // NewGenerator returns a Generator backed by github.com/pquerna/otp.
-func NewGenerator(opts ...Option) *TOTPGenerator {
+func NewGenerator(opts ...Option) *SecretGenerator {
 	o := newOptions(opts)
 
-	return &TOTPGenerator{
+	return &SecretGenerator{
 		o11y: observability.NewObserver(generatorName, o.logger, o.tracerProvider),
 	}
 }
@@ -90,7 +90,7 @@ func NewGenerator(opts ...Option) *TOTPGenerator {
 // gives. What is recorded is that a secret was minted and for which issuer,
 // which is what a deployment can alert on — a spike in enrollments is a real
 // signal — without putting a live second factor in a log aggregator.
-func (g *TOTPGenerator) Generate(ctx context.Context, issuer, accountName string) (*Enrollment, error) {
+func (g *SecretGenerator) Generate(ctx context.Context, issuer, accountName string) (*Enrollment, error) {
 	_, op := g.o11y.Begin(ctx, observability.WithValue("totp.issuer", issuer))
 	defer op.End()
 

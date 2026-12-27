@@ -3,6 +3,8 @@ package totp
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/clock"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
@@ -13,13 +15,14 @@ import (
 func TestNewOptions(T *testing.T) {
 	T.Parallel()
 
-	T.Run("no options leaves every field unset", func(t *testing.T) {
+	T.Run("no options leaves observability unset and uses the wall clock", func(t *testing.T) {
 		t.Parallel()
 
 		o := newOptions(nil)
 
 		must.NotNil(t, o)
 		test.Nil(t, o.tracerProvider)
+		test.Eq[clock.Clock](t, clock.NewClock(), o.clock)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -84,5 +87,18 @@ func TestWithLogger(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.logger)
+	})
+}
+
+func TestWithClock(T *testing.T) {
+	T.Parallel()
+
+	T.Run("sets the clock, and ignores nil", func(t *testing.T) {
+		t.Parallel()
+
+		c := &clockmock.ClockMock{}
+		o := newOptions([]Option{WithClock(c), WithClock(nil)})
+
+		test.True(t, o.clock == clock.Clock(c))
 	})
 }
