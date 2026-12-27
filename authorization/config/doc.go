@@ -17,24 +17,26 @@
 // authorization.PolicyInvalidator on the returned resolver rather than by naming
 // a concrete type.
 //
-// # Why there is no Provider field
+// # The Provider field
 //
-// There used to be one, selecting between the static resolver and the SQL-backed
-// one in authorization/database. It has moved, along with the database block it
-// gated, to authzdbcfg — the config subpackage beside the store it builds.
+// Config has a Provider field, and ProviderStatic is the only value this package
+// implements. An unset Provider selects it, so the zero Config stays valid.
+// NewPolicyResolver refuses any other value with errors.ErrUnknownProvider: a
+// deployment asking for a SQL-backed policy fails to start rather than quietly
+// answering from Roles.
 //
-// The rule behind the move is one sentence, and it is the same one applied to
-// webauthncfg and oauth2servercfg: the provider string exists because a second
-// implementation exists, so it belongs with the implementation that created the
-// choice. Take the SQL resolver away and this package has exactly one thing to
-// build, which is nothing to select between; a Provider field with one legal
-// value is a field whose only reachable value is the default.
+// The field selects nothing here. It is declared so that PROVIDER is read by
+// somebody, because an environment variable no struct names is not an error, and
+// PROVIDER=database would otherwise build the static resolver without a word.
 //
-// The move was forced rather than chosen. authorization is a provider behind an
-// interface and leaves for primitives-go; authorization/database owns a table
-// and stays. A config that dispatched on a provider string named both, so it
-// could travel with neither, and the module README's "Primitives and Domains"
-// section is where that constraint is written down.
+// ValidateWithContext and NewCachedResolver deliberately do not refuse. The
+// domain tier's config embeds this one, so a single PROVIDER fills both Provider
+// fields, and its SQL branch passes this Config through both on the way to
+// wrapping a resolver this package cannot build.
+//
+// The choice between the static resolver and a SQL-backed one belongs to that
+// domain config, beside the store it builds. authorization is a provider behind
+// an interface and lives here; the SQL resolver owns a table and does not.
 //
 // # Why it was not the other two exits
 //
@@ -52,9 +54,9 @@
 //
 // What would overturn the split is a second primitive implementation arriving
 // here — a resolver reading policy from a file watcher, say. Then this package
-// would have a genuine choice to make and would want its own provider string
-// back, and the one in authzdbcfg would be selecting between this package's
-// answer and its own.
+// would have a genuine choice to make and Provider would select between them,
+// and the one in authzdbcfg would be selecting between this package's answer and
+// its own.
 //
 // # The seam the two halves meet at
 //

@@ -111,16 +111,21 @@ func (r *Resolver) permissionsForRoles(roles ...string) *authorization.Permissio
 	// come from the caller — in most deployments, from a token an attacker can
 	// influence — and the memo is unbounded and lives for the process's lifetime,
 	// so keying on the raw list is a memory-growth primitive: request N distinct
-	// junk role names, get N permanent entries. Filtering first bounds the key
-	// space by the policy's own role set.
+	// junk role names, get N permanent entries. Repeating a known name does the
+	// same, so duplicates go too. Together the two bound the key space by the
+	// subsets of the policy's own role set.
 	known := make([]string, 0, len(roles))
-	sets := make([]*authorization.PermissionSet, 0, len(roles))
-
 	for _, name := range roles {
-		if set, ok := r.expanded[name]; ok {
+		if _, ok := r.expanded[name]; ok {
 			known = append(known, name)
-			sets = append(sets, set)
 		}
+	}
+
+	known = canonicalRoles(known)
+
+	sets := make([]*authorization.PermissionSet, 0, len(known))
+	for _, name := range known {
+		sets = append(sets, r.expanded[name])
 	}
 
 	key, err := memoKey(known)
@@ -158,22 +163,27 @@ func (r *Resolver) Roles(context.Context) ([]authorization.Role, error) {
 	return out, nil
 }
 
-// memoKey builds a stable key for a set of role names. It sorts a copy so that
-// the same roles in a different order hit the same entry, and joins on NUL
-// because a role name cannot usefully contain one.
+// canonicalRoles sorts roles and drops repeats, in place, so that every spelling
+// of the same role set is the same list.
+func canonicalRoles(roles []string) []string {
+	slices.Sort(roles)
+
+	return slices.Compact(roles)
+}
+
+// memoKey builds the key for a role list that canonicalRoles has already put in
+// its one spelling. It joins on NUL because a role name cannot usefully contain
+// one.
 //
 // That "cannot" is checked rather than assumed: a name containing a NUL would
 // let {"a\x00b"} and {"a", "b"} produce the same key, and a collision here
 // grants one principal another's permissions.
 func memoKey(roles []string) (string, error) {
-	sorted := slices.Clone(roles)
-	slices.Sort(sorted)
-
-	for _, name := range sorted {
+	for _, name := range roles {
 		if strings.ContainsRune(name, 0) {
 			return "", platformerrors.Newf("role name %q contains a NUL byte", name)
 		}
 	}
 
-	return strings.Join(sorted, "\x00"), nil
+	return strings.Join(roles, "\x00"), nil
 }
