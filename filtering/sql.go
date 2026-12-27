@@ -161,7 +161,7 @@ func ToSQLArgs(filter *QueryFilter) SQLArgs {
 // default when none was asked for, and the clamp when too much was.
 func boundResponseSize(size *uint16) uint16 {
 	if size == nil {
-		return DefaultQueryFilterLimit
+		return defaultResponseSize()
 	}
 
 	return ClampResponseSize(uint64(*size))

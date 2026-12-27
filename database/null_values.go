@@ -42,6 +42,10 @@ func CoerceTime(v any) (time.Time, bool) {
 	// zero the value.
 	for _, layout := range []string{
 		"2006-01-02 15:04:05.999999999 -0700 MST",
+		// String() again, for a zone with no name or one named for its offset
+		// ("+0545 +0545"). It prints the offset where the abbreviation goes,
+		// and MST does not match one written with minutes.
+		"2006-01-02 15:04:05.999999999 -0700 -0700",
 		time.RFC3339Nano,
 		"2006-01-02 15:04:05.999999999-07:00",
 		"2006-01-02 15:04:05.999999999",

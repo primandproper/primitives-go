@@ -65,6 +65,24 @@ func TestCoerceTime(T *testing.T) {
 		}
 	})
 
+	// String() prints the offset twice for a zone with no abbreviation, which is
+	// what time.Parse gives a time whose offset is not the local one. Found by
+	// TestProperty_CoerceTime_ReadsEveryDriverFormat.
+	T.Run("parses a zone named for its offset", func(t *testing.T) {
+		t.Parallel()
+
+		for _, raw := range []string{
+			"1970-01-01 00:24:00 +0024 +0024",
+			"1970-01-01 05:45:00 +0545 +0545",
+			"1969-12-31 20:30:00 -0330 -0330",
+			"1970-01-01 03:00:00 +0300 +0300 m=+0.008123",
+		} {
+			got, ok := CoerceTime(raw)
+			must.True(t, ok, must.Sprintf("value %s", raw))
+			test.True(t, time.Unix(0, 0).Equal(got), test.Sprintf("value %s: got %s", raw, got))
+		}
+	})
+
 	// A NULL is "no value" rather than the zero time: an empty backlog has no
 	// oldest row, and reporting the zero time would show an age of 2,000 years.
 	T.Run("reports absence for a NULL or unusable value", func(t *testing.T) {
