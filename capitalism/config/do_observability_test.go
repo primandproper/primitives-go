@@ -37,6 +37,21 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 		test.ErrorIs(t, err, errBuild)
 	})
 
+	T.Run("RegisterWebhookHandler", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterWebhookHandler(i)
+
+		_, err := do.Invoke[capitalism.WebhookHandler](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
+
 	T.Run("RegisterUsageReporter", func(t *testing.T) {
 		t.Parallel()
 

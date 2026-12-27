@@ -43,6 +43,10 @@ func (c *sdkClient) SendEmail(ctx context.Context, msg *Message) (string, error)
 		},
 	}
 
+	if msg.TextBody != "" {
+		input.Content.Simple.Body.Text = &types.Content{Data: aws.String(msg.TextBody)}
+	}
+
 	if len(msg.ReplyTo) > 0 {
 		input.ReplyToAddresses = msg.ReplyTo
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -38,7 +37,7 @@ func (r *recordingMailjetClient) SendMailV31(data *mailjet.MessagesV31, _ ...mai
 func newRecordingEmailer(t *testing.T, cfg *Config, client *http.Client, baseURL string) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	c, err := NewMailjetEmailer(cfg, client, cbnoop.NewCircuitBreaker())
+	c, err := NewMailjetEmailer(cfg, client)
 	must.NotNil(t, c)
 	must.NoError(t, err)
 
@@ -71,7 +70,7 @@ func TestNewMailjetEmailer(T *testing.T) {
 
 		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{})
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -79,7 +78,7 @@ func TestNewMailjetEmailer(T *testing.T) {
 	T.Run("with missing config", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewMailjetEmailer(nil, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(nil, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -89,7 +88,7 @@ func TestNewMailjetEmailer(T *testing.T) {
 
 		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -99,7 +98,7 @@ func TestNewMailjetEmailer(T *testing.T) {
 
 		cfg := &Config{SecretKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -109,7 +108,7 @@ func TestNewMailjetEmailer(T *testing.T) {
 
 		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		client, err := NewMailjetEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewMailjetEmailer(cfg, nil)
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -130,7 +129,7 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, cfg, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -143,7 +142,7 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 
 		cfg := &Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}
 
-		c, err := NewMailjetEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		c, err := NewMailjetEmailer(cfg, &http.Client{})
 		must.NoError(t, err)
 
 		fake := &recordingMailjetClient{result: &mailjet.ResultsV31{}}
@@ -158,8 +157,9 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 			FromName:    "Sender Name",
 			Subject:     "the subject line",
 			HTMLContent: "<p>the html body</p>",
+			TextContent: "the text body",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		must.NotNil(t, fake.got)
 		must.SliceLen(t, 1, fake.got.Info)
@@ -176,12 +176,13 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 
 		test.EqOp(t, details.Subject, msg.Subject)
 		test.EqOp(t, details.HTMLContent, msg.HTMLPart)
+		test.EqOp(t, details.TextContent, msg.TextPart)
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
 		t.Parallel()
 
-		c, err := NewMailjetEmailer(&Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}, &http.Client{}, cbnoop.NewCircuitBreaker())
+		c, err := NewMailjetEmailer(&Config{SecretKey: config.Secret(t.Name()), APIKey: config.Secret(t.Name())}, &http.Client{})
 		must.NoError(t, err)
 
 		fake := &recordingMailjetClient{result: &mailjet.ResultsV31{}}
@@ -195,14 +196,14 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 			Subject:        "the subject line",
 			HTMLContent:    "<p>the html body</p>",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		must.SliceLen(t, 1, fake.got.Info)
 		must.NotNil(t, fake.got.Info[0].ReplyTo)
 		test.EqOp(t, "owner@example.com", fake.got.Info[0].ReplyTo.Email)
 		test.EqOp(t, "Owner", fake.got.Info[0].ReplyTo.Name)
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		test.Nil(t, fake.got.Info[0].ReplyTo)
 	})
 
@@ -221,7 +222,7 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 		client.Timeout = time.Millisecond
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
@@ -232,3 +233,6 @@ func TestMailjetEmailer_SendEmail(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

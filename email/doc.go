@@ -3,7 +3,7 @@ Package email sends transactional mail, over one of six vendors or nowhere at
 all.
 
 The interface is Emailer, and it is deliberately one method: send this
-OutboundEmailMessage, or say why not. Templating, retries beyond the vendor's
+OutboundEmailMessage and return the provider's Receipt, or say why not. Templating, retries beyond the vendor's
 own, batching, and scheduling are not here — an application that wants them
 composes them around this, and an application that does not is spared them.
 
@@ -33,6 +33,14 @@ noop is not a fallback. An unset or misspelled provider is
 [github.com/primandproper/primitives-go/v3/errors.ErrUnknownProvider], because
 outbound mail that silently goes nowhere is discovered by the people who never
 received it. Discarding mail has to be asked for by name.
+
+# Receipts
+
+A bounce, a complaint or a delivery is reported later, by webhook, and names the
+message by the ID the provider assigned it. SendEmail returns that ID in a
+Receipt, so a consumer can join the event back to the send that caused it, and
+stop sending to an address that bounced. Storing the ID, and receiving the
+webhook, are the consumer's.
 
 # Validation
 

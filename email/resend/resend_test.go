@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -37,7 +36,7 @@ type resendPayload struct {
 func newRecordingEmailer(t *testing.T, cfg *Config, client *http.Client, baseURL string) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	c, err := NewResendEmailer(cfg, client, cbnoop.NewCircuitBreaker())
+	c, err := NewResendEmailer(cfg, client)
 	must.NotNil(t, c)
 	must.NoError(t, err)
 
@@ -72,7 +71,7 @@ func TestNewResendEmailer(T *testing.T) {
 
 		cfg := &Config{APIToken: config.Secret(t.Name())}
 
-		client, err := NewResendEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, &http.Client{})
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -80,7 +79,7 @@ func TestNewResendEmailer(T *testing.T) {
 	T.Run("with missing config", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewResendEmailer(nil, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(nil, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -90,7 +89,7 @@ func TestNewResendEmailer(T *testing.T) {
 
 		cfg := &Config{}
 
-		client, err := NewResendEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -100,7 +99,7 @@ func TestNewResendEmailer(T *testing.T) {
 
 		cfg := &Config{APIToken: config.Secret(t.Name())}
 
-		client, err := NewResendEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewResendEmailer(cfg, nil)
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -119,7 +118,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -148,7 +147,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			Subject:     "the subject line",
 			HTMLContent: "<p>the html body</p>",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		test.EqOp(t, `"Sender Name" <sender@example.com>`, gotBody.From)
 		must.SliceLen(t, 1, gotBody.To)
@@ -177,12 +176,12 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 			Subject:        "the subject line",
 			HTMLContent:    "<p>the html body</p>",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		must.NotNil(t, gotBody.ReplyTo)
 		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, *gotBody.ReplyTo)
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		test.Nil(t, gotBody.ReplyTo)
 	})
 
@@ -199,7 +198,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, client, ts.URL)
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
@@ -220,7 +219,7 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client(), ts.URL)
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -229,3 +228,6 @@ func TestResendEmailer_SendEmail(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

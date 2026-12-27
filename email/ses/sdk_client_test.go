@@ -42,6 +42,7 @@ func TestSDKClient_SendEmail(T *testing.T) {
 			ReplyTo:  []string{`"Owner, Studio" <owner@example.com>`},
 			Subject:  "the subject line",
 			HTMLBody: "<p>the html body</p>",
+			TextBody: "the text body",
 		})
 		must.NoError(t, err)
 		test.EqOp(t, "message-id", messageID)
@@ -61,7 +62,8 @@ func TestSDKClient_SendEmail(T *testing.T) {
 		must.NotNil(t, in.Content.Simple.Body)
 		must.NotNil(t, in.Content.Simple.Body.Html)
 		test.EqOp(t, "<p>the html body</p>", aws.ToString(in.Content.Simple.Body.Html.Data))
-		test.Nil(t, in.Content.Simple.Body.Text)
+		must.NotNil(t, in.Content.Simple.Body.Text)
+		test.EqOp(t, "the text body", aws.ToString(in.Content.Simple.Body.Text.Data))
 	})
 
 	T.Run("sends no Reply-To when the message names none", func(t *testing.T) {
@@ -75,6 +77,16 @@ func TestSDKClient_SendEmail(T *testing.T) {
 
 		must.NotNil(t, api.input)
 		test.Nil(t, api.input.ReplyToAddresses)
+	})
+
+	T.Run("sends no text part when the message has none", func(t *testing.T) {
+		t.Parallel()
+
+		api := &fakeSESAPI{output: &sesv2.SendEmailOutput{}}
+
+		_, err := (&sdkClient{api: api}).SendEmail(t.Context(), &Message{HTMLBody: "<p>the html body</p>"})
+		must.NoError(t, err)
+		test.Nil(t, api.input.Content.Simple.Body.Text)
 	})
 
 	T.Run("reports an absent message ID as empty", func(t *testing.T) {

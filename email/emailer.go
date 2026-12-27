@@ -38,6 +38,28 @@ type (
 
 		Subject     string `json:"subject"`
 		HTMLContent string `json:"htmlContent"`
+
+		// TextContent is the plain-text alternative to HTMLContent, for clients
+		// that render no HTML. It is optional; with it, the provider is sent both
+		// parts of one message. It does not stand in for HTMLContent, which stays
+		// required.
+		TextContent string `json:"textContent,omitempty"`
+	}
+
+	// Receipt is what the provider said about a message it accepted.
+	//
+	// It carries no delivery status, because none is known yet: the provider
+	// answers "accepted" at once and reports a delivery, bounce or complaint
+	// later, over a webhook.
+	Receipt struct {
+		// ProviderMessageID is the provider's ID for the message, which is what
+		// its webhooks name the message by. Each provider's package doc says
+		// which webhook field to compare it to.
+		//
+		// It is empty when the provider accepted the message without naming it.
+		// That is not an error: the message was sent, and an error would invite a
+		// second copy.
+		ProviderMessageID string `json:"providerMessageID"`
 	}
 
 	// Emailer represents a service that can send emails.
@@ -46,8 +68,10 @@ type (
 	// returns an error matching ErrInvalidMessage without contacting the vendor
 	// when it fails. The noop implementation is the exception: it accepts
 	// anything.
+	//
+	// The receipt is non-nil exactly when the error is nil.
 	Emailer interface {
-		SendEmail(ctx context.Context, details *OutboundEmailMessage) error
+		SendEmail(ctx context.Context, details *OutboundEmailMessage) (*Receipt, error)
 	}
 )
 

@@ -5,7 +5,6 @@ package capitalismmock
 
 import (
 	"context"
-	"net/http"
 	"sync"
 
 	"github.com/primandproper/primitives-go/v3/capitalism"
@@ -21,17 +20,17 @@ var _ capitalism.PaymentManager = &PaymentManagerMock{}
 //
 //		// make and configure a mocked capitalism.PaymentManager
 //		mockedPaymentManager := &PaymentManagerMock{
-//			CreateCustomerFunc: func(ctx context.Context, input *capitalism.CustomerCreationInput) (string, error) {
+//			CancelSubscriptionFunc: func(ctx context.Context, subscriptionID string, opts *capitalism.SubscriptionCancellationOptions) (*capitalism.Subscription, error) {
+//				panic("mock out the CancelSubscription method")
+//			},
+//			CreateCustomerFunc: func(ctx context.Context, input *capitalism.CustomerCreationInput) (*capitalism.Customer, error) {
 //				panic("mock out the CreateCustomer method")
 //			},
 //			CreatePaymentIntentFunc: func(ctx context.Context, input *capitalism.PaymentIntentCreationInput) (*capitalism.PaymentIntent, error) {
 //				panic("mock out the CreatePaymentIntent method")
 //			},
-//			CreateSubscriptionFunc: func(ctx context.Context, input *capitalism.SubscriptionCreationInput) (string, error) {
+//			CreateSubscriptionFunc: func(ctx context.Context, input *capitalism.SubscriptionCreationInput) (*capitalism.Subscription, error) {
 //				panic("mock out the CreateSubscription method")
-//			},
-//			HandleEventWebhookFunc: func(req *http.Request) (*capitalism.Event, error) {
-//				panic("mock out the HandleEventWebhook method")
 //			},
 //		}
 //
@@ -40,20 +39,29 @@ var _ capitalism.PaymentManager = &PaymentManagerMock{}
 //
 //	}
 type PaymentManagerMock struct {
+	// CancelSubscriptionFunc mocks the CancelSubscription method.
+	CancelSubscriptionFunc func(ctx context.Context, subscriptionID string, opts *capitalism.SubscriptionCancellationOptions) (*capitalism.Subscription, error)
+
 	// CreateCustomerFunc mocks the CreateCustomer method.
-	CreateCustomerFunc func(ctx context.Context, input *capitalism.CustomerCreationInput) (string, error)
+	CreateCustomerFunc func(ctx context.Context, input *capitalism.CustomerCreationInput) (*capitalism.Customer, error)
 
 	// CreatePaymentIntentFunc mocks the CreatePaymentIntent method.
 	CreatePaymentIntentFunc func(ctx context.Context, input *capitalism.PaymentIntentCreationInput) (*capitalism.PaymentIntent, error)
 
 	// CreateSubscriptionFunc mocks the CreateSubscription method.
-	CreateSubscriptionFunc func(ctx context.Context, input *capitalism.SubscriptionCreationInput) (string, error)
-
-	// HandleEventWebhookFunc mocks the HandleEventWebhook method.
-	HandleEventWebhookFunc func(req *http.Request) (*capitalism.Event, error)
+	CreateSubscriptionFunc func(ctx context.Context, input *capitalism.SubscriptionCreationInput) (*capitalism.Subscription, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
+		// CancelSubscription holds details about calls to the CancelSubscription method.
+		CancelSubscription []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// SubscriptionID is the subscriptionID argument value.
+			SubscriptionID string
+			// Opts is the opts argument value.
+			Opts *capitalism.SubscriptionCancellationOptions
+		}
 		// CreateCustomer holds details about calls to the CreateCustomer method.
 		CreateCustomer []struct {
 			// Ctx is the ctx argument value.
@@ -75,20 +83,55 @@ type PaymentManagerMock struct {
 			// Input is the input argument value.
 			Input *capitalism.SubscriptionCreationInput
 		}
-		// HandleEventWebhook holds details about calls to the HandleEventWebhook method.
-		HandleEventWebhook []struct {
-			// Req is the req argument value.
-			Req *http.Request
-		}
 	}
+	lockCancelSubscription  sync.RWMutex
 	lockCreateCustomer      sync.RWMutex
 	lockCreatePaymentIntent sync.RWMutex
 	lockCreateSubscription  sync.RWMutex
-	lockHandleEventWebhook  sync.RWMutex
+}
+
+// CancelSubscription calls CancelSubscriptionFunc.
+func (mock *PaymentManagerMock) CancelSubscription(ctx context.Context, subscriptionID string, opts *capitalism.SubscriptionCancellationOptions) (*capitalism.Subscription, error) {
+	if mock.CancelSubscriptionFunc == nil {
+		panic("PaymentManagerMock.CancelSubscriptionFunc: method is nil but PaymentManager.CancelSubscription was just called")
+	}
+	callInfo := struct {
+		Ctx            context.Context
+		SubscriptionID string
+		Opts           *capitalism.SubscriptionCancellationOptions
+	}{
+		Ctx:            ctx,
+		SubscriptionID: subscriptionID,
+		Opts:           opts,
+	}
+	mock.lockCancelSubscription.Lock()
+	mock.calls.CancelSubscription = append(mock.calls.CancelSubscription, callInfo)
+	mock.lockCancelSubscription.Unlock()
+	return mock.CancelSubscriptionFunc(ctx, subscriptionID, opts)
+}
+
+// CancelSubscriptionCalls gets all the calls that were made to CancelSubscription.
+// Check the length with:
+//
+//	len(mockedPaymentManager.CancelSubscriptionCalls())
+func (mock *PaymentManagerMock) CancelSubscriptionCalls() []struct {
+	Ctx            context.Context
+	SubscriptionID string
+	Opts           *capitalism.SubscriptionCancellationOptions
+} {
+	var calls []struct {
+		Ctx            context.Context
+		SubscriptionID string
+		Opts           *capitalism.SubscriptionCancellationOptions
+	}
+	mock.lockCancelSubscription.RLock()
+	calls = mock.calls.CancelSubscription
+	mock.lockCancelSubscription.RUnlock()
+	return calls
 }
 
 // CreateCustomer calls CreateCustomerFunc.
-func (mock *PaymentManagerMock) CreateCustomer(ctx context.Context, input *capitalism.CustomerCreationInput) (string, error) {
+func (mock *PaymentManagerMock) CreateCustomer(ctx context.Context, input *capitalism.CustomerCreationInput) (*capitalism.Customer, error) {
 	if mock.CreateCustomerFunc == nil {
 		panic("PaymentManagerMock.CreateCustomerFunc: method is nil but PaymentManager.CreateCustomer was just called")
 	}
@@ -160,7 +203,7 @@ func (mock *PaymentManagerMock) CreatePaymentIntentCalls() []struct {
 }
 
 // CreateSubscription calls CreateSubscriptionFunc.
-func (mock *PaymentManagerMock) CreateSubscription(ctx context.Context, input *capitalism.SubscriptionCreationInput) (string, error) {
+func (mock *PaymentManagerMock) CreateSubscription(ctx context.Context, input *capitalism.SubscriptionCreationInput) (*capitalism.Subscription, error) {
 	if mock.CreateSubscriptionFunc == nil {
 		panic("PaymentManagerMock.CreateSubscriptionFunc: method is nil but PaymentManager.CreateSubscription was just called")
 	}
@@ -192,37 +235,5 @@ func (mock *PaymentManagerMock) CreateSubscriptionCalls() []struct {
 	mock.lockCreateSubscription.RLock()
 	calls = mock.calls.CreateSubscription
 	mock.lockCreateSubscription.RUnlock()
-	return calls
-}
-
-// HandleEventWebhook calls HandleEventWebhookFunc.
-func (mock *PaymentManagerMock) HandleEventWebhook(req *http.Request) (*capitalism.Event, error) {
-	if mock.HandleEventWebhookFunc == nil {
-		panic("PaymentManagerMock.HandleEventWebhookFunc: method is nil but PaymentManager.HandleEventWebhook was just called")
-	}
-	callInfo := struct {
-		Req *http.Request
-	}{
-		Req: req,
-	}
-	mock.lockHandleEventWebhook.Lock()
-	mock.calls.HandleEventWebhook = append(mock.calls.HandleEventWebhook, callInfo)
-	mock.lockHandleEventWebhook.Unlock()
-	return mock.HandleEventWebhookFunc(req)
-}
-
-// HandleEventWebhookCalls gets all the calls that were made to HandleEventWebhook.
-// Check the length with:
-//
-//	len(mockedPaymentManager.HandleEventWebhookCalls())
-func (mock *PaymentManagerMock) HandleEventWebhookCalls() []struct {
-	Req *http.Request
-} {
-	var calls []struct {
-		Req *http.Request
-	}
-	mock.lockHandleEventWebhook.RLock()
-	calls = mock.calls.HandleEventWebhook
-	mock.lockHandleEventWebhook.RUnlock()
 	return calls
 }

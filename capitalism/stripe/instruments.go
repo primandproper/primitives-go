@@ -33,6 +33,7 @@ const (
 	opCreateCustomer      = "create_customer"
 	opCreatePaymentIntent = "create_payment_intent"
 	opCreateSubscription  = "create_subscription"
+	opCancelSubscription  = "cancel_subscription"
 	opReportUsage         = "report_usage"
 )
 

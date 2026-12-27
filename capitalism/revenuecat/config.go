@@ -33,7 +33,7 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // The secret is required outright, where Stripe's is required only in the
 // absence of an API key. There is no outbound half here for a
 // credential-less config to still serve, so a RevenueCat config without a
-// secret can do nothing at all — and a manager built from one would reject
+// secret can do nothing at all — and a handler built from one would reject
 // every delivery with a signature error, which reads as RevenueCat's fault
 // rather than as a missing environment variable.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
