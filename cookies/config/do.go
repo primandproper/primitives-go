@@ -9,12 +9,18 @@ package cookiescfg
 
 import (
 	"github.com/primandproper/primitives-go/v3/cookies"
+	"github.com/primandproper/primitives-go/v3/cryptography/encryption"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/samber/do/v2"
 )
 
 // RegisterCookieManager registers a cookies.Manager with the injector.
+//
+// Consumers must provide a *cookies.Config and an encryption.EncryptorDecryptor,
+// which encryptioncfg.RegisterEncryptorDecryptor registers. The manager shares
+// that ring with everything else in the container that resolves it; a deployment
+// that wants separate cookie keys calls cookies.NewManager with a second ring.
 func RegisterCookieManager(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (cookies.Manager, error) {
 		pillars, err := observability.InvokePillars(i)
@@ -22,8 +28,9 @@ func RegisterCookieManager(i do.Injector) {
 			return nil, err
 		}
 
-		manager, err := cookies.NewCookieManager(
+		manager, err := cookies.NewManager(
 			do.MustInvoke[*cookies.Config](i),
+			do.MustInvoke[encryption.EncryptorDecryptor](i),
 			cookies.WithLogger(pillars.Logger),
 			cookies.WithTracerProvider(pillars.TracerProvider),
 		)

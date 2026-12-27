@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
 )
 
 func TestConfig_ValidateWithContext(T *testing.T) {
@@ -16,9 +17,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(24 * time.Hour),
+			Lifetime: config.Duration(24 * time.Hour),
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
@@ -28,42 +27,28 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(1 * time.Minute),
+			Lifetime: config.Duration(1 * time.Minute),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
-	T.Run("with missing hash key", func(t *testing.T) {
+	T.Run("with no lifetime", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-		}
+		cfg := &Config{Domain: "example.com"}
 
-		test.Error(t, cfg.ValidateWithContext(t.Context()))
-	})
-
-	T.Run("with missing block key", func(t *testing.T) {
-		t.Parallel()
-
-		cfg := &Config{
-			Base64EncodedHashKey: config.Secret(t.Name()),
-		}
-
-		test.Error(t, cfg.ValidateWithContext(t.Context()))
+		err := cfg.ValidateWithContext(t.Context())
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "lifetime")
 	})
 
 	T.Run("with explicit SameSite policy", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(24 * time.Hour),
-			SameSite:              SameSiteStrict,
+			Lifetime: config.Duration(24 * time.Hour),
+			SameSite: SameSiteStrict,
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
@@ -73,10 +58,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(24 * time.Hour),
-			SameSite:              "sideways",
+			Lifetime: config.Duration(24 * time.Hour),
+			SameSite: "sideways",
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -86,10 +69,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(24 * time.Hour),
-			SameSite:              SameSiteNone,
+			Lifetime: config.Duration(24 * time.Hour),
+			SameSite: SameSiteNone,
 		}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
@@ -99,11 +80,9 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			Base64EncodedHashKey:  config.Secret(t.Name()),
-			Base64EncodedBlockKey: config.Secret(t.Name()),
-			Lifetime:              config.Duration(24 * time.Hour),
-			SameSite:              SameSiteNone,
-			SecureOnly:            true,
+			Lifetime:   config.Duration(24 * time.Hour),
+			SameSite:   SameSiteNone,
+			SecureOnly: true,
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))
