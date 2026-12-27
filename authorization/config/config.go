@@ -195,7 +195,8 @@ func NewPolicyResolver(
 }
 
 // NewCachedResolver wraps resolver in authorization/cached when c is non-nil,
-// and hands it back untouched when c is nil.
+// and hands it back untouched when c is nil. A nil resolver is
+// errors.ErrNilInputParameter either way.
 //
 // It is exported for authzdbcfg, which builds the SQL-backed resolver this
 // package cannot and then needs the same wrapping applied to it. Keeping the
@@ -222,6 +223,10 @@ func NewCachedResolver(
 
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating authorization config")
+	}
+
+	if resolver == nil {
+		return nil, errors.Wrap(errors.ErrNilInputParameter, "policy resolver")
 	}
 
 	if c == nil {
