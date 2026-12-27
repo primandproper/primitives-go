@@ -36,6 +36,9 @@ func preprocess(i *Image, width, height uint) (image.Image, error) {
 	if width == 0 || height == 0 {
 		return nil, ErrInvalidThumbnailDimensions
 	}
+	if err := i.checkLimits(); err != nil {
+		return nil, err
+	}
 
 	// imaging.AutoOrientation honors the EXIF Orientation tag (stdlib image/jpeg ignores it), so a
 	// photo shot in portrait on a phone decodes upright instead of sideways. Applying it before
@@ -95,6 +98,9 @@ type gifThumbnailer struct{}
 func (t *gifThumbnailer) Thumbnail(img *Image, width, height uint) (*Image, error) {
 	if width == 0 || height == 0 {
 		return nil, ErrInvalidThumbnailDimensions
+	}
+	if err := img.checkLimits(); err != nil {
+		return nil, err
 	}
 
 	data, err := resizeGIF(img.Data, width, height)
