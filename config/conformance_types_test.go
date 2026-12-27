@@ -217,7 +217,7 @@ var configTypes = []conformanceCase{
 	{zero: uploadsobjectstoragepkg.BackblazeB2Config{}, operatorRequired: "the credentials and region are the deployment's own"},
 	{zero: uploadsobjectstoragepkg.FilesystemConfig{}, operatorRequired: "the root directory is the deployment's own"},
 	{zero: uploadsobjectstoragepkg.R2Config{}, operatorRequired: "the account and credentials are the deployment's own"},
-	{zero: uploadsobjectstoragepkg.Config{}, operatorRequired: "the storage provider and bucket are the deployment's own"},
+	{zero: uploadsobjectstoragepkg.Config{}, operatorRequired: "the storage provider and bucket are the deployment's own", selectiveSubDefaults: "only a selected, configured filesystem block is defaulted: validation reads the others as unconfigured by their being zero"},
 	{zero: webhooksinboundconfigpkg.Config{}, operatorRequired: "the provider, topic and secret are the deployment's own"},
 	{zero: webhooksinboundconfigpkg.HMACConfig{}, operatorRequired: "the signing header is the sender's"},
 }

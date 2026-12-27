@@ -19,8 +19,12 @@ than quietly ignored.
     is a long-lived key pair this module has to be handed.
   - filesystem writes under a root directory, creating directories at 0700
     rather than gocloud's 0777 default so other users on the host cannot
-    traverse in. DirectoryMode overrides that and parses as octal, because every
-    way anyone writes a Unix mode is octal.
+    traverse in, and files at 0600. DirectoryMode and FileMode override those and
+    parse as octal, because every way anyone writes a Unix mode is octal. An
+    upload in progress is a file beside its destination named
+    "<key>.<16 hex digits>.tmp", never one in the shared temporary directory. A
+    process killed mid-upload leaves that file behind. List omits any key with
+    such a name.
   - memory keeps objects in this process. Nothing survives the process and
     nothing is shared between replicas; it is for tests and local runs.
 
@@ -40,6 +44,19 @@ not a failure, so asking a memory bucket to sign a thousand times does not open
 the breaker on Save and Open, and it is not a success, so it cannot close one a
 real outage opened. It is counted under the "unsupported" error reason, apart
 from "backend".
+
+# A missing object is an answer
+
+Open, OpenRange, Delete, and Attributes of a missing object return an error
+matching uploads.ErrNotFound, with gocloud's error joined behind it. It counts as
+a success with the circuit breaker, so requests for objects that do not exist
+cannot open it. gocloud reports two other things as not found, and they match as
+well: a missing S3 or GCS bucket, and a GCS 403.
+
+uploads.WithCreateOnly depends on the backend honoring a conditional write
+(If-None-Match on the S3-compatible ones). A backend that does not implement the
+condition may refuse the Save with some other error, so try it against
+backblaze_b2 before depending on it there.
 
 # Construction does not touch the network
 

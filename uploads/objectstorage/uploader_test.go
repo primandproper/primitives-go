@@ -182,6 +182,26 @@ func TestConfig_WithDefaults(T *testing.T) {
 		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
 	})
 
+	T.Run("defaults the filesystem config when it is selected", func(t *testing.T) {
+		t.Parallel()
+
+		files := &FilesystemConfig{RootDirectory: "r"}
+		cfg := Config{Provider: " Filesystem ", FilesystemConfig: files}.WithDefaults()
+
+		test.Eq(t, &FilesystemConfig{RootDirectory: "r", DirectoryMode: 0o700, FileMode: 0o600}, cfg.FilesystemConfig)
+		test.Eq(t, &FilesystemConfig{RootDirectory: "r"}, files)
+	})
+
+	T.Run("leaves an unconfigured filesystem config alone", func(t *testing.T) {
+		t.Parallel()
+
+		for _, provider := range []string{MemoryProvider, FilesystemProvider} {
+			cfg := Config{Provider: provider, FilesystemConfig: &FilesystemConfig{}}.WithDefaults()
+
+			test.Eq(t, &FilesystemConfig{}, cfg.FilesystemConfig)
+		}
+	})
+
 	T.Run("leaves the receiver alone", func(t *testing.T) {
 		t.Parallel()
 
