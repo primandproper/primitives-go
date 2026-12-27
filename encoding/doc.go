@@ -57,6 +57,10 @@ same value, so a document holding either is written again with those strings
 quoted. That includes the key of a struct field tagged `yaml:"<<"`: only a
 yaml.Node writes a merge key. Every other document is what yaml.Marshal returns.
 
+Two values are left as yaml.Marshal writes them even if they hold such a string:
+a *yaml.Node that is a whole document, and a value holding a yaml.Node whose
+comments yaml.v3 cannot write in flow style, which the correction relies on.
+
 That is the whole of the claim: nothing is added, removed, or reordered on the
 way out. It is not a promise that a value has one canonical encoding. Some
 marshalers do not offer that — CBOR does not sort map keys, so encoding the same

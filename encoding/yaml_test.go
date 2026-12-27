@@ -227,7 +227,7 @@ func TestEncode_YAMLKeepsCommentedNodes(T *testing.T) {
 func TestEncode_YAMLRoundTripsFoldedNodes(T *testing.T) {
 	T.Parallel()
 
-	for _, value := range []string{"\ta\nb\n", " a\nb\n", "\na\n"} {
+	for _, value := range []string{"\ta\nb\n", " a\nb\n", "\na\n", "a\n\tb\n", "a\n b\n"} {
 		T.Run(value, func(t *testing.T) {
 			t.Parallel()
 
@@ -303,6 +303,14 @@ func TestEncode_YAMLNodeRegressions(T *testing.T) {
 		test.Eq(t, []string{" a\nb", " a\nb"}, got)
 	})
 
+	T.Run("nothing but a comment", func(t *testing.T) {
+		t.Parallel()
+
+		encoded, err := encoding.Encode(&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", FootComment: "# <<"}, encoding.ContentTypeYAML)
+		must.NoError(t, err)
+		test.StrContains(t, string(encoded), "# <<")
+	})
+
 	T.Run("single-quoted after a foot comment", func(t *testing.T) {
 		t.Parallel()
 
@@ -320,4 +328,33 @@ func TestEncode_YAMLNodeRegressions(T *testing.T) {
 			test.EqOp(t, string(want), string(got))
 		}
 	})
+}
+
+// TestEncode_YAMLKeepsPlainAndQuotedNodesApart checks values that yaml.v3 writes
+// alike in flow style, beside a string that leaves its block style unparseable.
+func TestEncode_YAMLKeepsPlainAndQuotedNodesApart(T *testing.T) {
+	T.Parallel()
+
+	const extra = `extra:
+    empty: ''
+    "null":
+    date: '2026-01-01'
+    time: '2026-01-01T00:00:00Z'
+    real: 2026-01-01T00:00:00Z
+    flow: [a, b]
+`
+
+	type document struct {
+		Script string    `yaml:"script"`
+		Extra  yaml.Node `yaml:"extra"`
+	}
+
+	var in document
+	must.NoError(T, yaml.Unmarshal([]byte(extra), &in))
+
+	in.Script = "\techo\nexit: 1\n"
+
+	encoded, err := encoding.Encode(in, encoding.ContentTypeYAML)
+	must.NoError(T, err)
+	test.EqOp(T, `script: "\techo\nexit: 1\n"`+"\n"+extra, string(encoded))
 }

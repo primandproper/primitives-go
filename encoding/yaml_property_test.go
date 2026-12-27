@@ -13,7 +13,7 @@ import (
 
 // yamlNodes draws a tree of nodes, up to depth collections deep, with comments
 // anywhere a caller could put one. It leaves out aliases, whose anchors would have
-// to be drawn first, and tags.
+// to be drawn first, and explicit tags.
 func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 	comments := rapid.Just("")
 	if commented {
@@ -43,8 +43,23 @@ func yamlNodes(depth int, commented bool) *rapid.Generator[*yaml.Node] {
 			}
 		default:
 			node.Tag = "!!str"
-			node.Value = rapid.SampledFrom([]string{"<<", "cat <<EOF", "x", "", "a: b", "a # b", "1", "a\nb", "\n", "\ta\nb: c\n", " a\nb"}).Draw(t, "scalar")
-			node.Style = rapid.SampledFrom([]yaml.Style{0, yaml.DoubleQuotedStyle, yaml.SingleQuotedStyle, yaml.LiteralStyle}).Draw(t, "style")
+			node.Value = rapid.SampledFrom([]string{
+				"<<", "cat <<EOF", "x", "", "a: b", "a # b", "1", "a\nb", "2026-01-01", "2026-01-01T00:00:00Z",
+				"\n", "\ta\nb: c\n", " a\nb", "\n a\nb", "\n\ta\n", "a |\n\tb\n", "\ta |\n\tb |2\n\tc",
+			}).Draw(t, "scalar")
+			node.Style = rapid.SampledFrom([]yaml.Style{0, yaml.DoubleQuotedStyle, yaml.SingleQuotedStyle, yaml.LiteralStyle, yaml.FoldedStyle}).Draw(t, "style")
+
+			// Values yaml.v3 writes plain, and quotes in flow style if at all.
+			if plain := rapid.SampledFrom([]yaml.Node{
+				{}, {}, {},
+				{Tag: "!!null"},
+				{Tag: "!!null", Value: "~"},
+				{Tag: "!!int", Value: "1"},
+				{Tag: "!!timestamp", Value: "2026-01-01"},
+				{Tag: "!!timestamp", Value: "2026-01-01T00:00:00Z"},
+			}).Draw(t, "plain"); plain.Tag != "" {
+				node.Tag, node.Value, node.Style = plain.Tag, plain.Value, 0
+			}
 		}
 
 		return node
@@ -69,10 +84,18 @@ func sameYAMLValues(a, b *yaml.Node) bool {
 		slices.EqualFunc(a.Content, b.Content, sameYAMLValues)
 }
 
+// readsBackAs reports whether a document parses as want. An empty one is a null.
 func readsBackAs(encoded []byte, want *yaml.Node) bool {
 	var got yaml.Node
+	if yaml.Unmarshal(encoded, &got) != nil {
+		return false
+	}
 
-	return yaml.Unmarshal(encoded, &got) == nil && len(got.Content) == 1 && sameYAMLValues(got.Content[0], want)
+	if len(got.Content) == 0 {
+		return want.Kind == yaml.ScalarNode && want.ShortTag() == "!!null"
+	}
+
+	return sameYAMLValues(got.Content[0], want)
 }
 
 func TestProperty_Encode_YAMLNodeRoundTrip(T *testing.T) {

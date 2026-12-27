@@ -1,6 +1,7 @@
 package encoding
 
 import (
+	"bytes"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,17 +12,26 @@ import (
 )
 
 const (
-	yamlStringTag    = "!!str"
-	yamlTimestampTag = "!!timestamp"
-	yamlMergeKey     = "<<"
+	yamlStringTag = "!!str"
+	yamlMergeKey  = "<<"
 )
 
 // maybeMisreadYAML matches every document in which yaml.v3 may have written one
 // of the strings marshalYAML corrects, and some in which it has not: one holding
 // a "<<", or a block scalar whose content starts with whitespace. yaml.v3 gives
 // such a scalar an indentation hint, always 4, unless the whitespace is a tab. A
-// yaml.Node can make the scalar a folded one, or put a comment beside its header.
-var maybeMisreadYAML = regexp.MustCompile(`<<|[|>]4|[|>][-+]?(?: *#[^\n]*)?\n *\t`)
+// yaml.Node can put a comment beside the header, or make the scalar a folded one,
+// which is misread if any of its lines starts with whitespace.
+var maybeMisreadYAML = regexp.MustCompile(`<<|\|4|\|[-+]?(?: *#[^\n]*)?\n *\t|>4?[-+]?(?: *#[^\n]*)?\n`)
+
+// unhintedYAML matches the header of a block scalar whose content starts with a
+// tab, split where its indentation hint belongs. It also matches text inside a
+// string that looks like one.
+var unhintedYAML = regexp.MustCompile(`([|>])([-+]?(?: *#[^\n]*)?\n *\t)`)
+
+// indentedLine matches a string with a line, after its first, that starts with
+// whitespace.
+var indentedLine = regexp.MustCompile(`\n[ \t]`)
 
 type (
 	// flowYAML makes yaml.v3 write everything in Flow.Value in flow style, in which
@@ -42,9 +52,8 @@ type (
 // starts with whitespace, and a map key of "<<".
 //
 // Any other document is returned exactly as yaml.Marshal wrote it. One that needs
-// correcting is written again from a tree of nodes, with those strings quoted; it
-// may lose the flow style of a field tagged `flow`, and a comment held by a
-// yaml.Node inside it may move or be dropped.
+// correcting is written again from a tree of nodes, with those strings quoted. A
+// comment held by a yaml.Node inside it may move or be dropped.
 //
 // A key of "<<" is quoted whether it is a map's or a struct field's, so neither
 // can be used to write a merge key. A yaml.Node can.
@@ -64,22 +73,8 @@ func marshalYAML(v any) ([]byte, error) {
 	}
 
 	intended := intendedYAML(v)
-	if intended == nil {
+	if intended == nil || readsBackAsYAML(out, intended) {
 		return out, nil
-	}
-
-	// The document as written has the better comments and styles, so it is mended
-	// where it can be, and replaced only where a misread string changed its shape.
-	var written yaml.Node
-	if err = yaml.Unmarshal(out, &written); err == nil {
-		mended, ok := mendYAML(written.Content[0], intended)
-		if ok && !mended {
-			return out, nil
-		}
-
-		if ok {
-			intended = written.Content[0]
-		}
 	}
 
 	corrected, err := yaml.Marshal(intended)
@@ -88,106 +83,93 @@ func marshalYAML(v any) ([]byte, error) {
 	}
 
 	// yaml.v3 can write a comment where it changes what the document says.
-	var reread yaml.Node
-	if err = yaml.Unmarshal(corrected, &reread); err == nil && sameYAML(reread.Content[0], intended) {
-		return corrected, nil
+	if !readsBackAsYAML(corrected, intended) {
+		dropYAMLComments(intended)
+
+		return yaml.Marshal(intended)
 	}
 
-	dropYAMLComments(intended)
-
-	return yaml.Marshal(intended)
+	return corrected, nil
 }
 
 // intendedYAML returns the tree of nodes yaml.Marshal should have written for v,
-// or nil if v holds comments that keep it from being recovered.
+// with the strings it misreads quoted, or nil if v holds comments that keep it
+// from being recovered.
+//
+// It takes two renderings to recover, since neither says everything. Block style
+// has the right tags, styles and comments, but not the text of every block scalar.
+// Flow style has that text, but quotes much that was plain, so a null or a time
+// cannot be told from a string there.
 func intendedYAML(v any) *yaml.Node {
+	block, flow := blockYAMLTree(v), flowYAMLTree(v)
+	if block == nil || flow == nil || !takeYAMLText(block, flow) {
+		return nil
+	}
+
+	quoteMisreadYAML(block)
+
+	return block
+}
+
+// blockYAMLTree returns v as a tree in which only the text of a block scalar may
+// be wrong, or nil if its comments keep it from being parsed.
+//
+// The hint yaml.v3 gives a block scalar is the encoder's indent, but it steps into
+// a sequence by 2 whatever that is. So at an indent of 2 the hint is right, and the
+// one missing from a scalar that starts with a tab is known.
+func blockYAMLTree(v any) *yaml.Node {
+	var buf bytes.Buffer
+
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+
+	if encoder.Encode(v) != nil || encoder.Close() != nil {
+		return nil
+	}
+
+	return parseYAML(unhintedYAML.ReplaceAll(buf.Bytes(), []byte("${1}2${2}")))
+}
+
+// flowYAMLTree returns v as a tree parsed from flow style, or nil if its comments
+// keep it from being parsed. Comments may also have changed the tree's shape:
+// yaml.v3 writes a stray comma for one between a key and a collection.
+func flowYAMLTree(v any) *yaml.Node {
 	flow, err := yaml.Marshal(flowYAML{Flow: flowYAMLValue{Value: v}})
 	if err != nil {
 		return nil
 	}
 
-	var document yaml.Node
-	if err = yaml.Unmarshal(flow, &document); err != nil {
+	tree := parseYAML(flow)
+	if tree == nil {
 		return nil
 	}
 
 	// Each of the two wrapping mappings holds its key and then its value.
-	wrapper := document.Content[0].Content[1]
-	if len(wrapper.Content) != 2 || damagedYAML(wrapper) {
+	return tree.Content[1].Content[1]
+}
+
+// parseYAML returns the value of a document, or nil if it does not parse or is
+// empty but for comments.
+func parseYAML(encoded []byte) *yaml.Node {
+	var document yaml.Node
+	if yaml.Unmarshal(encoded, &document) != nil || len(document.Content) == 0 {
 		return nil
 	}
 
-	intended := wrapper.Content[1]
-	restyleYAML(intended)
-
-	return intended
+	return document.Content[0]
 }
 
-// damagedYAML reports whether a tree parsed from flow style may not be the one
-// that was written. Only comments damage one, in two ways.
-//
-// For a comment between a key and a collection, yaml.v3 writes a comma after the
-// key's colon, which ends the entry there: the colon is read as part of a plain
-// key, or the value as an empty one. In flow style yaml.v3 quotes a string that is
-// empty or holds a colon, so a plain one is always that damage.
-//
-// After a comment, yaml.v3 may also write one line break too many in a multi-line
-// string that a yaml.Node asks to have single-quoted.
-func damagedYAML(tree *yaml.Node) bool {
-	const quoted = yaml.SingleQuotedStyle | yaml.DoubleQuotedStyle
-
-	commented := anyYAMLNode(tree, func(node *yaml.Node) bool {
-		return node.HeadComment != "" || node.LineComment != "" || node.FootComment != ""
-	})
-
-	return anyYAMLNode(tree, func(node *yaml.Node) bool {
-		switch {
-		case node.Kind != yaml.ScalarNode:
-			return false
-		case node.Style&quoted == 0:
-			return node.Value == "" || strings.Contains(node.Value, ":")
-		default:
-			return commented && node.Style&yaml.SingleQuotedStyle != 0 && strings.Contains(node.Value, "\n")
-		}
-	})
-}
-
-// anyYAMLNode reports whether match holds for a node or for any beneath it.
-func anyYAMLNode(node *yaml.Node, match func(*yaml.Node) bool) bool {
-	return match(node) || slices.ContainsFunc(node.Content, func(child *yaml.Node) bool {
-		return anyYAMLNode(child, match)
-	})
-}
-
-// mendYAML gives written the scalars of intended wherever they differ, and
-// reports whether any did. If the trees do not have the same shape it reports
-// that they could not be matched, and written is not to be used.
-func mendYAML(written, intended *yaml.Node) (mended, ok bool) {
-	if written.Kind != intended.Kind || written.Anchor != intended.Anchor || len(written.Content) != len(intended.Content) {
-		return false, false
+// takeYAMLText gives the block scalars of block the text they have in flow, and
+// reports whether the two trees otherwise agree. If not, block is not to be used.
+func takeYAMLText(block, flow *yaml.Node) bool {
+	if block.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		block.Value = flow.Value
 	}
 
-	switch {
-	case written.Kind != yaml.ScalarNode:
-		if written.Value != intended.Value {
-			return false, false
-		}
-	case written.Value != intended.Value,
-		written.Value == yamlMergeKey && written.ShortTag() != intended.ShortTag():
-		written.Value, written.Tag, written.Style = intended.Value, intended.Tag, intended.Style
-		mended = true
-	}
-
-	for i := range written.Content {
-		childMended, childOK := mendYAML(written.Content[i], intended.Content[i])
-		if !childOK {
-			return false, false
-		}
-
-		mended = mended || childMended
-	}
-
-	return mended, true
+	return block.Kind == flow.Kind &&
+		block.Anchor == flow.Anchor &&
+		block.Value == flow.Value &&
+		slices.EqualFunc(block.Content, flow.Content, takeYAMLText)
 }
 
 func dropYAMLComments(node *yaml.Node) {
@@ -198,31 +180,13 @@ func dropYAMLComments(node *yaml.Node) {
 	}
 }
 
-// restyleYAML takes a tree parsed from flow style back to the styles yaml.Marshal
-// would have chosen, except for the strings it chooses wrongly for.
-func restyleYAML(node *yaml.Node) {
-	node.Style &^= yaml.FlowStyle
+// quoteMisreadYAML double-quotes the strings yaml.v3 would write wrongly.
+func quoteMisreadYAML(node *yaml.Node) {
+	const block = yaml.LiteralStyle | yaml.FoldedStyle
 
-	switch {
-	case node.Kind != yaml.ScalarNode:
-	case node.Style&yaml.SingleQuotedStyle != 0:
-		// Only a yaml.Node asks for a multi-line string in single quotes, and
-		// without them it would be written as a block scalar.
-		if strings.Contains(node.Value, "\n") {
-			break
-		}
-
-		// Single quotes are what the emitter falls back to when a plain string
-		// would be misread where it stands, and flow style has more such places.
-		node.Style &^= yaml.SingleQuotedStyle
-
-		// One of those is the colon in a time.Time. A string that looks like a time
-		// is double-quoted.
-		if plain := (&yaml.Node{Kind: yaml.ScalarNode, Value: node.Value}); plain.ShortTag() == yamlTimestampTag {
-			node.Tag = yamlTimestampTag
-		}
-	case strings.Contains(node.Value, "\n") && !strings.ContainsAny(firstRune(node.Value), "\n\t \u2028\u2029"):
-		node.Style = node.Style&^yaml.DoubleQuotedStyle | yaml.LiteralStyle
+	if node.Style&block != 0 && strings.ContainsAny(firstRune(node.Value), "\n\t \u2028\u2029") ||
+		node.Style&yaml.FoldedStyle != 0 && indentedLine.MatchString(node.Value) {
+		node.Style = node.Style&^block | yaml.DoubleQuotedStyle
 	}
 
 	if node.Kind == yaml.MappingNode {
@@ -242,8 +206,15 @@ func restyleYAML(node *yaml.Node) {
 	}
 
 	for _, child := range node.Content {
-		restyleYAML(child)
+		quoteMisreadYAML(child)
 	}
+}
+
+// readsBackAsYAML reports whether a document parses as the tree it was meant to be.
+func readsBackAsYAML(document []byte, intended *yaml.Node) bool {
+	written := parseYAML(document)
+
+	return written != nil && sameYAML(written, intended)
 }
 
 // sameYAML reports whether two trees hold the same values, whatever their styles.
