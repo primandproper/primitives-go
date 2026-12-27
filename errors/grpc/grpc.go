@@ -51,7 +51,8 @@ func RegisterGRPCErrorMapper(m GRPCErrorMapper) {
 //
 // What comes back is still the error that went in. The chain is intact under a
 // status, not rendered into one, so UnaryErrorEncodingInterceptor has a chain to
-// encode and a client's errors.Is matches the sentinel a handler returned. See
+// map and, with WithPeerDetail, to encode, and then a client's errors.Is matches
+// the sentinel a handler returned. See
 // observability.GRPCStatusError for what that costs and why the message is the
 // description rather than the chain.
 //

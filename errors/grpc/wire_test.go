@@ -59,12 +59,20 @@ func (s *failingHealthServer) Check(context.Context, *grpc_health_v1.HealthCheck
 }
 
 // serveHealth stands a server up on a bufconn with the encoding interceptor
-// installed, and returns a client with the decoding interceptor installed.
+// installed and sending the peer detail, and returns a client with the decoding interceptor installed.
 func serveHealth(t *testing.T, handlerErr error) grpc_health_v1.HealthClient {
 	t.Helper()
 
+	return serveHealthWith(t, handlerErr, WithPeerDetail())
+}
+
+// serveHealthWith is serveHealth with the encoding interceptor's options chosen
+// by the test.
+func serveHealthWith(t *testing.T, handlerErr error, opts ...Option) grpc_health_v1.HealthClient {
+	t.Helper()
+
 	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer(grpc.UnaryInterceptor(UnaryErrorEncodingInterceptor()))
+	server := grpc.NewServer(grpc.UnaryInterceptor(UnaryErrorEncodingInterceptor(opts...)))
 	grpc_health_v1.RegisterHealthServer(server, &failingHealthServer{err: handlerErr})
 
 	go func() { _ = server.Serve(listener) }()
@@ -143,7 +151,7 @@ func TestPrepareAndLogGRPCStatus_OverTheWire(T *testing.T) {
 		// sentinel is gone for this caller — it is in the details it never
 		// reads — but the code and the message are the ones above.
 		listener := bufconn.Listen(1 << 20)
-		server := grpc.NewServer(grpc.UnaryInterceptor(UnaryErrorEncodingInterceptor()))
+		server := grpc.NewServer(grpc.UnaryInterceptor(UnaryErrorEncodingInterceptor(WithPeerDetail())))
 		grpc_health_v1.RegisterHealthServer(server, &failingHealthServer{
 			err: PrepareAndLogGRPCStatus(fromTheStore, nil, nil, codes.Internal, "fetching the widget"),
 		})

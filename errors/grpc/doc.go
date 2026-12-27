@@ -4,8 +4,9 @@ side of the wire.
 
 MapToGRPC resolves a Go error to a codes.Code, consulting PlatformMapper first
 and then whatever mappers domains have registered. The interceptors apply that
-mapping to whatever a handler returns, and DecodeErrorFromStatus reconstructs the
-original error on the client, so errors.Is keeps matching across a service
+mapping to whatever a handler returns. Between services that trust each other,
+WithPeerDetail also sends the error chain, and DecodeErrorFromStatus reconstructs
+the original error on the client, so errors.Is keeps matching across a service
 boundary.
 
 The sentinel set PlatformMapper maps is the same one errors/http's maps,
@@ -46,8 +47,8 @@ PrepareAndLogGRPCStatus is the spelling a handler wants. It logs, traces, maps
 the code and hands back an error that is still the error it was given: the
 sentinel chain intact, with the status alongside it rather than rendered into it.
 
-That last part is the whole point. UnaryErrorEncodingInterceptor can only encode
-the chain it is handed, so a handler that returned status.Errorf(code, "%v", err)
+That last part is the whole point. UnaryErrorEncodingInterceptor can only map,
+and with WithPeerDetail encode, the chain it is handed, so a handler that returned status.Errorf(code, "%v", err)
 — which is what this function itself used to do — hands it a leaf whose only
 content is a message, and the sentinel is not merely unmatched on the far side
 but gone. See observability.GRPCStatusError, which is the error type underneath
@@ -67,13 +68,21 @@ a client-safe sentinel outranks it, since the sentinel is the more specific of
 the two. The interceptors have no description to offer for an error a handler
 returned bare, and fall back to the code.
 
-The full error does still cross the wire, encoded in the status details, and that
-is what makes the error reconstructable on the far side. It is meant for trusted
-service-to-service traffic. A server running these interceptors and reachable by
-untrusted clients needs that detail stripped at the edge — otherwise the internal
-error text this package took care to keep out of the message is available in the
-details of the same response. StripEncodedErrorDetail is that edge's spelling: it
-removes exactly the encoded detail and leaves the rest of the response alone.
+The full error does not cross the wire by default. The encoding interceptors
+send only the code, the message described above, and a registered reason, so a
+server using them as they come may face untrusted clients.
+
+WithPeerDetail turns it on, for trusted service-to-service traffic: the whole
+chain, encoded in the status details, which is what makes the error
+reconstructable on the far side. It is unredacted, messages and stack frames
+both, so everything this package keeps out of the message is available in the
+details of the same response. Both ends have to opt in: the server with
+WithPeerDetail, and the client with UnaryErrorDecodingInterceptor or
+DecodeErrorFromStatus.
+
+A gateway that receives that detail from an inner service and answers clients of
+its own must not pass it on. StripEncodedErrorDetail removes exactly the encoded
+detail and leaves the rest of the response alone.
 StripEncodedErrorDetailUnaryServerInterceptor and
 StripEncodedErrorDetailStreamServerInterceptor apply it to everything a server
 returns; chain them outside the encoding interceptors.
@@ -81,9 +90,8 @@ returns; chain them outside the encoding interceptors.
 # The third channel
 
 Neither of those two gives a client something to switch on. The message is prose,
-written for a person and rewordable at any time; the details are the peer's and
-are supposed to be stripped before a client sees them. A caller that has to
-branch on which refusal it got — show a second-factor prompt for one
+written for a person and rewordable at any time; the encoded chain is the peer's
+and a client is not sent it. A caller that has to branch on which refusal it got — show a second-factor prompt for one
 Unauthenticated, a password field for another — has historically had only the
 English sentence, which makes the sentence a public interface nobody may reword
 and every client matches differently.

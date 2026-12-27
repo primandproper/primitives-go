@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 
@@ -44,7 +45,7 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrDataNotFound, "data not found", true
 	case errors.Is(err, database.ErrUserAlreadyExists):
-		return ErrValidatingRequestInput, "user already exists", true
+		return ErrUserAlreadyExists, "user already exists", true
 	case errors.Is(err, circuitbreaking.ErrCircuitBroken):
 		return ErrCircuitBroken, "service temporarily unavailable", true
 	case errors.Is(err, platformerrors.ErrPermissionDenied):
@@ -165,6 +166,12 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 		errors.Is(err, platformerrors.ErrEmptyInputProvided),
 		errors.Is(err, platformerrors.ErrUnrecognizedInputValue):
 		return ErrValidatingRequestInput, "invalid input", true
+	// Last, so that a sentinel joined to a context error answers for itself: the
+	// more specific of the two is the one that says what to do.
+	case errors.Is(err, context.Canceled):
+		return ErrRequestCanceled, "request canceled", true
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrRequestTimedOut, "request timed out", true
 	default:
 		return "", "", false
 	}

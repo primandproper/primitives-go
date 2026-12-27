@@ -1,6 +1,7 @@
 package errors_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
@@ -68,6 +69,8 @@ var mappedSentinels = []error{
 	sms.ErrRecipientOptedOut,
 	sms.ErrInvalidRecipient,
 	sms.ErrUnverifiedRecipient,
+	context.Canceled,
+	context.DeadlineExceeded,
 }
 
 func TestPlatformMappers_coverTheSameSentinels(T *testing.T) {

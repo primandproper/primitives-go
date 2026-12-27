@@ -124,15 +124,15 @@ func PrepareAndLogGRPCStatus(err error, logger logging.Logger, span tracing.Span
 // back what it was handed as a string.
 //
 // Something downstream is meant to carry it.
-// grpcerrors.UnaryErrorEncodingInterceptor exists to put the chain into the
-// status details so a client's errors.Is matches across the wire, and it can
-// only encode the chain it is given. A handler that flattened first hands it a
+// grpcerrors.UnaryErrorEncodingInterceptor maps the chain to a code and, given
+// grpcerrors.WithPeerDetail, puts it into the status details so a client's
+// errors.Is matches across the wire, and it can only use the chain it is given. A handler that flattened first hands it a
 // leaf whose only content is a message, which is encoding that carries nothing.
 //
 // The message is the description the handler chose rather than the chain. The
-// chain still crosses the wire, encoded in the details, for a client that
-// decodes it — that detail is for trusted service-to-service callers, as
-// grpcerrors documents. The message is what a client that reads nothing else
+// chain crosses the wire only if the server opted in with
+// grpcerrors.WithPeerDetail, which is for trusted service-to-service callers.
+// The message is what a client that reads nothing else
 // sees, and keeping the chain out of it is why a table name a store put in its
 // error does not reach that reader.
 type grpcStatusError struct {

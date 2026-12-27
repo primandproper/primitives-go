@@ -31,12 +31,13 @@ func TestPlatformMapper_Map(T *testing.T) {
 		test.EqOp(t, "data not found", msg)
 	})
 
-	T.Run("ErrUserAlreadyExists maps to ErrValidatingRequestInput", func(t *testing.T) {
+	T.Run("ErrUserAlreadyExists maps to a 409", func(t *testing.T) {
 		t.Parallel()
 		code, msg, ok := PlatformMapper.Map(database.ErrUserAlreadyExists)
 		test.True(t, ok)
-		test.EqOp(t, ErrValidatingRequestInput, code)
+		test.EqOp(t, ErrUserAlreadyExists, code)
 		test.EqOp(t, "user already exists", msg)
+		test.EqOp(t, http.StatusConflict, HTTPStatusForCode(code))
 	})
 
 	T.Run("ErrCircuitBroken maps to ErrCircuitBroken", func(t *testing.T) {
@@ -172,8 +173,9 @@ func TestToAPIError(T *testing.T) {
 	T.Run("ErrUserAlreadyExists", func(t *testing.T) {
 		t.Parallel()
 		code, msg := ToAPIError(database.ErrUserAlreadyExists)
-		test.EqOp(t, ErrValidatingRequestInput, code)
+		test.EqOp(t, ErrUserAlreadyExists, code)
 		test.EqOp(t, "user already exists", msg)
+		test.EqOp(t, http.StatusConflict, HTTPStatusForCode(code))
 	})
 }
 

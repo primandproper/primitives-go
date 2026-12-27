@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 
@@ -153,6 +154,12 @@ func (platformMapper) Map(err error) (code codes.Code, ok bool) {
 		errors.Is(err, platformerrors.ErrEmptyInputProvided),
 		errors.Is(err, platformerrors.ErrUnrecognizedInputValue):
 		return codes.InvalidArgument, true
+	// Last, so that a sentinel joined to a context error answers for itself: the
+	// more specific of the two is the one that says what to do.
+	case errors.Is(err, context.Canceled):
+		return codes.Canceled, true
+	case errors.Is(err, context.DeadlineExceeded):
+		return codes.DeadlineExceeded, true
 	default:
 		return codes.Unknown, false
 	}
