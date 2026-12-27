@@ -4,6 +4,7 @@ import (
 	analyticsconfigpkg "github.com/primandproper/primitives-go/v3/analytics/config"
 	analyticsposthogpkg "github.com/primandproper/primitives-go/v3/analytics/posthog"
 	analyticssegmentpkg "github.com/primandproper/primitives-go/v3/analytics/segment"
+	authenticationargon2pkg "github.com/primandproper/primitives-go/v3/authentication/argon2"
 	authenticationoauth2serverconfigpkg "github.com/primandproper/primitives-go/v3/authentication/oauth2server/config"
 	authenticationtokensconfigpkg "github.com/primandproper/primitives-go/v3/authentication/tokens/config"
 	authenticationwebauthnpkg "github.com/primandproper/primitives-go/v3/authentication/webauthn"
@@ -114,6 +115,7 @@ var configTypes = []conformanceCase{
 	{zero: analyticsconfigpkg.Config{}, operatorRequired: "the analytics vendor is a deployment choice"},
 	{zero: analyticsposthogpkg.Config{}, operatorRequired: "the API key is a credential"},
 	{zero: analyticssegmentpkg.Config{}, operatorRequired: "the API token is a credential"},
+	{zero: authenticationargon2pkg.Config{}},
 	{zero: authenticationoauth2serverconfigpkg.Config{}},
 	{zero: authenticationtokensconfigpkg.Config{}, operatorRequired: "the current key ID, issuer and audience are the deployment's own"},
 	{zero: authenticationtokensconfigpkg.VerifierConfig{}, operatorRequired: "the provider, issuer and audience are the ones the deployment's issuer uses"},
