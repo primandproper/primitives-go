@@ -4,12 +4,14 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/clock"
 	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	requestsigninghttp "github.com/primandproper/primitives-go/v3/cryptography/requestsigning/http"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
@@ -22,7 +24,7 @@ var signingKeyring = requestsigning.Keyring{Current: []byte("the shared key")}
 // signedAt is the instant every fixture here is stamped with.
 var signedAt = time.Unix(1753900000, 0).UTC()
 
-// testSigner is the v1 signer over signingKeyring, reading c.
+// testSigner is the default signer over signingKeyring, reading c.
 func testSigner(t *testing.T, c clock.Clock) requestsigning.Signer {
 	t.Helper()
 
@@ -30,6 +32,17 @@ func testSigner(t *testing.T, c clock.Clock) requestsigning.Signer {
 	must.NoError(t, err)
 
 	return signer
+}
+
+// assertSigned checks that req carries a signature good for it, and leaves its
+// body to be read: the signing transport sets GetBody.
+func assertSigned(t *testing.T, req *http.Request) {
+	t.Helper()
+
+	verifier, err := requestsigning.NewVerifier(
+		requestsigning.StaticKeyring(signingKeyring), requestsigning.WithVerificationTime(signedAt))
+	must.NoError(t, err)
+	test.NoError(t, verifier.VerifyRequest(req.Context(), req))
 }
 
 // failingSigner reports a key source it could not read.
@@ -61,14 +74,12 @@ func TestSigningTransport_RoundTrip(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		var (
-			gotHeader http.Header
-			gotBody   []byte
-		)
+		var gotBody []byte
 
 		client := newClient(t,
 			WithTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-				gotHeader = req.Header.Clone()
+				assertSigned(t, req)
+
 				gotBody, _ = io.ReadAll(req.Body)
 
 				return response(http.StatusOK, "fine"), nil
@@ -85,14 +96,67 @@ func TestSigningTransport_RoundTrip(T *testing.T) {
 		// The body still reaches the wire, byte for byte, having been read once
 		// to sign it.
 		test.EqOp(t, body, string(gotBody))
+	})
 
-		// And the signature covers exactly those bytes.
-		test.NoError(t, requestsigning.Verify(
-			signingKeyring,
-			gotBody,
-			gotHeader.Get(requestsigning.SignatureHeader),
-			requestsigning.WithVerificationTime(signedAt),
-		))
+	// Both real ends and a real connection between them, which is what shows
+	// that the target signed is the target the server reads.
+	T.Run("verifies in the middleware", func(t *testing.T) {
+		t.Parallel()
+
+		keys := requestsigning.StaticKeyring(signingKeyring)
+
+		for name, serve := range map[string]func(http.Handler) *httptest.Server{
+			"http/1.1": httptest.NewServer,
+			"http/2": func(h http.Handler) *httptest.Server {
+				server := httptest.NewUnstartedServer(h)
+				server.EnableHTTP2 = true
+				server.StartTLS()
+
+				return server
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				var guarded http.Handler
+
+				server := serve(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+					guarded.ServeHTTP(res, req)
+				}))
+				t.Cleanup(server.Close)
+
+				verifier, err := requestsigning.NewVerifier(keys,
+					requestsigning.WithVerificationTime(signedAt),
+					requestsigning.WithPublicHosts(server.Listener.Addr().String()))
+				must.NoError(t, err)
+
+				mw, err := requestsigninghttp.NewMiddleware(verifier)
+				must.NoError(t, err)
+
+				guarded = mw(http.HandlerFunc(func(res http.ResponseWriter, _ *http.Request) {
+					res.WriteHeader(http.StatusNoContent)
+				}))
+
+				client := newClient(t,
+					WithTransport(server.Client().Transport),
+					WithRequestSigning(testSigner(t, &steppingClock{now: signedAt})),
+				)
+
+				for _, target := range []string{
+					"", "/", "/thing", "/thing?", "/thing?b=2&a=1&a=%20+x", "/a%2Fb/%7Ec/d%20e//f?q=/?&r=%zz", "/caf\u00e9?q=caf\u00e9",
+				} {
+					fetched, getErr := get(t.Context(), client, server.URL+target)
+					must.NoError(t, getErr)
+					must.NoError(t, fetched.Body.Close())
+					test.EqOp(t, http.StatusNoContent, fetched.StatusCode, test.Sprint("GET "+target))
+
+					posted, postErr := post(t.Context(), client, server.URL+target, strings.NewReader(`{"amount":4200}`))
+					must.NoError(t, postErr)
+					must.NoError(t, posted.Body.Close())
+					test.EqOp(t, http.StatusNoContent, posted.StatusCode, test.Sprint("POST "+target))
+				}
+			})
+		}
 	})
 
 	// The reason this transport sits below the retry loop: a signature carries a
@@ -139,15 +203,10 @@ func TestSigningTransport_RoundTrip(T *testing.T) {
 
 		client := newClient(t,
 			WithTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				assertSigned(t, req)
+
 				received, _ := io.ReadAll(req.Body)
 				bodies = append(bodies, string(received))
-
-				test.NoError(t, requestsigning.Verify(
-					signingKeyring,
-					received,
-					req.Header.Get(requestsigning.SignatureHeader),
-					requestsigning.WithVerificationTime(signedAt),
-				))
 
 				return response(http.StatusServiceUnavailable, "later"), nil
 			})),

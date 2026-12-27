@@ -418,8 +418,13 @@ func WithHTTPCache(store cache.Cache[CachedResponse], opts ...CacheOption) Optio
 	}
 }
 
-// WithRequestSigning stamps a signature over every outgoing request body, so
-// the far side can prove the call came from a holder of the shared key.
+// WithRequestSigning stamps a signature over every outgoing request, so the far
+// side can prove the call came from a holder of the shared key.
+//
+// What the signature covers is the signer's scheme. requestsigning.NewSigner's
+// default covers the method, host, path, query and body, so it is good for that
+// one request. With requestsigning.WithScheme(requestsigning.SchemeV1) it covers
+// the body alone, which is only enough for a webhook.
 //
 // It is the outbound half of what requestsigning/http's middleware does
 // inbound, over the same requestsigning.Signer — so a first-party caller and
