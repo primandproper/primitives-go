@@ -27,8 +27,8 @@ is the only place that is cheap to notice.
 
 When TLS is on the floor is TLS 1.3: a client that cannot speak it fails the
 handshake. No client certificate is requested — this is server authentication,
-not mutual TLS. A deployment needing mTLS needs its own credentials, not an
-option here.
+not mutual TLS. A deployment needing mTLS supplies its own credentials with
+WithServerOptions(grpc.Creds(...)), which replace any built from the config.
 
 A TLS-terminating load balancer in front of the server is itself the client, so
 it must speak TLS 1.3 to its backends. Config.AllowTLS12 lowers the floor to TLS
@@ -94,6 +94,17 @@ build and cannot set: a caller dials with
 grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(n)) to match. A server
 raised alone just moves the ResourceExhausted back to where it was hardest to
 attribute.
+
+# One connection cannot open unbounded streams
+
+grpc-go sets no limit on the RPCs a single connection may have open. This package
+allows DefaultMaxConcurrentStreams. It also lets clients send keepalive pings as
+often as every DefaultKeepaliveMinTime, with or without an RPC in flight, and
+disconnects one that pings more often.
+
+WithServerOptions overrides either, and reaches every other grpc.ServerOption:
+connection age and idle limits, buffer sizes, transport credentials. Its options
+are applied after this package's own.
 
 # Serving from an http.Handler
 
