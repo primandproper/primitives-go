@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -135,6 +136,35 @@ func TestLocker_Release(T *testing.T) {
 			test.SliceEmpty(t, op.Errors)
 		})
 	})
+}
+
+// The shrunk case TestProperty_Locker_MatchesModel found: at the exact deadline
+// Acquire already treated the key as free while Release and Refresh still
+// honored the lapsed holder.
+func TestLocker_expiresAtTheDeadline(T *testing.T) {
+	T.Parallel()
+
+	for name, use := range map[string]func(context.Context, distributedlock.Lock) error{
+		"release": func(ctx context.Context, l distributedlock.Lock) error { return l.Release(ctx) },
+		"refresh": func(ctx context.Context, l distributedlock.Lock) error { return l.Refresh(ctx, time.Second) },
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			clk := &steppedClock{}
+			l, err := NewLocker(WithClock(clk))
+			must.NoError(t, err)
+
+			lapsed, err := l.Acquire(t.Context(), "k", time.Second)
+			must.NoError(t, err)
+
+			clk.advance(time.Second)
+			must.ErrorIs(t, use(t.Context(), lapsed), distributedlock.ErrLockNotHeld)
+
+			_, err = l.Acquire(t.Context(), "k", time.Second)
+			must.NoError(t, err)
+		})
+	}
 }
 
 func TestLocker_Close(T *testing.T) {
