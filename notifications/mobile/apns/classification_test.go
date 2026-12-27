@@ -9,7 +9,6 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/notifications/mobile"
-	"github.com/primandproper/primitives-go/v3/notifications/mobile/internal/pushfeedback"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
@@ -69,8 +68,8 @@ func TestSend_MalformedTokenIsInvalid(t *testing.T) {
 
 	s := &Sender{o11y: observability.NewObserver(o11yName, nil, nil)}
 
-	err := s.Send(t.Context(), "not-a-token", "title", "body", nil)
-	test.ErrorIs(t, err, pushfeedback.ErrTokenInvalid)
+	err := s.Send(t.Context(), "not-a-token", &mobile.Message{Title: "title", Body: "body"})
+	test.ErrorIs(t, err, mobile.ErrTokenInvalid)
 }
 
 // countingInvalidator is the registry half of the feedback loop.
@@ -125,7 +124,7 @@ func TestSend_RejectionReachesInvalidator(T *testing.T) {
 			invalidator := &countingInvalidator{}
 			push := mobile.NewMultiPlatformPushSender(sender, nil, mobile.WithTokenInvalidator(invalidator))
 
-			err := push.SendPush(t.Context(), "ios", validDeviceToken, mobile.PushMessage{Title: "t", Body: "b"})
+			err := push.SendPush(t.Context(), "ios", validDeviceToken, &mobile.Message{Title: "t", Body: "b"})
 			must.Error(t, err)
 			test.StrContains(t, err.Error(), tc.reason)
 			test.EqOp(t, tc.pruned == 1, errors.Is(err, mobile.ErrTokenInvalid))

@@ -5,15 +5,20 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -348,11 +353,11 @@ func TestSender_Send(T *testing.T) {
 			}, nil
 		})
 
-		err := sender.Send(ctx, validDeviceToken, "title", "body", nil)
+		err := sender.Send(ctx, validDeviceToken, &mobile.Message{Title: "title", Body: "body"})
 		test.NoError(t, err)
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			"title": "title",
+			keys.NotificationTitleLengthKey: len("title"),
 		})
 	})
 
@@ -368,7 +373,7 @@ func TestSender_Send(T *testing.T) {
 		})
 
 		badge := 5
-		err := sender.Send(ctx, validDeviceToken, "title", "body", &badge)
+		err := sender.Send(ctx, validDeviceToken, &mobile.Message{Title: "title", Body: "body", Badge: &badge})
 		test.NoError(t, err)
 	})
 
@@ -379,7 +384,7 @@ func TestSender_Send(T *testing.T) {
 			return nil, errors.New("transport error")
 		})
 
-		err := sender.Send(ctx, validDeviceToken, "title", "body", nil)
+		err := sender.Send(ctx, validDeviceToken, &mobile.Message{Title: "title", Body: "body"})
 		must.Error(t, err)
 		test.StrContains(t, err.Error(), "push failed")
 	})
@@ -395,16 +400,16 @@ func TestSender_Send(T *testing.T) {
 			}, nil
 		})
 
-		err := sender.Send(ctx, validDeviceToken, "title", "body", nil)
+		err := sender.Send(ctx, validDeviceToken, &mobile.Message{Title: "title", Body: "body"})
 		must.Error(t, err)
 		test.StrContains(t, err.Error(), "BadDeviceToken")
 
 		// Even though the push failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			"title":        "title",
-			keys.ReasonKey: "BadDeviceToken",
-			"statusCode":   http.StatusBadRequest,
+			keys.NotificationTitleLengthKey: len("title"),
+			keys.ReasonKey:                  "BadDeviceToken",
+			"statusCode":                    http.StatusBadRequest,
 		})
 		must.SliceLen(t, 1, op.Errors)
 	})
@@ -430,7 +435,7 @@ func TestSender_Send_rejectsInvalidDeviceToken(T *testing.T) {
 		t.Parallel()
 		// Simulates decrypted garbage (e.g. wrong key or corrupted data)
 		invalidToken := "x\x89\xbf\x1f\xa0\x93\x12\xf5"
-		sendErr := sender.Send(ctx, invalidToken, "title", "body", nil)
+		sendErr := sender.Send(ctx, invalidToken, &mobile.Message{Title: "title", Body: "body"})
 		must.Error(t, sendErr)
 		test.StrContains(t, sendErr.Error(), "invalid device token format")
 	})
@@ -438,15 +443,138 @@ func TestSender_Send_rejectsInvalidDeviceToken(T *testing.T) {
 	T.Run("rejects token with control characters", func(t *testing.T) {
 		t.Parallel()
 		invalidToken := "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef12345\t"
-		sendErr := sender.Send(ctx, invalidToken, "title", "body", nil)
+		sendErr := sender.Send(ctx, invalidToken, &mobile.Message{Title: "title", Body: "body"})
 		must.Error(t, sendErr)
 		test.StrContains(t, sendErr.Error(), "invalid device token format")
 	})
 
 	T.Run("rejects too short token", func(t *testing.T) {
 		t.Parallel()
-		sendErr := sender.Send(ctx, "abc123", "title", "body", nil)
+		sendErr := sender.Send(ctx, "abc123", &mobile.Message{Title: "title", Body: "body"})
 		must.Error(t, sendErr)
 		test.StrContains(t, sendErr.Error(), "invalid device token format")
+	})
+}
+
+// TestSender_Send_KeepsTitleOutOfTelemetry covers a title a user wrote: only its
+// length may reach a span or a log line, whichever way the send goes.
+func TestSender_Send_KeepsTitleOutOfTelemetry(T *testing.T) {
+	T.Parallel()
+
+	const title = "Alice sent you a message: hello"
+
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		T.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+
+			sender, obs := createTestSenderWithTransport(t, func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+				}, nil
+			})
+
+			badge := 1
+			err := sender.Send(t.Context(), validDeviceToken, &mobile.Message{Title: title, Body: "body", Badge: &badge})
+			test.EqOp(t, status == http.StatusOK, err == nil)
+			if err != nil {
+				test.StrNotContains(t, err.Error(), title)
+			}
+
+			obs.ObservedOperationWithData(t, map[string]any{keys.NotificationTitleLengthKey: len(title)})
+			for _, seen := range obs.Stream() {
+				test.StrNotContains(t, fmt.Sprint(seen.Value), title)
+			}
+		})
+	}
+}
+
+func TestSender_Send_NilMessage(t *testing.T) {
+	t.Parallel()
+
+	sender, _ := createTestSenderWithTransport(t, func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("nothing should be sent")
+	})
+
+	test.ErrorIs(t, sender.Send(t.Context(), validDeviceToken, nil), errors.ErrNilInputParameter)
+}
+
+func TestSender_Send_Request(T *testing.T) {
+	T.Parallel()
+
+	send := func(t *testing.T, msg *mobile.Message) (body map[string]any, header http.Header, err error) {
+		t.Helper()
+
+		sender, _ := createTestSenderWithTransport(t, func(req *http.Request) (*http.Response, error) {
+			header = req.Header
+			if decodeErr := json.NewDecoder(req.Body).Decode(&body); decodeErr != nil {
+				return nil, decodeErr
+			}
+
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})
+
+		err = sender.Send(t.Context(), validDeviceToken, msg)
+
+		return body, header, err
+	}
+
+	T.Run("every field", func(t *testing.T) {
+		t.Parallel()
+
+		badge := 5
+		before := time.Now()
+		body, header, err := send(t, &mobile.Message{
+			Title:       "title",
+			Body:        "body",
+			Data:        map[string]string{"link": "app://inbox/1"},
+			Badge:       &badge,
+			CollapseKey: "inbox",
+			TTL:         time.Hour,
+			Sound:       "chime.caf",
+		})
+		after := time.Now()
+		must.NoError(t, err)
+
+		test.Eq(t, map[string]any{
+			"aps": map[string]any{
+				"alert": map[string]any{"title": "title", "body": "body"},
+				"badge": float64(badge),
+				"sound": "chime.caf",
+			},
+			"link": "app://inbox/1",
+		}, body)
+		test.EqOp(t, "inbox", header.Get("apns-collapse-id"))
+
+		expiration, err := strconv.ParseInt(header.Get("apns-expiration"), 10, 64)
+		must.NoError(t, err)
+		test.Between(t, before.Add(time.Hour).Unix(), expiration, after.Add(time.Hour).Unix())
+	})
+
+	T.Run("unset fields are not sent", func(t *testing.T) {
+		t.Parallel()
+
+		body, header, err := send(t, &mobile.Message{Title: "title", Body: "body"})
+		must.NoError(t, err)
+		test.Eq(t, map[string]any{
+			"aps": map[string]any{"alert": map[string]any{"title": "title", "body": "body"}},
+		}, body)
+		test.EqOp(t, "", header.Get("apns-collapse-id"))
+		test.EqOp(t, "", header.Get("apns-expiration"))
+	})
+
+	T.Run("refuses what it cannot carry", func(t *testing.T) {
+		t.Parallel()
+
+		for want, msg := range map[string]*mobile.Message{
+			"TTL must not be negative": {Title: "title", TTL: -time.Second},
+			"reserved by Apple":        {Title: "title", Data: map[string]string{"aps": "x"}},
+		} {
+			body, _, err := send(t, msg)
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), want)
+			test.MapEmpty(t, body)
+		}
 	})
 }

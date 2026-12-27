@@ -11,7 +11,7 @@ import (
 func Example_pushNotificationSender() {
 	sender := noop.NewPushNotificationSender()
 
-	err := sender.SendPush(context.Background(), "ios", "device-token-abc", mobile.PushMessage{
+	err := sender.SendPush(context.Background(), mobile.PlatformIOS, "device-token-abc", &mobile.Message{
 		Title: "New Message",
 		Body:  "You have a new message!",
 	})

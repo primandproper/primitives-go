@@ -1,15 +1,20 @@
 package fcm
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
 	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
@@ -194,11 +199,11 @@ func TestSender_Send(T *testing.T) {
 			}, nil
 		})
 
-		err := sender.Send(ctx, "device-token-abc", "Test Title", "Test Body")
+		err := sender.Send(ctx, "device-token-abc", &mobile.Message{Title: "Test Title", Body: "Test Body"})
 		test.NoError(t, err)
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			"title": "Test Title",
+			keys.NotificationTitleLengthKey: len("Test Title"),
 		})
 	})
 
@@ -213,14 +218,128 @@ func TestSender_Send(T *testing.T) {
 			}, nil
 		})
 
-		err := sender.Send(ctx, "device-token-abc", "Test Title", "Test Body")
+		err := sender.Send(ctx, "device-token-abc", &mobile.Message{Title: "Test Title", Body: "Test Body"})
 		must.Error(t, err)
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			"title": "Test Title",
+			keys.NotificationTitleLengthKey: len("Test Title"),
 		})
 		must.SliceLen(t, 1, op.Errors)
+	})
+}
+
+// TestSender_Send_KeepsTitleOutOfTelemetry covers a title a user wrote: only its
+// length may reach a span or a log line, whichever way the send goes.
+func TestSender_Send_KeepsTitleOutOfTelemetry(T *testing.T) {
+	T.Parallel()
+
+	const title = "Alice sent you a message: hello"
+
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		T.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+
+			sender, obs := createTestFCMSenderWithTransport(t, func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+				}, nil
+			})
+
+			badge := 1
+			err := sender.Send(t.Context(), "device-token-abc", &mobile.Message{Title: title, Body: "body", Badge: &badge})
+			test.EqOp(t, status == http.StatusOK, err == nil)
+			if err != nil {
+				test.StrNotContains(t, err.Error(), title)
+			}
+
+			obs.ObservedOperationWithData(t, map[string]any{keys.NotificationTitleLengthKey: len(title)})
+			for _, seen := range obs.Stream() {
+				test.StrNotContains(t, fmt.Sprint(seen.Value), title)
+			}
+		})
+	}
+}
+
+func TestSender_Send_NilMessage(t *testing.T) {
+	t.Parallel()
+
+	sender, _ := createTestFCMSenderWithTransport(t, func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("nothing should be sent")
+	})
+
+	test.ErrorIs(t, sender.Send(t.Context(), "device-token-abc", nil), errors.ErrNilInputParameter)
+}
+
+func TestSender_Send_Request(T *testing.T) {
+	T.Parallel()
+
+	send := func(t *testing.T, msg *mobile.Message) (map[string]any, error) {
+		t.Helper()
+
+		var sent struct {
+			Message map[string]any `json:"message"`
+		}
+		sender, _ := createTestFCMSenderWithTransport(t, func(req *http.Request) (*http.Response, error) {
+			if err := json.NewDecoder(req.Body).Decode(&sent); err != nil {
+				return nil, err
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"name":"projects/test-project/messages/1"}`)),
+			}, nil
+		})
+
+		err := sender.Send(t.Context(), "device-token-abc", msg)
+
+		return sent.Message, err
+	}
+
+	T.Run("every field", func(t *testing.T) {
+		t.Parallel()
+
+		sent, err := send(t, &mobile.Message{
+			Title:       "title",
+			Body:        "body",
+			Data:        map[string]string{"link": "app://inbox/1"},
+			CollapseKey: "inbox",
+			TTL:         90 * time.Second,
+			Sound:       "chime",
+		})
+		must.NoError(t, err)
+		test.Eq(t, map[string]any{
+			"token":        "device-token-abc",
+			"notification": map[string]any{"title": "title", "body": "body"},
+			"data":         map[string]any{"link": "app://inbox/1"},
+			"android": map[string]any{
+				"collapse_key": "inbox",
+				"ttl":          "90s",
+				"notification": map[string]any{"sound": "chime"},
+			},
+		}, sent)
+	})
+
+	T.Run("unset fields are not sent", func(t *testing.T) {
+		t.Parallel()
+
+		sent, err := send(t, &mobile.Message{Title: "title", Body: "body"})
+		must.NoError(t, err)
+		test.Eq(t, map[string]any{
+			"token":        "device-token-abc",
+			"notification": map[string]any{"title": "title", "body": "body"},
+		}, sent)
+	})
+
+	T.Run("a negative TTL is refused", func(t *testing.T) {
+		t.Parallel()
+
+		sent, err := send(t, &mobile.Message{Title: "title", TTL: -time.Second})
+		must.Error(t, err)
+		test.MapEmpty(t, sent)
 	})
 }

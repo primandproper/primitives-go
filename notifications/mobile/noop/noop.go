@@ -24,7 +24,7 @@ var _ mobile.PushNotificationSender = (*PushNotificationSender)(nil)
 type PushNotificationSender struct{}
 
 // SendPush is a no-op; it does not send any notifications.
-func (*PushNotificationSender) SendPush(_ context.Context, _, _ string, _ mobile.PushMessage) error {
+func (*PushNotificationSender) SendPush(_ context.Context, _ mobile.Platform, _ string, _ *mobile.Message) error {
 	return nil
 }
 

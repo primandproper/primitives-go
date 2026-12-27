@@ -9,12 +9,15 @@ import (
 )
 
 // Config holds Pusher async notifier configuration.
+//
+// API calls go over HTTPS unless Insecure is set. Insecure sends the app key and
+// every notification body in the clear, and exists for a local emulator.
 type Config struct {
-	AppID   string        `env:"APP_ID"  json:"appID,omitempty"   yaml:"appID,omitempty"`
-	Key     string        `env:"KEY"     json:"key,omitempty"     yaml:"key,omitempty"`
-	Secret  config.Secret `env:"SECRET"  json:"secret,omitzero"   yaml:"secret,omitempty"`
-	Cluster string        `env:"CLUSTER" json:"cluster,omitempty" yaml:"cluster,omitempty"`
-	Secure  bool          `env:"SECURE"  json:"secure,omitempty"  yaml:"secure,omitempty"`
+	AppID    string        `env:"APP_ID"   json:"appID,omitempty"    yaml:"appID,omitempty"`
+	Key      string        `env:"KEY"      json:"key,omitempty"      yaml:"key,omitempty"`
+	Secret   config.Secret `env:"SECRET"   json:"secret,omitzero"    yaml:"secret,omitempty"`
+	Cluster  string        `env:"CLUSTER"  json:"cluster,omitempty"  yaml:"cluster,omitempty"`
+	Insecure bool          `env:"INSECURE" json:"insecure,omitempty" yaml:"insecure,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
