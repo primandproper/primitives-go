@@ -86,7 +86,9 @@ func WithInstanceLocalState() Option {
 }
 
 // Run asserts every behavior an oauth2server.Store owes its callers against
-// the implementation build produces, as one parallel subtest per behavior.
+// the implementation build produces, as one parallel subtest per behavior. The
+// oauth2server.Sweeper cases run when that implementation is one, and are
+// skipped otherwise.
 func Run(t *testing.T, build Factory, opts ...Option) {
 	t.Helper()
 
@@ -1289,13 +1291,36 @@ func runFamilyCases(t *testing.T, newStore wallFactory) {
 	})
 }
 
+// sweepStore is what the sweep cases need: a Store to write records through and
+// read them back from, and the Sweeper that removes them.
+type sweepStore interface {
+	oauth2server.Store
+	oauth2server.Sweeper
+}
+
+// newSweepStore builds a store stopped at the given instant, skipping the case
+// when the implementation has no Sweep.
+func newSweepStore(t *testing.T, build Factory, at time.Time) sweepStore {
+	t.Helper()
+
+	store := build(t, stoppedAt(at))
+
+	sweepable, ok := store.(sweepStore)
+	if !ok {
+		t.Skipf("%T does not implement oauth2server.Sweeper: nothing here proves it removes dead records", store)
+	}
+
+	return sweepable
+}
+
+// runSweepCases covers oauth2server.Sweeper, which a Store need not implement.
 func runSweepCases(t *testing.T, build Factory) {
 	t.Helper()
 
 	t.Run("a sweep removes what is past its deadline and nothing else", func(t *testing.T) {
 		t.Parallel()
 
-		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
+		ctx, store := t.Context(), newSweepStore(t, build, sweepAt())
 
 		deadCode, liveCode := newCode(longPast, unique("client")), newCode(future, unique("client"))
 		deadClient, liveClient := newClient(longPast), newClient(future)
@@ -1349,7 +1374,7 @@ func runSweepCases(t *testing.T, build Factory) {
 	t.Run("a sweep ends what a lapsed registration issued", func(t *testing.T) {
 		t.Parallel()
 
-		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
+		ctx, store := t.Context(), newSweepStore(t, build, sweepAt())
 
 		// Lapsed by the sweep's clock, with a refresh token that has not
 		// expired. Rotation does not read the registration — /token
@@ -1370,7 +1395,7 @@ func runSweepCases(t *testing.T, build Factory) {
 	t.Run("a sweep keeps a revoked token that has not expired", func(t *testing.T) {
 		t.Parallel()
 
-		ctx, store := t.Context(), build(t, stoppedAt(sweepAt()))
+		ctx, store := t.Context(), newSweepStore(t, build, sweepAt())
 		issued := issueSession(t, store, future, future)
 
 		must.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
@@ -1392,7 +1417,7 @@ func runSweepCases(t *testing.T, build Factory) {
 		// A store stopped in the far past, so nothing any subtest wrote is
 		// inside the predicate and the count is this sweep's alone even on a
 		// shared database.
-		swept, err := build(t, stoppedAt(time.Unix(0, 0).UTC())).Sweep(t.Context())
+		swept, err := newSweepStore(t, build, time.Unix(0, 0).UTC()).Sweep(t.Context())
 		must.NoError(t, err)
 		test.EqOp(t, int64(0), swept)
 	})

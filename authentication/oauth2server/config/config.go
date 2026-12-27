@@ -41,10 +41,10 @@ type Config struct {
 	// deadlines. Unset takes oauth2server.DefaultSweepInterval; zero starts no
 	// sweeper.
 	//
-	// Starting no sweeper is right when a scheduler calls Sweep instead — one
-	// sweep for the fleet rather than one per replica — and wrong when nothing
-	// else does, since the tables then grow with every login attempt and every
-	// anonymous registration. That asymmetry is why the sweeper is what an
+	// Starting no sweeper is right when a scheduler calls the store's
+	// oauth2server.Sweeper instead — one sweep for the fleet rather than one
+	// per replica — and wrong when nothing else does, since the tables then
+	// grow with every login attempt and every anonymous registration. That asymmetry is why the sweeper is what an
 	// unconfigured Config gets, and why the pointer is here: unset and zero are
 	// different answers, and a duration that is not a pointer has only one way
 	// to say both.
@@ -217,6 +217,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // validation, before the dispatch that would have built the right store ever
 // ran. Validation permits the name; the constructor that cannot honor it is
 // what says so.
+//
+// The store it returns also implements oauth2server.Sweeper and io.Closer. A
+// caller that schedules its own sweeps, or closes its stores, asserts for them.
 func NewStore(ctx context.Context, cfg *Config, opts ...Option) (oauth2server.Store, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter

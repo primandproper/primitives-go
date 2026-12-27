@@ -342,6 +342,12 @@ refusal is the guarantee reuse detection rests on. The two composites run
 their read, their issue function and their writes in one transaction, and
 every insert checks the revoked families in that same transaction.
 
+Three interfaces divide what a store does. Store is what the server calls, and
+nothing else. Sweeper is removing records past their deadlines, which a deployment
+arranges: a goroutine the store runs, or a scheduler that calls Sweep. Releasing
+what a store holds is io.Closer, called by whatever built the store, since the
+server never closes it. The memory store implements all three.
+
 Both stores are held to the same conformance suite,
 oauth2server/oauth2servertest, including the cases that separate them: a code
 redeemed twice concurrently, a record that expires between a read and the write
