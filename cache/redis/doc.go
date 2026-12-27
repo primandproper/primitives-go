@@ -40,5 +40,12 @@ fails with CROSSSLOT. In cluster mode GetMany, SetMany, and DeleteMany issue one
 command per hash slot, pipelined so that a batch costs a round trip per node
 rather than one per slot, and prefix deletion fans out across masters,
 since SCAN answers only for the node it was sent to.
+
+# TLS
+
+The connection is plaintext by default. Set cfg.TLS.Enabled to encrypt it, with
+cfg.TLS.CAFile when the server's certificate is not from a public CA; see
+config.ClientTLS. cfg.DB selects a database other than 0, which only a server that
+is not a cluster has.
 */
 package redis

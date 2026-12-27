@@ -66,13 +66,14 @@ func newKafkaConsumer(o11y observability.Observer, instruments *mqmetrics.Consum
 	}
 }
 
-func provideKafkaConsumer(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, brokers []string, groupID, topic string, handler messagequeue.Handler, opts *messagequeue.ConsumerOptions, evict func()) (*kafkaConsumer, error) {
+func provideKafkaConsumer(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, dialer *kafka.Dialer, brokers []string, groupID, topic string, handler messagequeue.Handler, opts *messagequeue.ConsumerOptions, evict func()) (*kafkaConsumer, error) {
 	instruments, err := mqmetrics.NewConsumer(metricsProvider, topic)
 	if err != nil {
 		return nil, err
 	}
 
 	reader := kafka.NewReader(kafka.ReaderConfig{
+		Dialer:  dialer,
 		Brokers: brokers,
 		GroupID: groupID,
 		Topic:   topic,
@@ -227,6 +228,8 @@ type ConsumerProvider struct {
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
 	consumerCache   map[string]messagequeue.Consumer
+	dialer          *kafka.Dialer
+	connectionErr   error
 	groupID         string
 	brokers         []string
 	consumerCacheMu sync.RWMutex
@@ -235,12 +238,17 @@ type ConsumerProvider struct {
 var _ messagequeue.ConsumerProvider = (*ConsumerProvider)(nil)
 
 // NewKafkaConsumerProvider returns a ConsumerProvider backed by Kafka.
+//
+// It does not fail. TLS or SASL settings it cannot use, such as a CA file that is
+// not there, are reported by NewConsumer.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewKafkaConsumerProvider(cfg Config, opts ...Option) *ConsumerProvider {
 	o := newOptions(opts)
 	logger := logging.EnsureLogger(o.logger)
 	logger.WithValue("brokers", cfg.Brokers).WithValue("group_id", cfg.GroupID).Info("setting up kafka consumer")
 
-	return &ConsumerProvider{
+	provider := &ConsumerProvider{
 		logger:          logger,
 		tracerProvider:  o.tracerProvider,
 		metricsProvider: o.metricsProvider,
@@ -248,6 +256,15 @@ func NewKafkaConsumerProvider(cfg Config, opts ...Option) *ConsumerProvider {
 		groupID:         cfg.GroupID,
 		consumerCache:   map[string]messagequeue.Consumer{},
 	}
+
+	conn, err := newConnection(&cfg, o)
+	if err != nil {
+		provider.connectionErr = err
+	} else {
+		provider.dialer = conn.dialer
+	}
+
+	return provider
 }
 
 // Close is a no-op: each consumer owns its Kafka reader and closes it when it is
@@ -258,6 +275,10 @@ func (p *ConsumerProvider) Close() {}
 func (p *ConsumerProvider) NewConsumer(_ context.Context, topic string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	if topic == "" {
 		return nil, messagequeue.ErrEmptyTopicName
+	}
+
+	if p.connectionErr != nil {
+		return nil, platformerrors.Wrap(p.connectionErr, "configuring kafka connection")
 	}
 
 	o, err := messagequeue.NewConsumerOptions(opts...)
@@ -276,7 +297,7 @@ func (p *ConsumerProvider) NewConsumer(_ context.Context, topic string, handler 
 
 	var c *kafkaConsumer
 
-	c, err = provideKafkaConsumer(p.logger, p.tracerProvider, p.metricsProvider, p.brokers, p.groupID, topic, handler, o, func() {
+	c, err = provideKafkaConsumer(p.logger, p.tracerProvider, p.metricsProvider, p.dialer, p.brokers, p.groupID, topic, handler, o, func() {
 		topics.Evict[messagequeue.Consumer](&p.consumerCacheMu, p.consumerCache, topic, c)
 	})
 	if err != nil {

@@ -66,5 +66,12 @@ ScopedLocker, which does that polling for it.
 
 Keys are prefixed (default "lock:"), so what is written to Redis is not the key
 the caller named. Spans carry both.
+
+# TLS
+
+The connection is plaintext by default. Set cfg.TLS.Enabled to encrypt it, with
+cfg.TLS.CAFile when the server's certificate is not from a public CA; see
+config.ClientTLS. cfg.DB selects a database other than 0, which only a server that
+is not a cluster has.
 */
 package redis

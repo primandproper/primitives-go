@@ -3,8 +3,6 @@ package redis
 import (
 	"context"
 	"errors"
-	"net"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +24,6 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -826,38 +823,12 @@ func TestRedisLocker_Container(T *testing.T) {
 func TestRedisLocker_Cluster_Container(T *testing.T) {
 	T.Parallel()
 
-	container := redistest.Start(T, redistest.WithClusterEnabled())
-	address := redistest.Address(T, container)
-	ctx := T.Context()
-
-	host, port, err := net.SplitHostPort(address)
-	must.NoError(T, err)
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	must.NoError(T, err)
-
-	direct := redis.NewClient(&redis.Options{Addr: address})
-	T.Cleanup(func() { _ = direct.Close() })
-
-	// One node owning every slot, announcing the address it is reachable at from
-	// out here rather than its own inside the container.
-	must.NoError(T, direct.ConfigSet(ctx, "cluster-announce-ip", ips[0].String()).Err())
-	must.NoError(T, direct.ConfigSet(ctx, "cluster-announce-port", port).Err())
-	must.NoError(T, direct.ClusterAddSlotsRange(ctx, 0, slots.SlotCount-1).Err())
-
-	must.Wait(T, wait.InitialSuccess(
-		wait.BoolFunc(func() bool {
-			info, infoErr := direct.ClusterInfo(ctx).Result()
-
-			return infoErr == nil && strings.Contains(info, "cluster_state:ok")
-		}),
-		wait.Timeout(30*time.Second),
-		wait.Gap(100*time.Millisecond),
-	))
+	addresses := redistest.StartCluster(T)
 
 	// Both ways of selecting the cluster client.
 	for name, cfg := range map[string]*Config{
-		"inferred from two addresses":   {Addresses: []string{address, address}, KeyPrefix: "inferred:"},
-		"declared for a single address": {Addresses: []string{address}, Cluster: true, KeyPrefix: "declared:"},
+		"inferred from two addresses":   {Addresses: addresses, KeyPrefix: "inferred:"},
+		"declared for a single address": {Addresses: addresses[:1], Cluster: true, KeyPrefix: "declared:"},
 	} {
 		T.Run(name, func(t *testing.T) {
 			t.Parallel()
