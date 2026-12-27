@@ -42,7 +42,8 @@ func TestGenerator_Generate(T *testing.T) {
 		code, err := totp.GenerateCode(enrollment.Secret, time.Now().UTC())
 		must.NoError(t, err)
 
-		test.NoError(t, authtotp.NewVerifier().Verify(t.Context(), enrollment.Secret, code))
+		_, err = authtotp.NewVerifier().Verify(t.Context(), enrollment.Secret, code)
+		test.NoError(t, err)
 	})
 
 	T.Run("the URI carries the labels and the same secret", func(t *testing.T) {
