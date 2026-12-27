@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"time"
 
 	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
 	requestsigninghttp "github.com/primandproper/primitives-go/v3/cryptography/requestsigning/http"
@@ -50,16 +49,15 @@ func ExampleNewMiddleware() {
 
 	payload := `{"id":"order-7"}`
 
-	signature, err := requestsigning.Sign(
-		requestsigning.Keyring{Current: []byte("the shared key")},
-		[]byte(payload), time.Now(),
-	)
+	// Most callers sign through httpclient.WithRequestSigning rather than
+	// holding a signer themselves.
+	signer, err := requestsigning.NewSigner(keys)
 	if err != nil {
 		panic(err)
 	}
 
-	fmt.Println("signed:  ", post(server.URL, payload, signature))
-	fmt.Println("unsigned:", post(server.URL, payload, ""))
+	fmt.Println("signed:  ", post(server.URL, payload, signer))
+	fmt.Println("unsigned:", post(server.URL, payload, nil))
 
 	// Output:
 	// handled: {"id":"order-7"}
@@ -67,16 +65,18 @@ func ExampleNewMiddleware() {
 	// unsigned: 401
 }
 
-// post sends payload, with signature when there is one, and reports the status.
-func post(url, payload, signature string) int {
+// post sends payload, signed when there is a signer, and reports the status.
+func post(url, payload string, signer requestsigning.Signer) int {
 	req, err := http.NewRequestWithContext(context.Background(),
 		http.MethodPost, url, strings.NewReader(payload))
 	if err != nil {
 		panic(err)
 	}
 
-	if signature != "" {
-		req.Header.Set(requestsigning.SignatureHeader, signature)
+	if signer != nil {
+		if err = signer.SignRequest(context.Background(), req); err != nil {
+			panic(err)
+		}
 	}
 
 	res, err := http.DefaultClient.Do(req)

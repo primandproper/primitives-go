@@ -59,7 +59,8 @@ type middleware struct {
 // there is no configuration under which an unsigned request reaches the
 // handler, because a guard that can be talked out of guarding is not one.
 //
-//	verifier, err := requestsigning.NewVerifier(keys)
+//	verifier, err := requestsigning.NewVerifier(keys,
+//		requestsigning.WithPublicHosts("api.example.com"))
 //	if err != nil {
 //		return err
 //	}
