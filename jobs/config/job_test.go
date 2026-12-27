@@ -108,6 +108,16 @@ func TestJobConfig_ValidateWithContext(T *testing.T) {
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
+	T.Run("rejects a lease shorter than the interval", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &JobConfig{Interval: config.Duration(time.Minute), LeaseTTL: config.Duration(59 * time.Second)}
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.LeaseTTL = cfg.Interval
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
+
 	T.Run("rejects a negative lease", func(t *testing.T) {
 		t.Parallel()
 

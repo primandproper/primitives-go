@@ -76,6 +76,13 @@ func TestErrorForCode(T *testing.T) {
 		test.Nil(t, ErrorForCode(ErrorCode("E999")))
 	})
 
+	T.Run("does not report a remote context error as the caller's own", func(t *testing.T) {
+		t.Parallel()
+
+		test.Nil(t, ErrorForCode(ErrRequestCanceled))
+		test.Nil(t, ErrorForCode(ErrRequestTimedOut))
+	})
+
 	T.Run("inverts the forward mapping for every code it claims", func(t *testing.T) {
 		t.Parallel()
 

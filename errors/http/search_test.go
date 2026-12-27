@@ -107,6 +107,7 @@ func TestSearchMappings(T *testing.T) {
 			vectorsearch.ErrNilDatabaseClient,
 			vectorsearch.ErrInvalidMetric,
 			vectorsearch.ErrInvalidDimension,
+			vectorsearch.ErrIndexMismatch,
 		} {
 			t.Run(err.Error(), func(t *testing.T) {
 				t.Parallel()

@@ -91,8 +91,8 @@ func Equal(r Rand) Jitter {
 
 // None returns the delay unchanged.
 //
-// It is what a UseJitter=false config selects, so that the presence of jitter
-// is a choice of strategy rather than a branch around one.
+// It is what the "none" setting in retry/config selects, so that the presence of
+// jitter is a choice of strategy rather than a branch around one.
 func None(d time.Duration) time.Duration { return d }
 
 // AtLeast floors a strategy's output.

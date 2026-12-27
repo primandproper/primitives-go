@@ -281,7 +281,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 		test.SliceLen(t, 1, cb.SucceededCalls())
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.SearchQueryKey: "test",
+			keys.SearchQueryLengthKey: len("test"),
 		})
 	})
 
@@ -690,4 +690,21 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
+}
+
+func TestNewIndexManager_NilCircuitBreaker(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+
+	// Construction itself asks the breaker, to check that the index exists.
+	im, err := NewIndexManager[example](t.Context(), &Config{Address: server.URL}, "test", nil)
+	must.NoError(t, err)
+
+	test.NoError(t, im.Index(t.Context(), "123", &example{ID: "123"}))
 }

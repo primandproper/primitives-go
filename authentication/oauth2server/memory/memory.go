@@ -468,6 +468,11 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 // Close releases nothing. The maps go when the Store does.
 func (s *Store) Close() error { return nil }
 
+// Shutdown is Close under the name a do container calls.
+func (s *Store) Shutdown(context.Context) error {
+	return s.Close()
+}
+
 // admit checks the pair an issue function returned before any of it is
 // written, so that a refusal leaves nothing behind. Callers hold the mutex.
 func (s *Store) admit(access *oauth2server.AccessToken, refresh *oauth2server.RefreshToken, now time.Time) error {

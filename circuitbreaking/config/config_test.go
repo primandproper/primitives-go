@@ -1,18 +1,17 @@
 package circuitbreakingcfg
 
 import (
-	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
 	"github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
-	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
-	circuit "github.com/rubyist/circuitbreaker"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/attribute"
@@ -66,6 +65,22 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
+	T.Run("with an error rate that is not a number", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{ErrorRate: math.NaN()}
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("with negative open duration", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{OpenDuration: config.Duration(-time.Second)}
+
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+
 	T.Run("with error rate exceeding max", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -89,8 +104,9 @@ func TestConfig_WithDefaults(T *testing.T) {
 		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, "UNKNOWN", cfg.Name)
-		test.EqOp(t, float64(100), cfg.ErrorRate)
+		test.EqOp(t, float64(50), cfg.ErrorRate)
 		test.EqOp(t, uint64(20), cfg.MinimumSampleThreshold)
+		test.EqOp(t, config.Duration(10*time.Second), cfg.OpenDuration)
 	})
 
 	T.Run("does not override set values", func(t *testing.T) {
@@ -100,11 +116,13 @@ func TestConfig_WithDefaults(T *testing.T) {
 			Name:                   "test",
 			ErrorRate:              50.0,
 			MinimumSampleThreshold: 500,
+			OpenDuration:           config.Duration(time.Minute),
 		}.WithDefaults()
 
 		test.EqOp(t, "test", cfg.Name)
 		test.EqOp(t, 50.0, cfg.ErrorRate)
 		test.EqOp(t, uint64(500), cfg.MinimumSampleThreshold)
+		test.EqOp(t, config.Duration(time.Minute), cfg.OpenDuration)
 	})
 
 	T.Run("leaves the receiver alone", func(t *testing.T) {
@@ -117,8 +135,9 @@ func TestConfig_WithDefaults(T *testing.T) {
 	})
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestNewCircuitBreaker_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
 	cfg := &Config{}
 
 	cb, err := NewCircuitBreaker(t.Context(), cfg)
@@ -128,9 +147,12 @@ func TestNewCircuitBreaker_LeavesTheConfigAlone(t *testing.T) {
 	test.EqOp(t, Config{}, *cfg)
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestNewCircuitBreakerFromConfig(T *testing.T) {
+	T.Parallel()
+
 	T.Run("standard", func(t *testing.T) {
+		t.Parallel()
+
 		cfg := &Config{}
 
 		ctx := t.Context()
@@ -141,6 +163,8 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	})
 
 	T.Run("with metric attributes", func(t *testing.T) {
+		t.Parallel()
+
 		cfg := &Config{}
 
 		ctx := t.Context()
@@ -153,6 +177,8 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	})
 
 	T.Run("with error providing first metric", func(t *testing.T) {
+		t.Parallel()
+
 		cfg := &Config{}
 
 		ctx := t.Context()
@@ -172,6 +198,8 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	})
 
 	T.Run("with error providing second metric", func(t *testing.T) {
+		t.Parallel()
+
 		cfg := &Config{}
 
 		ctx := t.Context()
@@ -197,6 +225,8 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	})
 
 	T.Run("with error providing third metric", func(t *testing.T) {
+		t.Parallel()
+
 		cfg := &Config{}
 
 		ctx := t.Context()
@@ -223,23 +253,31 @@ func TestNewCircuitBreakerFromConfig(T *testing.T) {
 	})
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestEnsureCircuitBreaker(T *testing.T) {
+	T.Parallel()
+
 	T.Run("with nil breaker", func(t *testing.T) {
+		t.Parallel()
+
 		actual := EnsureCircuitBreaker(nil)
 		test.NotNil(t, actual)
 	})
 
 	T.Run("with non-nil breaker", func(t *testing.T) {
+		t.Parallel()
+
 		var input circuitbreaking.CircuitBreaker = noop.NewCircuitBreaker()
 		actual := EnsureCircuitBreaker(input)
 		test.Eq(t, input, actual)
 	})
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestConfig_NewCircuitBreaker(T *testing.T) {
+	T.Parallel()
+
 	T.Run("with nil config", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		var cfg *Config
@@ -251,6 +289,8 @@ func TestConfig_NewCircuitBreaker(T *testing.T) {
 	// An invalid config used to yield a noop breaker and a nil error: protection
 	// that reads as wired and never trips.
 	T.Run("with invalid config", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{
@@ -264,6 +304,8 @@ func TestConfig_NewCircuitBreaker(T *testing.T) {
 	})
 
 	T.Run("with only an unset name still provides a real breaker", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		// Defaults are applied before validation, so an unset NAME defaults to
@@ -277,6 +319,8 @@ func TestConfig_NewCircuitBreaker(T *testing.T) {
 	})
 
 	T.Run("with nil metrics provider does not panic", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{Name: "cb"}
@@ -288,9 +332,12 @@ func TestConfig_NewCircuitBreaker(T *testing.T) {
 	})
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestBaseImplementation(T *testing.T) {
+	T.Parallel()
+
 	T.Run("Failed", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{
@@ -307,6 +354,8 @@ func TestBaseImplementation(T *testing.T) {
 	})
 
 	T.Run("Succeeded", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{
@@ -323,6 +372,8 @@ func TestBaseImplementation(T *testing.T) {
 	})
 
 	T.Run("CanProceed", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{
@@ -339,6 +390,8 @@ func TestBaseImplementation(T *testing.T) {
 	})
 
 	T.Run("CannotProceed", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		cfg := &Config{
@@ -355,74 +408,12 @@ func TestBaseImplementation(T *testing.T) {
 	})
 }
 
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
-func TestHandleCircuitBreakerEvents(T *testing.T) {
-	T.Run("handles all event types and exits on channel close", func(t *testing.T) {
-		ctx := t.Context()
-
-		i64Counter := &metricsmock.Int64CounterMock{
-			AddFunc: func(_ context.Context, _ int64, _ ...metric.AddOption) {},
-		}
-
-		mp := &metricsmock.ProviderMock{
-			NewInt64CounterFunc: func(counterName string, _ ...metric.Int64CounterOption) (metrics.Int64Counter, error) {
-				switch counterName {
-				case "failure", "reset", "broken":
-					return i64Counter, nil
-				}
-				t.Fatalf("unexpected NewInt64Counter call: %q", counterName)
-				return nil, nil
-			},
-		}
-
-		failure, err := mp.NewInt64Counter("failure")
-		test.NoError(t, err)
-		reset, err := mp.NewInt64Counter("reset")
-		test.NoError(t, err)
-		broken, err := mp.NewInt64Counter("broken")
-		test.NoError(t, err)
-
-		events := make(chan circuit.BreakerEvent, 4)
-		events <- circuit.BreakerTripped
-		events <- circuit.BreakerReset
-		events <- circuit.BreakerFail
-		events <- circuit.BreakerReady
-		close(events)
-
-		handleCircuitBreakerEvents(ctx, loggingnoop.NewLogger(), events, failure, reset, broken)
-
-		test.SliceLen(t, 3, mp.NewInt64CounterCalls())
-		test.SliceLen(t, 3, i64Counter.AddCalls())
-	})
-
-	T.Run("exits when the context is canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-
-		counter := &metricsmock.Int64CounterMock{AddFunc: func(_ context.Context, _ int64, _ ...metric.AddOption) {}}
-
-		// An open, never-closed channel: without the ctx check the goroutine would
-		// block on the range forever. Cancel, then join to prove it returns.
-		events := make(chan circuit.BreakerEvent)
-
-		done := make(chan struct{})
-		go func() {
-			handleCircuitBreakerEvents(ctx, loggingnoop.NewLogger(), events, counter, counter, counter)
-			close(done)
-		}()
-
-		cancel()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("handleCircuitBreakerEvents did not exit after context cancellation")
-		}
-	})
-}
-
-//nolint:paralleltest // race condition in the core circuit breaker library, I think?
 func TestCircuitBreaker_Integration(T *testing.T) {
+	T.Parallel()
+
 	T.Run("trips when the percentage error rate is exceeded", func(t *testing.T) {
+		t.Parallel()
+
 		ctx := t.Context()
 
 		// ErrorRate is a percentage: 50 means trip at a 50% error rate. Under the old
@@ -442,37 +433,6 @@ func TestCircuitBreaker_Integration(T *testing.T) {
 		cb.Failed()
 		cb.Failed()
 		test.True(t, cb.CannotProceed())
-	})
-
-	T.Run("standard", func(t *testing.T) {
-		t.SkipNow() // cannot run this with the race detector on
-
-		ctx := t.Context()
-
-		cfg := &Config{
-			Name:                   t.Name(),
-			ErrorRate:              1,
-			MinimumSampleThreshold: 1,
-		}
-
-		cb, err := NewCircuitBreaker(ctx, cfg)
-		test.NotNil(t, cb)
-		test.NoError(t, err)
-
-		test.True(t, cb.CanProceed())
-		cb.Failed()
-		test.True(t, cb.CannotProceed())
-		cb.Succeeded()
-		deadline := time.Now().Add(5 * time.Second)
-		var proceeded bool
-		for time.Now().Before(deadline) {
-			if cb.CanProceed() {
-				proceeded = true
-				break
-			}
-			time.Sleep(500 * time.Millisecond)
-		}
-		test.True(t, proceeded)
 	})
 }
 

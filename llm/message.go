@@ -39,8 +39,15 @@ const (
 	PartToolUse PartType = "tool_use"
 	// PartToolResult is the outcome of such a call, in Part.ToolResult.
 	PartToolResult PartType = "tool_result"
-	// PartThinking is the model's reasoning, in Part.Text.
+	// PartThinking is the model's reasoning, in Part.Text, with the provider's
+	// proof of it in Part.Signature. Text can be empty on a part that still
+	// carries a Signature: the model reasoned and the provider withheld the
+	// words. Such a part has to be replayed like any other.
 	PartThinking PartType = "thinking"
+	// PartRedactedThinking is reasoning the provider returned only in encrypted
+	// form, in Part.Signature. There is nothing in it to read; it exists to be
+	// replayed.
+	PartRedactedThinking PartType = "redacted_thinking"
 )
 
 // Part is one piece of a message's content. Type says which of the remaining
@@ -56,6 +63,11 @@ type Part struct {
 	ToolResult *ToolResult
 	Type       PartType
 	Text       string
+	// Signature is opaque provider data attached to PartThinking and
+	// PartRedactedThinking. A provider that verifies replayed reasoning
+	// (Anthropic) needs it back byte for byte, which appending a response's
+	// Content to the conversation does. It means nothing to any other provider.
+	Signature string
 }
 
 // Image is an image attached to a message. Exactly one of Data or URL carries
@@ -91,10 +103,9 @@ type ToolResult struct {
 	// Content is what the tool produced, as text. Structured results should be
 	// marshaled to JSON by the caller.
 	Content string
-	// IsError reports that the tool failed. The providers' normalized wire
-	// shape has no flag for this, so it is conveyed to the model by prefixing
-	// Content with "error: " — the model still learns the call failed, which is
-	// the point, but the transport is a convention rather than a field.
+	// IsError reports that the tool failed. Anthropic has a field for this.
+	// OpenAI has none, so there it is conveyed to the model by prefixing Content
+	// with "error: ".
 	IsError bool
 }
 

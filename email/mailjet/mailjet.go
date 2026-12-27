@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -49,7 +51,7 @@ type (
 )
 
 // NewMailjetEmailer returns a new Mailjet-backed Emailer.
-func NewMailjetEmailer(cfg *Config, client *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*Emailer, error) {
+func NewMailjetEmailer(cfg *Config, client *http.Client, opts ...Option) (*Emailer, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
@@ -94,21 +96,25 @@ func NewMailjetEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
 		client:         mj,
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(o.circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 	}
 
 	return e, nil
 }
 
 // SendEmail sends an email.
-func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
+
+	if err := details.Validate(); err != nil {
+		return nil, op.Error(err, "validating email")
+	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	if e.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
+		return nil, circuitbreaking.ErrCircuitBroken
 	}
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
@@ -127,25 +133,47 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 			},
 			Subject:  details.Subject,
 			HTMLPart: details.HTMLContent,
+			TextPart: details.TextContent,
 		},
 	}
 
-	if details.ReplyToAddress != "" {
+	if details.HasReplyTo() {
 		messagesInfo[0].ReplyTo = &mailjet.RecipientV31{
 			Email: details.ReplyToAddress,
 			Name:  details.ReplyToName,
 		}
 	}
 
-	if _, err := e.client.SendMailV31(&mailjet.MessagesV31{Info: messagesInfo}, mailjet.WithContext(ctx)); err != nil {
+	results, err := e.client.SendMailV31(&mailjet.MessagesV31{Info: messagesInfo}, mailjet.WithContext(ctx))
+	if err != nil {
 		// mailjet-apiv3-go formats the transport error into text, so a
 		// cancellation is only recognizable from ctx.
 		circuitbreaking.Report(e.circuitBreaker, platformerrors.Join(err, ctx.Err()))
 		e.errorCounter.Add(ctx, 1)
-		return op.Error(err, "sending email")
+		return nil, op.Error(err, "sending email")
 	}
+
+	messageID := sentMessageID(results)
+
+	op.Set("email.message_id", messageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)
-	return nil
+	return &email.Receipt{ProviderMessageID: messageID}, nil
+}
+
+// sentMessageID is the ID Mailjet assigned the one recipient of a send, in
+// decimal, or empty when the response named none. A send Mailjet accepted is not
+// failed for want of an ID: reporting it as an error would invite a second copy.
+func sentMessageID(results *mailjet.ResultsV31) string {
+	if results == nil || len(results.ResultsV31) == 0 || len(results.ResultsV31[0].To) == 0 {
+		return ""
+	}
+
+	id := results.ResultsV31[0].To[0].MessageID
+	if id == 0 {
+		return ""
+	}
+
+	return strconv.FormatInt(id, 10)
 }

@@ -59,11 +59,11 @@ type (
 	// MessageQueueConfig is used to indicate how the messaging provider should be configured.
 	MessageQueueConfig struct {
 		_        struct{}      `json:"-"            yaml:"-"`
-		Kafka    kafka.Config  `envPrefix:"KAFKA_"  json:"kafka,omitzero"     yaml:"kafka,omitempty"`
 		Provider provider      `env:"PROVIDER"      json:"provider,omitempty" yaml:"provider,omitempty"`
-		SQS      sqs.Config    `envPrefix:"SQS_"    json:"sqs,omitzero"       yaml:"sqs,omitempty"`
 		PubSub   pubsub.Config `envPrefix:"PUBSUB_" json:"pubSub,omitzero"    yaml:"pubSub,omitempty"`
 		Redis    redis.Config  `envPrefix:"REDIS_"  json:"redis,omitzero"     yaml:"redis,omitempty"`
+		Kafka    kafka.Config  `envPrefix:"KAFKA_"  json:"kafka,omitzero"     yaml:"kafka,omitempty"`
+		SQS      sqs.Config    `envPrefix:"SQS_"    json:"sqs,omitzero"       yaml:"sqs,omitempty"`
 	}
 
 	// Config is used to indicate how the messaging provider should be configured.
@@ -79,6 +79,22 @@ var (
 	_ validation.ValidatableWithContext = (*Config)(nil)
 	_ validation.ValidatableWithContext = (*MessageQueueConfig)(nil)
 )
+
+// WithDefaults returns a copy of c with the SQS block's defaults applied. The
+// other providers' blocks have none.
+func (c MessageQueueConfig) WithDefaults() MessageQueueConfig {
+	c.SQS = c.SQS.WithDefaults()
+
+	return c
+}
+
+// WithDefaults returns a copy of c with both halves' defaults applied.
+func (c Config) WithDefaults() Config {
+	c.Consumer = c.Consumer.WithDefaults()
+	c.Publisher = c.Publisher.WithDefaults()
+
+	return c
+}
 
 // ValidateWithContext validates a MessageQueueConfig struct.
 //
@@ -98,7 +114,8 @@ var (
 // it. The pointer sub-configs elsewhere in this module do not have the problem,
 // because dereferencing a **Config leaves a *Config.
 func (c *MessageQueueConfig) ValidateWithContext(ctx context.Context) error {
-	provider := cfgnorm.Provider(string(c.Provider))
+	resolved := c.WithDefaults()
+	provider := cfgnorm.Provider(string(resolved.Provider))
 
 	// selected returns a rule that validates sub, for the one provider that
 	// names it, and does nothing for the rest.
@@ -112,20 +129,20 @@ func (c *MessageQueueConfig) ValidateWithContext(ctx context.Context) error {
 		})
 	}
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.Provider, validation.Required, validation.By(func(any) error {
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
 			// Checked normalized, matching dispatch: validating the raw string
 			// rejected "Redis" and " kafka " while the factories built them.
 			if !slices.Contains(providers, provider) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "messagequeue provider %q", c.Provider)
+				return errors.Wrapf(errors.ErrUnknownProvider, "messagequeue provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&c.Redis, selected(string(ProviderRedis), &c.Redis)),
-		validation.Field(&c.SQS, selected(string(ProviderSQS), &c.SQS)),
-		validation.Field(&c.PubSub, selected(string(ProviderPubSub), &c.PubSub)),
-		validation.Field(&c.Kafka, selected(string(ProviderKafka), &c.Kafka)),
+		validation.Field(&resolved.Redis, selected(string(ProviderRedis), &resolved.Redis)),
+		validation.Field(&resolved.SQS, selected(string(ProviderSQS), &resolved.SQS)),
+		validation.Field(&resolved.PubSub, selected(string(ProviderPubSub), &resolved.PubSub)),
+		validation.Field(&resolved.Kafka, selected(string(ProviderKafka), &resolved.Kafka)),
 	)
 }
 
@@ -136,9 +153,11 @@ func (c *MessageQueueConfig) ValidateWithContext(ctx context.Context) error {
 // from not naming it, because it dereferences the field pointer before looking
 // for the pointer-receiver Validatable. A zero Config validated clean.
 func (c *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.Consumer, validation.By(func(any) error { return c.Consumer.ValidateWithContext(ctx) })),
-		validation.Field(&c.Publisher, validation.By(func(any) error { return c.Publisher.ValidateWithContext(ctx) })),
+	resolved := c.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Consumer, validation.By(func(any) error { return resolved.Consumer.ValidateWithContext(ctx) })),
+		validation.Field(&resolved.Publisher, validation.By(func(any) error { return resolved.Publisher.ValidateWithContext(ctx) })),
 	)
 }
 
@@ -157,34 +176,36 @@ func NewConsumerProvider(ctx context.Context, c *Config, opts ...Option) (messag
 		return nil, ErrNilConfig
 	}
 
-	provider, err := cfgnorm.SelectProvider(string(c.Consumer.Provider), providers, "messagequeue consumer provider")
+	resolved := c.WithDefaults()
+
+	provider, err := cfgnorm.SelectProvider(string(resolved.Consumer.Provider), providers, "messagequeue consumer provider")
 	if err != nil {
 		return nil, err
 	}
 
-	if err = c.Consumer.ValidateWithContext(ctx); err != nil {
+	if err = resolved.Consumer.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating messagequeue consumer config")
 	}
 
 	switch provider {
 	case string(ProviderRedis):
-		p, provErr := redis.NewRedisConsumerProvider(ctx, c.Consumer.Redis, redis.WithLogger(logger), redis.WithTracerProvider(tracerProvider), redis.WithMetricsProvider(metricsProvider))
+		p, provErr := redis.NewRedisConsumerProvider(ctx, resolved.Consumer.Redis, redis.WithLogger(logger), redis.WithTracerProvider(tracerProvider), redis.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
 
 		return p, nil
 	case string(ProviderSQS):
-		p, provErr := sqs.NewSQSConsumerProvider(ctx, c.Consumer.SQS, sqs.WithLogger(logger), sqs.WithTracerProvider(tracerProvider), sqs.WithMetricsProvider(metricsProvider))
+		p, provErr := sqs.NewSQSConsumerProvider(ctx, resolved.Consumer.SQS, sqs.WithLogger(logger), sqs.WithTracerProvider(tracerProvider), sqs.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
 
 		return p, nil
 	case string(ProviderKafka):
-		return kafka.NewKafkaConsumerProvider(c.Consumer.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
+		return kafka.NewKafkaConsumerProvider(resolved.Consumer.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
 	case string(ProviderPubSub):
-		p, provErr := pubsub.NewPubSubConsumerProvider(ctx, c.Consumer.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
+		p, provErr := pubsub.NewPubSubConsumerProvider(ctx, resolved.Consumer.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
@@ -193,7 +214,7 @@ func NewConsumerProvider(ctx context.Context, c *Config, opts ...Option) (messag
 	case string(ProviderNoop):
 		return noop.NewConsumerProvider(), nil
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "messagequeue consumer provider %q", c.Consumer.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "messagequeue consumer provider %q", resolved.Consumer.Provider)
 	}
 }
 
@@ -212,34 +233,36 @@ func NewPublisherProvider(ctx context.Context, c *Config, opts ...Option) (messa
 		return nil, ErrNilConfig
 	}
 
-	provider, err := cfgnorm.SelectProvider(string(c.Publisher.Provider), providers, "messagequeue publisher provider")
+	resolved := c.WithDefaults()
+
+	provider, err := cfgnorm.SelectProvider(string(resolved.Publisher.Provider), providers, "messagequeue publisher provider")
 	if err != nil {
 		return nil, err
 	}
 
-	if err = c.Publisher.ValidateWithContext(ctx); err != nil {
+	if err = resolved.Publisher.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating messagequeue publisher config")
 	}
 
 	switch provider {
 	case string(ProviderRedis):
-		p, provErr := redis.NewRedisPublisherProvider(ctx, c.Publisher.Redis, redis.WithLogger(logger), redis.WithTracerProvider(tracerProvider), redis.WithMetricsProvider(metricsProvider))
+		p, provErr := redis.NewRedisPublisherProvider(ctx, resolved.Publisher.Redis, redis.WithLogger(logger), redis.WithTracerProvider(tracerProvider), redis.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
 
 		return p, nil
 	case string(ProviderSQS):
-		p, provErr := sqs.NewSQSPublisherProvider(ctx, c.Publisher.SQS, sqs.WithLogger(logger), sqs.WithTracerProvider(tracerProvider), sqs.WithMetricsProvider(metricsProvider))
+		p, provErr := sqs.NewSQSPublisherProvider(ctx, resolved.Publisher.SQS, sqs.WithLogger(logger), sqs.WithTracerProvider(tracerProvider), sqs.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
 
 		return p, nil
 	case string(ProviderKafka):
-		return kafka.NewKafkaPublisherProvider(c.Publisher.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
+		return kafka.NewKafkaPublisherProvider(resolved.Publisher.Kafka, kafka.WithLogger(logger), kafka.WithTracerProvider(tracerProvider), kafka.WithMetricsProvider(metricsProvider)), nil
 	case string(ProviderPubSub):
-		p, provErr := pubsub.NewPubSubPublisherProvider(ctx, c.Publisher.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
+		p, provErr := pubsub.NewPubSubPublisherProvider(ctx, resolved.Publisher.PubSub, pubsub.WithLogger(logger), pubsub.WithTracerProvider(tracerProvider), pubsub.WithMetricsProvider(metricsProvider))
 		if provErr != nil {
 			return nil, provErr
 		}
@@ -248,6 +271,6 @@ func NewPublisherProvider(ctx context.Context, c *Config, opts ...Option) (messa
 	case string(ProviderNoop):
 		return noop.NewPublisherProvider(), nil
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "messagequeue publisher provider %q", c.Publisher.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "messagequeue publisher provider %q", resolved.Publisher.Provider)
 	}
 }

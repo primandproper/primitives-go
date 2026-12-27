@@ -54,13 +54,16 @@ failure. Here that includes CanUseFeature: the caveat in its documentation, that
 a provider answers false for a boolean flag it does not know, is true of PostHog
 and not of LaunchDarkly, which reports the missing flag as missing.
 
-# Close is mandatory
+# Shutdown is mandatory
 
 Each construction registers a uniquely-named provider in OpenFeature's
-process-global registry, and that registry has no removal API. Close detaches
+process-global registry, and that registry has no removal API. Shutdown detaches
 the registration by replacing it with the no-op provider and then closes the
 LaunchDarkly client. Skipping it leaks the client — and a service that rebuilds
 its flag manager on config reload leaks one per cycle, each still holding a
 LaunchDarkly connection, until the process exits.
+
+A do container calls Shutdown itself. Close is the same call without a context to
+bound it.
 */
 package launchdarkly

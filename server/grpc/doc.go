@@ -25,16 +25,28 @@ together and refuses one without the other: naming a certificate and forgetting
 the key is a configuration that looks like TLS and serves cleartext, and startup
 is the only place that is cheap to notice.
 
-When TLS is on it is TLS 1.2 or better, and no client certificate is requested
-— this is server authentication, not mutual TLS. A deployment needing mTLS needs
-its own credentials, not an option here.
+When TLS is on the floor is TLS 1.3: a client that cannot speak it fails the
+handshake. No client certificate is requested — this is server authentication,
+not mutual TLS. A deployment needing mTLS supplies its own credentials with
+WithServerOptions(grpc.Creds(...)), which replace any built from the config.
+
+A TLS-terminating load balancer in front of the server is itself the client, so
+it must speak TLS 1.3 to its backends. Config.AllowTLS12 lowers the floor to TLS
+1.2, with ECDHE AEAD cipher suites only, for one that cannot. The common case is
+an AWS Application Load Balancer, which offers its targets TLS 1.3 only if one of
+its HTTPS listeners uses a TLS 1.3 security policy; without that, its traffic and
+its HTTPS health checks both fail against the default floor.
 
 The key exchange is post-quantum wherever the client can manage it: the server
 offers the hybrid ML-KEM exchanges and crypto/tls prefers them, falling back to
 X25519 or P-256 for a client that has neither. A session with such a client can
-be recorded now and decrypted later; refusing it is a breaking change and waits
-for a major version. None of this says anything about the certificate, which is
-whatever the deployment supplies. server/http serves on the same policy.
+be recorded now and decrypted later. Config.RequirePostQuantumKeyExchange refuses
+that client instead, which suits a deployment that controls both ends. The
+hybrids are TLS 1.3 only, so setting it together with AllowTLS12 fails
+validation.
+
+None of this says anything about the certificate, which is whatever the
+deployment supplies. server/http serves on the same policy.
 
 A port of zero is not an error: it asks the OS for an ephemeral one, which is
 what a test wants.
@@ -82,6 +94,17 @@ build and cannot set: a caller dials with
 grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(n)) to match. A server
 raised alone just moves the ResourceExhausted back to where it was hardest to
 attribute.
+
+# One connection cannot open unbounded streams
+
+grpc-go sets no limit on the RPCs a single connection may have open. This package
+allows DefaultMaxConcurrentStreams. It also lets clients send keepalive pings as
+often as every DefaultKeepaliveMinTime, with or without an RPC in flight, and
+disconnects one that pings more often.
+
+WithServerOptions overrides either, and reaches every other grpc.ServerOption:
+connection age and idle limits, buffer sizes, transport credentials. Its options
+are applied after this package's own.
 
 # Serving from an http.Handler
 

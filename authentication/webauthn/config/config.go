@@ -74,6 +74,15 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // A deployment holding ceremony state in SQL calls webauthnsessionscfg.NewSessionStore
 // instead, which selects between that table and this store.
 //
+// ctx bounds construction only. The store owns the cache built here, and a caller
+// done with it must close it or a memory cache's sweep never stops.
+// webauthn.SessionStore has no Close, since a SQL-backed store has nothing to
+// release, but what this returns always satisfies io.Closer:
+//
+//	if closer, ok := store.(io.Closer); ok {
+//		err = closer.Close()
+//	}
+//
 // The refusal lives here and deliberately not in ValidateWithContext. The
 // domain half embeds this Config with no env tag, so one PROVIDER populates
 // both Provider fields — and its own validator runs this one first. A rule
@@ -129,11 +138,12 @@ func newSessionStore(
 	// webauthn.SessionStore on the error path — a value that passes a caller's
 	// nil check and panics on the first Save.
 	store, err := webauthncache.NewSessionStore(c, append([]webauthncache.Option{
+		webauthncache.WithOwnedCache(),
 		webauthncache.WithLogger(o.logger),
 		webauthncache.WithTracerProvider(o.tracerProvider),
 	}, o.cacheStore...)...)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.Close())
 	}
 
 	return store, nil

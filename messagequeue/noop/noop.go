@@ -5,10 +5,10 @@
 // without a queue behind any of them.
 //
 // Consume keeps the messagequeue.Consumer contract: it runs until ctx is done.
-// There is nothing to poll, so it blocks on the context and nothing else — no
-// handler is ever invoked and nothing is ever sent on errs — but a service that
-// blocks on Consume as its run loop serves until it is cancelled, exactly as it
-// would with a real broker, rather than exiting at startup.
+// There is nothing to poll, so it blocks until the context ends or Close is
+// called, and no handler is ever invoked. A service that blocks on Consume as its
+// run loop therefore serves until it is cancelled, exactly as it would with a
+// real broker, rather than exiting at startup.
 //
 // messagequeue/config builds either provider for the "noop" provider name,
 // which has to be given.
@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/consuming"
 )
 
 var (
@@ -36,6 +37,13 @@ func NewPublisherProvider() *PublisherProvider {
 }
 
 func (n *PublisherProvider) Close() {}
+
+// Shutdown is Close under the name a do container calls.
+func (n *PublisherProvider) Shutdown(context.Context) error {
+	n.Close()
+
+	return nil
+}
 
 func (n *PublisherProvider) Ping(context.Context) error { return nil }
 
@@ -69,26 +77,45 @@ func NewConsumerProvider() *ConsumerProvider {
 
 func (n *ConsumerProvider) Close() {}
 
-func (n *ConsumerProvider) NewConsumer(context.Context, string, messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+// Shutdown is Close under the name a do container calls.
+func (n *ConsumerProvider) Shutdown(context.Context) error {
+	n.Close()
+
+	return nil
+}
+
+func (n *ConsumerProvider) NewConsumer(context.Context, string, messagequeue.Handler, ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 	return NewConsumer(), nil
 }
 
-// Consumer is the no-op messagequeue.Consumer.
-type Consumer struct{}
+// Consumer is the no-op messagequeue.Consumer. Build one with NewConsumer: the
+// zero value panics when used.
+type Consumer struct {
+	lifecycle *consuming.Lifecycle
+}
 
 // NewConsumer returns a no-op Consumer.
 func NewConsumer() *Consumer {
-	return &Consumer{}
+	return &Consumer{lifecycle: consuming.NewLifecycle(nil, nil)}
 }
 
-// Consume blocks until ctx is done, which is the messagequeue.Consumer
-// contract. It has nothing to poll, so blocking on the context is all it does:
-// the handler is never called and errs is never written to.
+// Consume blocks until ctx is done or Close is called, which is the
+// messagequeue.Consumer contract, and returns which it was. It has nothing to
+// poll, so the handler is never called.
 //
 // It matters that it blocks rather than returning. A service whose run loop is
 // Consume treats a return as "the consumer stopped", so a noop that returned
 // immediately took the process down at startup — with no error to explain it,
 // because there was no error.
-func (n *Consumer) Consume(ctx context.Context, _ chan<- error) {
-	<-ctx.Done()
+func (n *Consumer) Consume(ctx context.Context) error {
+	return n.lifecycle.Run(ctx, func(ctx context.Context) error {
+		<-ctx.Done()
+
+		return ctx.Err()
+	})
+}
+
+// Close ends Consume.
+func (n *Consumer) Close(ctx context.Context) error {
+	return n.lifecycle.Close(ctx)
 }

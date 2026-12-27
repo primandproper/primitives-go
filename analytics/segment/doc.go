@@ -20,11 +20,13 @@ package records from the client's Failure callback — which names the message
 and its ID, and omits its properties and traits, since those are the caller's
 data rather than this service's.
 
-Close is therefore the final flush, and its error is the last chance anyone has
+Shutdown is therefore the final flush, and its error is the last chance anyone has
 to learn that buffered events did not arrive. A process that exits without it
-drops whatever was still buffered.
+drops whatever was still buffered. A do container calls it itself, and Close is
+the same call. It waits no longer than its context allows, and an error matching
+the context's means events may still have been in the buffer.
 
-The circuit breaker is a required constructor argument and is driven from those
+The circuit breaker is a constructor argument, a nil one never opens, and it is driven from those
 delivery callbacks rather than from the enqueue, so it reflects whether Segment
 is accepting events rather than whether the buffer accepted them. While it is
 open, every call returns circuitbreaking.ErrCircuitBroken without enqueueing.

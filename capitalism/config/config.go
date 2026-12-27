@@ -1,19 +1,23 @@
-// Package capitalismcfg builds both halves of the payments seam from one
-// configuration — a capitalism.PaymentManager and a capitalism.UsageReporter —
-// over Stripe, RevenueCat, or the noop provider.
+// Package capitalismcfg builds the payments seam from one configuration — a
+// capitalism.PaymentManager, a capitalism.WebhookHandler and a
+// capitalism.UsageReporter — over Stripe, RevenueCat, or the noop provider.
 //
-// The two constructors share a validation path, so a deployment cannot build a
+// The constructors share a validation path, so a deployment cannot build a
 // payment manager against a config the usage reporter would have rejected.
 // Naming the noop provider is what makes "meter everything, bill nothing" a
 // supported deployment; reaching it by leaving Provider unset is not, because a
 // manager that accepts every charge and moves no money looks like a working one.
 //
-// Not every provider serves both halves. RevenueCat prices whole subscriptions
-// through the mobile stores and has no metered usage API, so selecting it
-// builds a payment manager and refuses a usage reporter with
-// revenuecat.ErrUsageReportingUnsupported — refuses, rather than
-// quietly handing back the noop one, because a worker that flushes usage into
-// nothing looks exactly like a worker that is billing.
+// Not every provider serves all three. RevenueCat prices whole subscriptions
+// through the mobile stores and has neither a server-side purchase API nor a
+// metered usage one, so selecting it builds a webhook handler, refuses a payment
+// manager with revenuecat.ErrOutboundUnsupported, and refuses a usage reporter
+// with revenuecat.ErrUsageReportingUnsupported — refuses, rather than quietly
+// handing back the noop one, because a worker that flushes usage into nothing
+// looks exactly like a worker that is billing.
+//
+// A Stripe config missing the credential for the direction asked for is refused
+// at construction too, since what it built could do nothing.
 package capitalismcfg
 
 import (
@@ -34,8 +38,8 @@ const (
 	// StripeProvider is the key that indicates Stripe should be used for payments.
 	StripeProvider = "stripe"
 	// RevenueCatProvider is the key that indicates RevenueCat should be used for
-	// payments. It builds an inbound-only payment manager — mobile store
-	// purchases are made on the device — and no usage reporter.
+	// payments. It builds only a webhook handler — mobile store purchases are
+	// made on the device — and no payment manager or usage reporter.
 	RevenueCatProvider = "revenuecat"
 	// NoopProvider charges nothing and reports no usage. It must be selected
 	// deliberately — an unset or typo'd provider is an error, because a payment
@@ -57,8 +61,8 @@ type (
 	}
 )
 
-// providers are every provider this package implements. Validation and both
-// constructors read it.
+// providers are every provider this package implements. Validation and every
+// constructor read it.
 var providers = []string{StripeProvider, RevenueCatProvider, NoopProvider}
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -78,7 +82,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
 			// Checked normalized, matching dispatch: validating the raw string
-			// rejected "Stripe" and " stripe " while both constructors built them.
+			// rejected "Stripe" and " stripe " while the constructors built them.
 			if !slices.Contains(providers, provider) {
 				return errors.Wrapf(errors.ErrUnknownProvider, "payments provider %q", cfg.Provider)
 			}
@@ -90,7 +94,7 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	)
 }
 
-// prepare validates cfg, shared by both constructors so that building a payment
+// prepare validates cfg, shared by the constructors so that building a payment
 // manager cannot succeed against a config the usage reporter would reject.
 //
 // It returns the normalized provider, which is what the callers dispatch on.
@@ -112,12 +116,11 @@ func prepare(ctx context.Context, cfg *Config) (string, error) {
 }
 
 // NewPaymentManager provides a capitalism.PaymentManager implementation based on the
-// config.
+// config, for the outbound calls. NewWebhookHandler builds the inbound half.
 //
-// It takes no event handler. A verified delivery comes back from
-// PaymentManager.HandleEventWebhook as a capitalism.Event, so a consumer acting on webhooks
-// names nothing from capitalism/stripe — which is the point of the inbound vocabulary, and
-// was not true while the callback had to be typed on the provider subpackage.
+// RevenueCat has no outbound calls, and is refused with revenuecat.ErrOutboundUnsupported.
+// Stripe needs an API key to make them, and is refused with stripe.ErrAPIKeyNotConfigured
+// without one.
 //
 // Each provider is built into a variable and returned only once its error is
 // known to be nil. The provider constructors return their own concrete types,
@@ -126,7 +129,6 @@ func prepare(ctx context.Context, cfg *Config) (string, error) {
 // nil would find a manager that panics on first use.
 func NewPaymentManager(ctx context.Context, cfg *Config, opts ...Option) (capitalism.PaymentManager, error) {
 	o := newOptions(opts)
-	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
 	provider, err := prepare(ctx, cfg)
 	if err != nil {
@@ -135,6 +137,10 @@ func NewPaymentManager(ctx context.Context, cfg *Config, opts ...Option) (capita
 
 	switch provider {
 	case StripeProvider:
+		if cfg.Stripe.APIKey == "" {
+			return nil, errors.Wrap(stripe.ErrAPIKeyNotConfigured, "building payment manager")
+		}
+
 		m, managerErr := stripe.NewPaymentManager(cfg.Stripe, o.stripeOptions()...)
 		if managerErr != nil {
 			return nil, managerErr
@@ -142,12 +148,54 @@ func NewPaymentManager(ctx context.Context, cfg *Config, opts ...Option) (capita
 
 		return m, nil
 	case RevenueCatProvider:
-		m, managerErr := revenuecat.NewPaymentManager(cfg.RevenueCat, revenuecat.WithLogger(logger), revenuecat.WithTracerProvider(tracerProvider), revenuecat.WithMetricsProvider(metricsProvider))
-		if managerErr != nil {
-			return nil, managerErr
+		return nil, errors.Wrap(revenuecat.ErrOutboundUnsupported, "building payment manager")
+	case NoopProvider:
+		return noop.NewPaymentManager(), nil
+	default:
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "payments provider %q", cfg.Provider)
+	}
+}
+
+// NewWebhookHandler provides a capitalism.WebhookHandler implementation based on the
+// config, for the provider's inbound webhooks. NewPaymentManager builds the outbound half.
+//
+// It takes no event handler. A verified delivery comes back from
+// WebhookHandler.HandleEventWebhook as a capitalism.Event, so a consumer acting on webhooks
+// names nothing from capitalism/stripe — which is the point of the inbound vocabulary, and
+// was not true while the callback had to be typed on the provider subpackage.
+//
+// Stripe needs a webhook secret to verify a delivery, and is refused with
+// stripe.ErrWebhookSecretNotConfigured without one.
+//
+// Each provider is built into a variable and returned only once its error is known to be
+// nil, for the reason NewPaymentManager gives.
+func NewWebhookHandler(ctx context.Context, cfg *Config, opts ...Option) (capitalism.WebhookHandler, error) {
+	o := newOptions(opts)
+
+	provider, err := prepare(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	switch provider {
+	case StripeProvider:
+		if cfg.Stripe.WebhookSecret == "" {
+			return nil, errors.Wrap(stripe.ErrWebhookSecretNotConfigured, "building webhook handler")
 		}
 
-		return m, nil
+		h, handlerErr := stripe.NewPaymentManager(cfg.Stripe, o.stripeOptions()...)
+		if handlerErr != nil {
+			return nil, handlerErr
+		}
+
+		return h, nil
+	case RevenueCatProvider:
+		h, handlerErr := revenuecat.NewWebhookHandler(cfg.RevenueCat, revenuecat.WithLogger(o.logger), revenuecat.WithTracerProvider(o.tracerProvider), revenuecat.WithMetricsProvider(o.metricsProvider))
+		if handlerErr != nil {
+			return nil, handlerErr
+		}
+
+		return h, nil
 	case NoopProvider:
 		return noop.NewPaymentManager(), nil
 	default:
@@ -184,8 +232,8 @@ func NewUsageReporter(ctx context.Context, cfg *Config, opts ...Option) (capital
 		// reporting into a reporter that discards everything is indistinguishable
 		// from one that is billing — right up until somebody reconciles the books.
 		//
-		// Under the provider's own usage sentinel rather than the one its outbound
-		// PaymentManager methods report: those refuse because the store owns the
+		// Under the provider's own usage sentinel rather than the one
+		// NewPaymentManager reports: that refuses because the store owns the
 		// purchase, and this refuses because the model does not meter. A caller
 		// matching on either gets the message that describes what it asked for.
 		return nil, errors.Wrap(revenuecat.ErrUsageReportingUnsupported, "reporting usage")

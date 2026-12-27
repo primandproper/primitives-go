@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
 	"github.com/primandproper/primitives-go/v3/database/postgres/pgretry"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
@@ -65,12 +66,13 @@ type PgxAccess interface {
 // Client is the primary database querying client.
 type Client struct {
 	o11y      observability.Observer
-	timeFunc  func() time.Time
 	config    database.ClientConfig
+	timeFunc  func() time.Time
 	readPool  *pgxpool.Pool
 	writePool *pgxpool.Pool
 	readDB    *sql.DB
 	writeDB   *sql.DB
+	closing   teardown.Once
 }
 
 var (
@@ -85,8 +87,8 @@ var (
 // the PgxAccess capability) and derives its database/sql handle from that pool, so
 // both surfaces share one set of connections. The database/sql layer keeps its
 // otelsql instrumentation; if a metrics provider is supplied via
-// WithMetricsProvider, the driver emits SQL latency and other db.sql.* metrics
-// (e.g. db_sql_latency_milliseconds_bucket in Prometheus).
+// WithMetricsProvider, the driver emits the db.client.operation.duration
+// histogram, in seconds, and the db.sql.connection.* pool metrics.
 //
 // Both surfaces are traced through the provider given to WithTracerProvider, and
 // each statement is spanned once: otelsql spans what the database/sql handles
@@ -115,7 +117,7 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
 	logQueries := cfg.GetLogQueries()
 	if !logQueries {
@@ -342,6 +344,17 @@ func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) er
 // connection is returned, so a connection leaked by a caller (an unclosed Rows,
 // an unreleased native Acquire) will hang Close rather than be abandoned.
 func (q *Client) Close() error {
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, q.close)
+}
+
+func (q *Client) close() error {
 	errs := sqlclient.Close(q.o11y, q.readDB, q.writeDB)
 
 	// Pools are nil on clients constructed directly around a plain *sql.DB (tests);

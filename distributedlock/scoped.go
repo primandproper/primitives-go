@@ -13,6 +13,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/panicking"
 	"github.com/primandproper/primitives-go/v3/retry"
 )
 
@@ -33,6 +34,11 @@ const (
 	// against reduced load on the underlying store.
 	DefaultScopedMaxPollInterval = time.Second
 
+	// autoRefreshDivisor is the share of the TTL WithAutoRefresh waits between
+	// refreshes. A third leaves room for one refresh to fail and the next to
+	// succeed before the lock lapses.
+	autoRefreshDivisor = 3
+
 	// scopedServiceName names the adapter's spans, logger, and metrics. It is
 	// deliberately provider-agnostic: a dashboard built on scoped_lock_* works
 	// whether the wrapped Locker is redis or memory.
@@ -52,6 +58,9 @@ type ScopedLocker interface {
 	// WithLock blocks until the lock named key is acquired (or ctx is done),
 	// runs fn while holding it, and releases on return. fn's error is
 	// returned to the caller.
+	//
+	// fn's context carries the held lock's fencing token, which
+	// TokenFromContext reads. The same holds for TryWithLock.
 	WithLock(ctx context.Context, key string, fn func(ctx context.Context) error) error
 	// TryWithLock never waits: if the lock is currently held elsewhere it
 	// returns (false, nil) without running fn. Otherwise it runs fn under the
@@ -65,14 +74,34 @@ type ScopedLocker interface {
 type ScopedOption func(*PollingScopedLocker)
 
 // WithScopedLockTTL sets the TTL the adapter passes to Acquire. The TTL must
-// comfortably exceed fn's worst-case duration: if the underlying lock expires
-// while fn is still running, mutual exclusion is no longer guaranteed, and the
-// implicit release will surface ErrLockNotHeld in the returned error — and
+// comfortably exceed fn's worst-case duration unless WithAutoRefresh is set: if
+// the underlying lock expires while fn is still running, mutual exclusion is no
+// longer guaranteed, and the implicit release will surface ErrLockNotHeld in the returned error — and
 // increment the scoped_lock_release_failures counter, which is the signal to
 // alert on.
 func WithScopedLockTTL(ttl time.Duration) ScopedOption {
 	return func(s *PollingScopedLocker) {
 		s.ttl = ttl
+	}
+}
+
+// WithAutoRefresh keeps the lock alive for as long as fn runs: a watchdog
+// refreshes it at a third of the TTL, so the TTL bounds how long a crashed
+// holder blocks others rather than how long fn may take.
+//
+// When the lock is lost, the context fn runs under is canceled with a cause
+// satisfying errors.Is(context.Cause(ctx), ErrLockLost), and WithLock and
+// TryWithLock return an error that satisfies it too, whatever fn returned. The
+// lock counts as lost when a refresh reports ErrLockNotHeld, or when no refresh
+// has succeeded for a full TTL, since by then the store may have given the key
+// to somebody else. Any other refresh failure is retried until then.
+//
+// Refreshing continues after the caller's own context is canceled, until fn
+// returns, so fn's cleanup still runs under the lock. When fn returns, WithLock
+// waits for a refresh already in flight before releasing.
+func WithAutoRefresh() ScopedOption {
+	return func(s *PollingScopedLocker) {
+		s.autoRefresh = true
 	}
 }
 
@@ -186,6 +215,7 @@ type PollingScopedLocker struct {
 	pollInterval    time.Duration
 	maxPollInterval time.Duration
 	pollBackoff     float64
+	autoRefresh     bool
 }
 
 // grow advances the contended wait toward maxPollInterval. It is computed
@@ -282,6 +312,9 @@ func NewScopedLocker(locker Locker, opts ...ScopedOption) (*PollingScopedLocker,
 		return nil, platformerrors.Newf("scoped poll backoff factor must be at least 1, got %v", s.pollBackoff)
 	case s.maxPollInterval < s.pollInterval:
 		return nil, platformerrors.Newf("scoped max poll interval (%s) must be at least the poll interval (%s)", s.maxPollInterval, s.pollInterval)
+	case s.autoRefresh && s.ttl < autoRefreshDivisor:
+		// A third of it is no interval at all, so the watchdog would spin.
+		return nil, platformerrors.Wrapf(ErrInvalidTTL, "scoped lock TTL %s is too short to refresh automatically", s.ttl)
 	}
 
 	return s, nil
@@ -307,6 +340,7 @@ func (s *PollingScopedLocker) WithLock(ctx context.Context, key string, fn func(
 	var polls int
 	wait := s.pollInterval
 	for {
+		leasedAt := s.clock.Now()
 		held, err := s.locker.Acquire(ctx, key, s.ttl)
 		if err == nil {
 			if polls > 0 {
@@ -316,7 +350,7 @@ func (s *PollingScopedLocker) WithLock(ctx context.Context, key string, fn func(
 			recordWait()
 			s.acquireCounter.Add(ctx, 1)
 
-			return s.run(ctx, op, held, fn)
+			return s.run(ctx, op, held, leasedAt, fn)
 		}
 		if !stderrors.Is(err, ErrLockNotAcquired) {
 			s.errCounter.Add(ctx, 1)
@@ -348,6 +382,7 @@ func (s *PollingScopedLocker) TryWithLock(ctx context.Context, key string, fn fu
 
 	defer op.Time(ctx, s.clock, s.latencyHist)()
 
+	leasedAt := s.clock.Now()
 	held, err := s.locker.Acquire(ctx, key, s.ttl)
 	if stderrors.Is(err, ErrLockNotAcquired) {
 		s.contendCounter.Add(ctx, 1)
@@ -362,7 +397,7 @@ func (s *PollingScopedLocker) TryWithLock(ctx context.Context, key string, fn fu
 
 	s.acquireCounter.Add(ctx, 1)
 
-	return true, s.run(ctx, op, held, fn)
+	return true, s.run(ctx, op, held, leasedAt, fn)
 }
 
 // run executes fn and releases held afterward, panics included. The release
@@ -375,7 +410,10 @@ func (s *PollingScopedLocker) TryWithLock(ctx context.Context, key string, fn fu
 // attached to the span, and counted separately from acquisition errors rather
 // than only being folded into the returned error, which a caller may never
 // inspect.
-func (s *PollingScopedLocker) run(ctx context.Context, op observability.Operation, held Lock, fn func(ctx context.Context) error) (err error) {
+//
+// leasedAt is when the acquisition was sent, which is the earliest the lock's
+// TTL can have started.
+func (s *PollingScopedLocker) run(ctx context.Context, op observability.Operation, held Lock, leasedAt time.Time, fn func(ctx context.Context) error) (err error) {
 	defer func() {
 		releaseErr := held.Release(context.WithoutCancel(ctx))
 		if releaseErr == nil {
@@ -392,5 +430,93 @@ func (s *PollingScopedLocker) run(ctx context.Context, op observability.Operatio
 		err = platformerrors.Join(err, platformerrors.Wrap(releaseErr, "releasing scoped lock"))
 	}()
 
+	ctx = ContextWithToken(ctx, held.Token())
+
+	if s.autoRefresh {
+		return s.runRefreshed(ctx, op, held, leasedAt, fn)
+	}
+
 	return fn(ctx)
+}
+
+// runRefreshed executes fn with a watchdog refreshing held alongside it.
+//
+// Lock handles are not goroutine-safe, so held is handed over rather than
+// shared: the watchdog has it from here until the deferred receive below, which
+// also runs when fn panics, and only then does run release it.
+func (s *PollingScopedLocker) runRefreshed(ctx context.Context, op observability.Operation, held Lock, leasedAt time.Time, fn func(ctx context.Context) error) (err error) {
+	fnCtx, cancelFn := context.WithCancelCause(ctx)
+	watchCtx, stopWatching := context.WithCancel(context.WithoutCancel(ctx))
+
+	watched := make(chan error, 1)
+	go func() {
+		lossErr := s.keepRefreshed(watchCtx, op, held, leasedAt)
+		if lossErr != nil {
+			cancelFn(lossErr)
+		}
+		watched <- lossErr
+	}()
+
+	defer func() {
+		stopWatching()
+		lossErr := <-watched
+		cancelFn(nil)
+
+		if lossErr != nil {
+			op.Acknowledge(lossErr, "scoped lock lost while fn was running")
+			err = platformerrors.Join(err, lossErr)
+		}
+	}()
+
+	return fn(fnCtx)
+}
+
+// keepRefreshed refreshes held until ctx is done, returning nil, or until the
+// lock is lost, returning an error that satisfies ErrLockLost.
+func (s *PollingScopedLocker) keepRefreshed(ctx context.Context, op observability.Operation, held Lock, leasedAt time.Time) error {
+	interval := s.ttl / autoRefreshDivisor
+	expires := leasedAt.Add(s.ttl)
+
+	var refreshErr error
+	for {
+		remaining := expires.Sub(s.clock.Now())
+		if remaining <= 0 {
+			return platformerrors.Join(ErrLockLost, platformerrors.Wrap(refreshErr, "no refresh succeeded within the lock's TTL"))
+		}
+
+		if s.clock.Sleep(ctx, min(interval, remaining)) != nil {
+			return nil //nolint:nilerr // Sleep only fails once ctx is done, which means fn returned with the lock still held
+		}
+
+		startedAt := s.clock.Now()
+		remaining = expires.Sub(startedAt)
+		if remaining <= 0 {
+			continue
+		}
+
+		refreshErr = s.refresh(ctx, held, min(interval, remaining))
+		switch {
+		case refreshErr == nil:
+			expires = startedAt.Add(s.ttl)
+		case stderrors.Is(refreshErr, ErrLockNotHeld):
+			return platformerrors.Join(ErrLockLost, refreshErr)
+		default:
+			op.Acknowledge(refreshErr, "refreshing scoped lock")
+		}
+	}
+}
+
+// refresh extends held once, giving up after timeout.
+//
+// It ignores ctx's cancellation, which only means fn has returned. Interrupting
+// a refresh on the wire can cost the connection the lock lives on, which would
+// turn a clean finish into a lost lock. A panicking Lock is contained because on
+// this goroutine it would take the process down.
+func (s *PollingScopedLocker) refresh(ctx context.Context, held Lock, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	return panicking.Contain(func() error {
+		return held.Refresh(ctx, s.ttl)
+	})
 }

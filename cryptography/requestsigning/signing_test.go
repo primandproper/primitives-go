@@ -308,7 +308,7 @@ func mustSuffix(t *testing.T, signature string) string {
 	return ",s=" + suffix
 }
 
-func TestSigningPayload(T *testing.T) {
+func TestSigningPayloadV1(T *testing.T) {
 	T.Parallel()
 
 	// Pinned literally, because this is the wire contract every counterparty
@@ -319,7 +319,7 @@ func TestSigningPayload(T *testing.T) {
 
 		test.EqOp(t,
 			`v1.1753900000.{"id":"abc","amount":42}`,
-			string(signingPayload(SchemeV1, 1753900000, testBody)),
+			string(signingPayloadV1(1753900000, testBody)),
 		)
 	})
 }

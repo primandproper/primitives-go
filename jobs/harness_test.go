@@ -11,8 +11,6 @@ import (
 	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	messagequeuemock "github.com/primandproper/primitives-go/v3/messagequeue/mock"
-	"github.com/primandproper/primitives-go/v3/observability/logging"
-	lognoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
@@ -34,18 +32,22 @@ const waitFor = 10 * time.Second
 // and the Pool's own handler is whatever it registered at construction.
 type fakeQueue struct {
 	provider messagequeue.ConsumerProvider
+	consumer *messagequeuemock.ConsumerMock
 	messages chan []byte
 	stopped  chan struct{}
 
-	// transportErrs carries what the broker reports as a transport-level
-	// failure, which is a different channel from a handler error: the Pool
-	// hands messages off before running them, so nothing a handler does ever
-	// reaches the consumer's error channel.
-	transportErrs chan error
+	// unsettled carries what the broker reports when it would not acknowledge a
+	// message, which reaches the Pool through its error handler. A Handler's own
+	// error never does: the Pool hands messages off before running them.
+	unsettled chan error
 
-	handler messagequeue.ConsumerFunc
+	// failure makes Consume return by itself, as it does when the broker refuses
+	// the subscription.
+	failure chan error
+
+	handler messagequeue.Handler
+	options *messagequeue.ConsumerOptions
 	errs    []error
-	atStop  []error
 	mu      sync.Mutex
 }
 
@@ -53,31 +55,30 @@ type fakeQueue struct {
 // mirroring what every real implementation in messagequeue does.
 func newFakeQueue() *fakeQueue {
 	q := &fakeQueue{
-		messages:      make(chan []byte, 64),
-		transportErrs: make(chan error),
-		stopped:       make(chan struct{}),
+		messages:  make(chan []byte, 64),
+		unsettled: make(chan error),
+		failure:   make(chan error, 1),
+		stopped:   make(chan struct{}),
 	}
 
-	consumer := &messagequeuemock.ConsumerMock{
-		ConsumeFunc: func(ctx context.Context, errs chan<- error) {
+	q.consumer = &messagequeuemock.ConsumerMock{
+		CloseFunc: func(context.Context) error { return nil },
+		ConsumeFunc: func(ctx context.Context) error {
 			defer close(q.stopped)
 
 			for {
 				select {
 				case <-ctx.Done():
-					q.flushErrorsAtStop(errs)
-
-					return
-				case err := <-q.transportErrs:
-					errs <- err
-				case msg := <-q.messages:
+					return ctx.Err()
+				case err := <-q.failure:
+					return err
+				case err := <-q.unsettled:
+					q.options.ErrorHandler(ctx, messagequeue.Message{}, err)
+				case body := <-q.messages:
+					msg := messagequeue.Message{Body: body}
 					if err := q.handlerFunc()(ctx, msg); err != nil {
 						q.recordErr(err)
-
-						select {
-						case errs <- err:
-						default:
-						}
+						q.options.ErrorHandler(ctx, msg, err)
 					}
 				}
 			}
@@ -86,19 +87,25 @@ func newFakeQueue() *fakeQueue {
 
 	q.provider = &messagequeuemock.ConsumerProviderMock{
 		CloseFunc: func() {},
-		NewConsumerFunc: func(_ context.Context, _ string, handlerFunc messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+		NewConsumerFunc: func(_ context.Context, _ string, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
+			options, err := messagequeue.NewConsumerOptions(opts...)
+			if err != nil {
+				return nil, err
+			}
+
 			q.mu.Lock()
 			defer q.mu.Unlock()
-			q.handler = handlerFunc
+			q.handler = handler
+			q.options = options
 
-			return consumer, nil
+			return q.consumer, nil
 		},
 	}
 
 	return q
 }
 
-func (q *fakeQueue) handlerFunc() messagequeue.ConsumerFunc {
+func (q *fakeQueue) handlerFunc() messagequeue.Handler {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -127,36 +134,10 @@ func (q *fakeQueue) publish(payloads ...string) {
 	}
 }
 
-// reportTransportError makes the broker surface err on the consumer's error
-// channel while the Pool is still running, and returns once the consumer has
-// forwarded it.
-func (q *fakeQueue) reportTransportError(err error) {
-	q.transportErrs <- err
-}
-
-// stageErrorsAtStop arranges for errs to be pushed onto the consumer's error
-// channel immediately before Consume returns. That is the only way to leave
-// errors buffered for the drain the Pool runs after Consume has finished —
-// reporting them any earlier lets the drain take them while it is still in its
-// steady-state loop.
-func (q *fakeQueue) stageErrorsAtStop(errs ...error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.atStop = append(q.atStop, errs...)
-}
-
-// flushErrorsAtStop pushes the staged errors without blocking, so a test that
-// stages more than the channel holds cannot wedge the consumer.
-func (q *fakeQueue) flushErrorsAtStop(errs chan<- error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	for _, err := range q.atStop {
-		select {
-		case errs <- err:
-		default:
-		}
-	}
+// reportUnsettled makes the consumer report a message it could not acknowledge
+// while the Pool is still running, and returns once the consumer has it.
+func (q *fakeQueue) reportUnsettled(err error) {
+	q.unsettled <- err
 }
 
 // counterSpy is a metrics.Provider that totals Int64Counter increments by
@@ -236,61 +217,6 @@ func failingInstruments(failOn string) metrics.Provider {
 			return fallback.NewFloat64Histogram(name, options...)
 		},
 	}
-}
-
-// gatedLogger blocks inside Error until the test opens its gate, and keeps what
-// it was asked to log. It exists so a test can hold the Pool's consumer-error
-// drain mid-report while the consumer finishes — which is the only way to leave
-// errors buffered for the drain the Pool runs once Consume has returned, rather
-// than racing the steady-state drain for them.
-//
-// The With* methods return the same logger, because the Pool names and
-// decorates its logger before using it and the gate has to survive that.
-type gatedLogger struct {
-	logging.Logger
-
-	gate    chan struct{}
-	entered chan struct{}
-
-	logged []error
-	mu     sync.Mutex
-}
-
-func newGatedLogger() *gatedLogger {
-	return &gatedLogger{
-		Logger:  lognoop.NewLogger(),
-		gate:    make(chan struct{}),
-		entered: make(chan struct{}, 1),
-	}
-}
-
-func (l *gatedLogger) Error(_ string, err error) {
-	select {
-	case l.entered <- struct{}{}:
-	default:
-	}
-
-	<-l.gate
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.logged = append(l.logged, err)
-}
-
-func (l *gatedLogger) WithName(string) logging.Logger { return l }
-
-func (l *gatedLogger) WithValue(string, any) logging.Logger { return l }
-
-// WithValues must return l for the same reason WithValue does: the Pool's
-// observer is built with seeded values, so the logger it derives goes through
-// here — and the embedded noop's version would hand back a logger with no gate.
-func (l *gatedLogger) WithValues(map[string]any) logging.Logger { return l }
-
-func (l *gatedLogger) errors() []error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return append([]error(nil), l.logged...)
 }
 
 // fixedClock reads at forever, so a test can assert on a timestamp the code

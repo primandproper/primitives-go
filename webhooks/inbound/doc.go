@@ -84,6 +84,22 @@ Mount registers a POST route through routing.Handle, which records no OpenAPI
 operation. That is deliberate: the request body is opaque provider JSON whose
 schema this package does not know and should not publish as if it did.
 
+# Re-verifying on the consumer's side
+
+A consumer that does not trust its queue can verify a Delivery again. For a
+scheme that signs a timestamp, Verify compares it to now and so refuses an
+authentic delivery that waited longer than the tolerance, or came back from a
+dead-letter queue. VerifyDelivery compares it to Delivery.ReceivedAt instead; see
+DeliveryVerifier. A receiver narrowed by WithForwardedHeaders has to forward the
+signature header for either to work.
+
+# Rotating a secret
+
+WithAdditionalSecrets holds a second secret through a rotation, and changing
+either takes a restart. WithSecretSource reads a current and a previous secret
+from a secrets.SecretSource on every verification, so a rotation is a change to
+the store.
+
 # Headers are not authenticated
 
 Delivery.Headers carries what arrived, because a provider puts things there a

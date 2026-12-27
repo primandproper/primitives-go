@@ -995,9 +995,8 @@ reaches the stored column while leaving the distance an ANN search exists to
 return untyped. That alone would only weaken the guarantee. What removes it is
 that the index table is a runtime product of configuration: its name, its
 dimension, and its metadata column's name are all values a caller supplies, and
-the manager issues the CREATE TABLE itself at startup. There is no committed DDL
-for sqlc to check a statement against, and no fixed column name for a statement
-to project.
+its DDL is rendered from them. There is no committed DDL for sqlc to check a
+statement against, and no fixed column name for a statement to project.
 
 retention is exempt for the same reason, arrived at from the other end. Its
 statements are ordinary table SQL — a bounded delete and a saturating count —

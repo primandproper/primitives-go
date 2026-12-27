@@ -29,12 +29,13 @@ nothing to do with.
 
 # Errors
 
-Three of Twilio's error codes are refusals about the message rather than about
+Four of Twilio's error codes are refusals about the message rather than about
 Twilio, and each becomes the sms sentinel that says the same thing, wrapped so
 that errors.Is matches while the log keeps Twilio's own code and prose:
 
 	21610   sms.ErrRecipientOptedOut
 	21211   sms.ErrInvalidRecipient
+	21614   sms.ErrInvalidRecipient (not a mobile number, such as a landline)
 	21608   sms.ErrUnverifiedRecipient
 
 Every other code — a body rejected for length, a revoked credential, a 500 —

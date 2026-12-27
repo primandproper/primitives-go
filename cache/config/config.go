@@ -166,6 +166,10 @@ func validEvictionPolicy(value any) error {
 
 // NewCache provides a Cache.
 //
+// ctx bounds construction only. The memory provider's sweep keeps running after
+// it ends, and stops when the cache is closed, so a caller done with a cache
+// must Close it.
+//
 // Each provider is built into a variable and returned only once its error is
 // known to be nil, rather than returned straight from the constructor. The
 // provider constructors return their own concrete types, so `return
@@ -208,13 +212,14 @@ func NewCache[T any](ctx context.Context, cfg *Config, opts ...Option) (cache.Ca
 
 	switch provider {
 	case ProviderMemory:
-		// The janitor is bound to the caller's context because cache.Cache has
-		// no Close: the sweep stops when whatever scope owns this cache does.
+		// The janitor is detached from ctx's cancellation because ctx bounds
+		// construction: a sweep tied to it would stop reclaiming entries the
+		// moment a startup timeout ended. What ends the sweep is Close.
 		memoryOpts := []memory.Option{
 			memory.WithLogger(o.logger),
 			memory.WithTracerProvider(o.tracerProvider),
 			memory.WithMetricsProvider(o.metricsProvider),
-			memory.WithJanitor(ctx, resolved.JanitorInterval.Duration()),
+			memory.WithJanitor(context.WithoutCancel(ctx), resolved.JanitorInterval.Duration()),
 		}
 
 		if resolved.MaxEntries > 0 {

@@ -39,6 +39,9 @@ var _ redisClient = &redisClientMock{}
 //			PingFunc: func(ctx context.Context) *redis.StatusCmd {
 //				panic("mock out the Ping method")
 //			},
+//			PipelineFunc: func() redis.Pipeliner {
+//				panic("mock out the Pipeline method")
+//			},
 //			ScanFunc: func(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd {
 //				panic("mock out the Scan method")
 //			},
@@ -72,6 +75,9 @@ type redisClientMock struct {
 
 	// PingFunc mocks the Ping method.
 	PingFunc func(ctx context.Context) *redis.StatusCmd
+
+	// PipelineFunc mocks the Pipeline method.
+	PipelineFunc func() redis.Pipeliner
 
 	// ScanFunc mocks the Scan method.
 	ScanFunc func(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd
@@ -124,6 +130,9 @@ type redisClientMock struct {
 			// Ctx is the ctx argument value.
 			Ctx context.Context
 		}
+		// Pipeline holds details about calls to the Pipeline method.
+		Pipeline []struct {
+		}
 		// Scan holds details about calls to the Scan method.
 		Scan []struct {
 			// Ctx is the ctx argument value.
@@ -158,15 +167,16 @@ type redisClientMock struct {
 			A redis.SetArgs
 		}
 	}
-	lockClose   sync.RWMutex
-	lockDel     sync.RWMutex
-	lockEval    sync.RWMutex
-	lockGet     sync.RWMutex
-	lockMGet    sync.RWMutex
-	lockPing    sync.RWMutex
-	lockScan    sync.RWMutex
-	lockSet     sync.RWMutex
-	lockSetArgs sync.RWMutex
+	lockClose    sync.RWMutex
+	lockDel      sync.RWMutex
+	lockEval     sync.RWMutex
+	lockGet      sync.RWMutex
+	lockMGet     sync.RWMutex
+	lockPing     sync.RWMutex
+	lockPipeline sync.RWMutex
+	lockScan     sync.RWMutex
+	lockSet      sync.RWMutex
+	lockSetArgs  sync.RWMutex
 }
 
 // Close calls CloseFunc.
@@ -377,6 +387,33 @@ func (mock *redisClientMock) PingCalls() []struct {
 	mock.lockPing.RLock()
 	calls = mock.calls.Ping
 	mock.lockPing.RUnlock()
+	return calls
+}
+
+// Pipeline calls PipelineFunc.
+func (mock *redisClientMock) Pipeline() redis.Pipeliner {
+	if mock.PipelineFunc == nil {
+		panic("redisClientMock.PipelineFunc: method is nil but redisClient.Pipeline was just called")
+	}
+	callInfo := struct {
+	}{}
+	mock.lockPipeline.Lock()
+	mock.calls.Pipeline = append(mock.calls.Pipeline, callInfo)
+	mock.lockPipeline.Unlock()
+	return mock.PipelineFunc()
+}
+
+// PipelineCalls gets all the calls that were made to Pipeline.
+// Check the length with:
+//
+//	len(mockedredisClient.PipelineCalls())
+func (mock *redisClientMock) PipelineCalls() []struct {
+} {
+	var calls []struct {
+	}
+	mock.lockPipeline.RLock()
+	calls = mock.calls.Pipeline
+	mock.lockPipeline.RUnlock()
 	return calls
 }
 

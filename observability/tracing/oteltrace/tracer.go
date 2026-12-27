@@ -7,10 +7,8 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
@@ -20,7 +18,11 @@ import (
 // supplying no otelgrpc block got. The metrics twin has always reported this.
 var ErrNilConfig = errors.New("nil oteltrace tracer config")
 
-// SetupOtelGRPC creates a new trace provider instance and registers it as global trace provider.
+// SetupOtelGRPC creates a new trace provider exporting to an OTLP collector over
+// gRPC. It sets no OpenTelemetry global; observability.InstallGlobals does that.
+//
+// collectionProbability decides only the traces that start here: a span whose
+// parent was already sampled, or already not, follows its parent.
 func SetupOtelGRPC(ctx context.Context, serviceName string, collectionProbability float64, c *Config) (tracing.Provider, error) {
 	if c == nil {
 		return nil, ErrNilConfig
@@ -48,12 +50,8 @@ func SetupOtelGRPC(ctx context.Context, serviceName string, collectionProbabilit
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSpanProcessor(bsp),
-		sdktrace.WithSampler(sdktrace.TraceIDRatioBased(collectionProbability)),
+		sdktrace.WithSampler(o11yutils.OtelSampler(collectionProbability)),
 	)
-
-	// set global propagator to tracecontext (the default is no-op).
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-	otel.SetTracerProvider(tracerProvider)
 
 	return tracerProvider, nil
 }

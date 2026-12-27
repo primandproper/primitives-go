@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -188,12 +189,26 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, roundTripErr = t.base.RoundTrip(attempt) //nolint:bodyclose // ownership passes to the next attempt or to the caller
 		if roundTripErr != nil {
 			// A transport error means no answer at all — a dial failure, a
-			// reset, a timeout. Those are the failures retrying exists for.
-			return platformerrors.Wrap(roundTripErr, "sending request")
+			// reset, a timeout. Those are the failures retrying exists for. A
+			// dial guard's refusal is this client's own answer, and asking again
+			// gets the same one.
+			roundTripErr = platformerrors.Wrap(roundTripErr, "sending request")
+			if errors.Is(roundTripErr, ErrAddressRefused) {
+				return retry.Unretryable(roundTripErr)
+			}
+
+			return roundTripErr
 		}
 
 		return t.classify(ctx, req, resp)
 	})
+
+	// Every attempt hands its body to the base transport, which closes it. A
+	// policy that never made one, because the context was already done, leaves
+	// that to this transport.
+	if attempts == 0 {
+		closeRequestBody(req)
+	}
 
 	// A policy that returns without ever running the operation would otherwise
 	// yield (nil, nil), which no http.Client is prepared for.
@@ -325,6 +340,12 @@ func retryAfterDelay(resp *http.Response) (time.Duration, bool) {
 	if seconds, err := strconv.Atoi(value); err == nil {
 		if seconds <= 0 {
 			return 0, true
+		}
+
+		// Saturate, so that an absurd header asks for a very long wait rather than
+		// overflowing into a short or negative one.
+		if int64(seconds) > int64(math.MaxInt64/time.Second) {
+			return math.MaxInt64, true
 		}
 
 		return time.Duration(seconds) * time.Second, true

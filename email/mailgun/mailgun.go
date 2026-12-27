@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -46,7 +47,7 @@ type (
 )
 
 // NewMailgunEmailer returns a new Mailgun-backed Emailer.
-func NewMailgunEmailer(cfg *Config, client *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*Emailer, error) {
+func NewMailgunEmailer(cfg *Config, client *http.Client, opts ...Option) (*Emailer, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
@@ -99,53 +100,70 @@ func NewMailgunEmailer(cfg *Config, client *http.Client, circuitBreaker circuitb
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
 		client:         mg,
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(o.circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 	}
 
 	return e, nil
 }
 
-// isInvalidMessage accepts, for circuitbreaking.Report, the SDK's refusal to send
-// an incomplete message. Mailgun was never asked.
-func isInvalidMessage(err error) bool {
-	return platformerrors.Is(err, mailgun.ErrInvalidMessage)
-}
-
 // SendEmail sends an email.
-func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
+
+	if err := details.Validate(); err != nil {
+		return nil, op.Error(err, "validating email")
+	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
 
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting from address")
+	}
+
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return nil, op.Error(err, "formatting reply-to address")
+	}
+
 	if e.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
+		return nil, circuitbreaking.ErrCircuitBroken
 	}
 
 	msg := mailgun.NewMessage(
-		email.FormatAddress(details.FromName, details.FromAddress),
+		from,
 		details.Subject,
-		"",
-		email.FormatAddress(details.ToName, details.ToAddress),
+		details.TextContent,
+		to,
 	)
 	msg.SetHTML(details.HTMLContent)
 
-	if replyTo := details.ReplyTo(); replyTo != "" {
+	if replyTo != "" {
 		msg.SetReplyTo(replyTo)
 	}
 
-	_, messageID, err := e.client.Send(ctx, msg)
+	_, rawID, err := e.client.Send(ctx, msg)
 	if err != nil {
-		circuitbreaking.Report(e.circuitBreaker, err, isInvalidMessage)
+		circuitbreaking.Report(e.circuitBreaker, err)
 		e.errorCounter.Add(ctx, 1)
-		return op.Error(err, "sending email")
+		return nil, op.Error(err, "sending email")
 	}
+
+	// Mailgun answers with the Message-ID header as sent, angle brackets and
+	// all, and its webhooks and events report the same ID without them.
+	messageID := strings.TrimSuffix(strings.TrimPrefix(rawID, "<"), ">")
 
 	op.Set("email.message_id", messageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)
-	return nil
+	return &email.Receipt{ProviderMessageID: messageID}, nil
 }

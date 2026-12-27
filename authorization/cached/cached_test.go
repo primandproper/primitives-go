@@ -204,6 +204,28 @@ func TestResolver_Caching(T *testing.T) {
 		test.EqOp(t, int64(1), inner.calls.Load())
 	})
 
+	T.Run("repeated roles share a cache entry", func(t *testing.T) {
+		t.Parallel()
+
+		inner := &countingResolver{set: authorization.NewPermissionSet(permRead)}
+		c := newEncodingCache()
+		r, err := NewResolver(inner, c, WithLogger(loggingnoop.NewLogger()))
+		must.NoError(t, err)
+
+		for _, roles := range [][]string{
+			{"member"},
+			{"member", "member"},
+			{"member", "member", "member"},
+		} {
+			set, resolveErr := r.PermissionsForRoles(t.Context(), roles...)
+			must.NoError(t, resolveErr)
+			test.True(t, set.Equal(inner.set))
+		}
+
+		test.SliceLen(t, 1, c.SetCalls())
+		test.EqOp(t, int64(1), inner.calls.Load())
+	})
+
 	T.Run("different role sets do not share an entry", func(t *testing.T) {
 		t.Parallel()
 

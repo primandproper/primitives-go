@@ -42,12 +42,15 @@ No option takes the SDK's own configuration type. A caller who needs another
 part of it gets a named option here, so that a new major version of posthog-go
 is an internal change to this package rather than a breaking one to its callers.
 
-# Close is mandatory
+# Shutdown is mandatory
 
 Each construction registers a uniquely-named provider in OpenFeature's
-process-global registry, and that registry has no removal API. Close detaches
+process-global registry, and that registry has no removal API. Shutdown detaches
 the registration by replacing it with the no-op provider and then closes the
 PostHog client. Skipping it leaks the client — and a service that rebuilds its
 flag manager on config reload leaks one per cycle until the process exits.
+
+A do container calls Shutdown itself. Close is the same call without a context to
+bound it.
 */
 package posthog

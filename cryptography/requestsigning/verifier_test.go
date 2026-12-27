@@ -17,7 +17,7 @@ import (
 )
 
 // inboundRequest builds what a server hands a Verifier: a request carrying body
-// and, when signed is true, a valid signature over it.
+// and, when signed is true, a valid v2 signature.
 //
 // GetBody is set explicitly, because httptest.NewRequest does not set one and
 // the contract requestsigning/http's middleware guarantees is a replayable
@@ -30,10 +30,9 @@ func inboundRequest(t *testing.T, keyring Keyring, body []byte, at time.Time, si
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 
 	if signed {
-		signature, err := Sign(keyring, body, at)
+		signer, err := NewSigner(StaticKeyring(keyring), WithClock(fixedClock(at)))
 		must.NoError(t, err)
-
-		req.Header.Set(SignatureHeader, signature)
+		must.NoError(t, signer.SignRequest(t.Context(), req))
 	}
 
 	return req
@@ -50,7 +49,7 @@ func TestNewVerifier(T *testing.T) {
 		verifier, err := NewVerifier(StaticKeyring(keyring), WithVerificationTime(signingTime))
 		must.NoError(t, err)
 
-		test.EqOp(t, SchemeV1, verifier.Scheme())
+		test.EqOp(t, SchemeV2, verifier.Scheme())
 		test.NoError(t, verifier.VerifyRequest(t.Context(), inboundRequest(t, keyring, testBody, signingTime, true)))
 	})
 
@@ -201,6 +200,220 @@ func TestNewVerifier(T *testing.T) {
 		must.NoError(t, err)
 
 		test.ErrorIs(t, verifier.VerifyRequest(t.Context(), nil), platformerrors.ErrNilInputParameter)
+	})
+}
+
+// captured is a request as an attacker holds it: a signature that was good for
+// one request, moved onto another with the same body.
+func captured(t *testing.T, signature, method, url, body string) *http.Request {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	req.Header.Set(SignatureHeader, signature)
+
+	return req
+}
+
+func TestKeyringVerifier_BindsTheRequest(T *testing.T) {
+	T.Parallel()
+
+	keys := StaticKeyring(Keyring{Current: []byte("secret")})
+
+	// sign returns the header a default signer puts on the request described.
+	sign := func(t *testing.T, method, url, body string, opts ...Option) string {
+		t.Helper()
+
+		signer, err := NewSigner(keys, append([]Option{WithClock(fixedClock(signingTime))}, opts...)...)
+		must.NoError(t, err)
+
+		req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+		must.NoError(t, err)
+		must.NoError(t, signer.SignRequest(t.Context(), req))
+
+		return req.Header.Get(SignatureHeader)
+	}
+
+	build := func(t *testing.T, opts ...Option) *KeyringVerifier {
+		t.Helper()
+
+		verifier, err := NewVerifier(keys, append([]Option{WithVerificationTime(signingTime)}, opts...)...)
+		must.NoError(t, err)
+
+		return verifier
+	}
+
+	T.Run("a signature is good for one method, host, path and query", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			url  = "https://api.internal/accounts/1/credit?amount=5"
+			body = `{"id":1}`
+		)
+
+		signature := sign(t, http.MethodPost, url, body)
+		verifier := build(t)
+
+		must.NoError(t, verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodPost, url, body)))
+
+		for name, req := range map[string]*http.Request{
+			"method":        captured(t, signature, http.MethodDelete, url, body),
+			"host":          captured(t, signature, http.MethodPost, "https://other.internal/accounts/1/credit?amount=5", body),
+			"port":          captured(t, signature, http.MethodPost, "https://api.internal:8443/accounts/1/credit?amount=5", body),
+			"path":          captured(t, signature, http.MethodPost, "https://api.internal/accounts/2/credit?amount=5", body),
+			"path encoding": captured(t, signature, http.MethodPost, "https://api.internal/accounts%2F1/credit?amount=5", body),
+			"query":         captured(t, signature, http.MethodPost, "https://api.internal/accounts/1/credit?amount=500", body),
+			"no query":      captured(t, signature, http.MethodPost, "https://api.internal/accounts/1/credit", body),
+			"body":          captured(t, signature, http.MethodPost, url, `{"id":2}`),
+			"everything":    captured(t, signature, http.MethodDelete, "https://other.internal/accounts/1?force=true", body),
+		} {
+			test.ErrorIs(t, verifier.VerifyRequest(t.Context(), req), ErrInvalidSignature, test.Sprint(name))
+		}
+	})
+
+	T.Run("a bodyless GET is good for that GET alone", func(t *testing.T) {
+		t.Parallel()
+
+		signature := sign(t, http.MethodGet, "https://api.internal/ping", "")
+		verifier := build(t)
+
+		must.NoError(t, verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodGet, "https://api.internal/ping", "")))
+
+		for _, url := range []string{
+			"https://api.internal/secrets",
+			"https://api.internal/ping?all=true",
+			"https://other.internal/ping",
+		} {
+			test.ErrorIs(t,
+				verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodGet, url, "")),
+				ErrInvalidSignature, test.Sprint(url))
+		}
+	})
+
+	T.Run("v1 is accepted only when asked for", func(t *testing.T) {
+		t.Parallel()
+
+		const url = "https://api.internal/thing"
+
+		v1 := sign(t, http.MethodPost, url, "body", WithScheme(SchemeV1))
+		v2 := sign(t, http.MethodPost, url, "body")
+		relabelled := SchemeV2 + strings.TrimPrefix(v1, SchemeV1)
+		downgraded := SchemeV1 + strings.TrimPrefix(v2, SchemeV2)
+
+		onlyV2 := build(t)
+		onlyV1 := build(t, WithScheme(SchemeV1))
+		both := build(t, WithScheme(SchemeV2, SchemeV1))
+
+		test.EqOp(t, "v2,v1", both.Scheme())
+
+		check := func(verifier *KeyringVerifier, signature string) error {
+			return verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodPost, url, "body"))
+		}
+
+		test.NoError(t, check(onlyV2, v2))
+		test.ErrorIs(t, check(onlyV2, v1), ErrInvalidSignature)
+
+		test.NoError(t, check(onlyV1, v1))
+		test.ErrorIs(t, check(onlyV1, v2), ErrInvalidSignature)
+
+		test.NoError(t, check(both, v1))
+		test.NoError(t, check(both, v2))
+
+		// The scheme is inside the MAC, so changing the label does not help.
+		for _, verifier := range []*KeyringVerifier{onlyV2, onlyV1, both} {
+			test.ErrorIs(t, check(verifier, relabelled), ErrInvalidSignature)
+			test.ErrorIs(t, check(verifier, downgraded), ErrInvalidSignature)
+		}
+	})
+
+	T.Run("a public host refuses every other", func(t *testing.T) {
+		t.Parallel()
+
+		verifier := build(t, WithPublicHosts("API.example.com", "alt.example.com:8443"))
+
+		for url, want := range map[string]error{
+			"https://api.example.com/x":      nil,
+			"https://alt.example.com:8443/x": nil,
+			"https://alt.example.com/x":      ErrInvalidSignature,
+			"https://other.example.com/x":    ErrInvalidSignature,
+			"http://10.0.0.7:8080/x":         ErrInvalidSignature,
+		} {
+			// Signed for the host it is sent to, so only the option refuses it.
+			signature := sign(t, http.MethodGet, url, "")
+			test.ErrorIs(t, verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodGet, url, "")), want, test.Sprint(url))
+		}
+	})
+
+	// v1 says nothing about the host, but the verifier still knows its own.
+	T.Run("a public host applies to v1 as well", func(t *testing.T) {
+		t.Parallel()
+
+		verifier := build(t, WithScheme(SchemeV1), WithPublicHosts("api.example.com"))
+		signature := sign(t, http.MethodGet, "https://api.example.com/x", "", WithScheme(SchemeV1))
+
+		test.NoError(t, verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodGet, "https://api.example.com/x", "")))
+		test.ErrorIs(t,
+			verifier.VerifyRequest(t.Context(), captured(t, signature, http.MethodGet, "https://other.example.com/x", "")),
+			ErrInvalidSignature)
+	})
+
+	// The proxy took the TLS off, so the verifier sees plain HTTP and a Host
+	// carrying the port the client spelled out.
+	T.Run("a public host survives TLS termination", func(t *testing.T) {
+		t.Parallel()
+
+		signature := sign(t, http.MethodGet, "https://api.example.com:443/x", "")
+		req := captured(t, signature, http.MethodGet, "/x", "")
+		req.Host = "api.example.com:443"
+
+		test.NoError(t, build(t, WithPublicHosts("api.example.com")).VerifyRequest(t.Context(), req))
+	})
+
+	T.Run("middleware that rewrote the URL does not matter", func(t *testing.T) {
+		t.Parallel()
+
+		signature := sign(t, http.MethodGet, "http://api.internal/v1/thing?a=b", "")
+
+		var err error
+
+		handler := http.StripPrefix("/v1", http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			test.EqOp(t, "/thing", req.URL.Path)
+			err = build(t).VerifyRequest(req.Context(), req)
+		}))
+
+		handler.ServeHTTP(httptest.NewRecorder(), captured(t, signature, http.MethodGet, "http://api.internal/v1/thing?a=b", ""))
+		test.NoError(t, err)
+	})
+
+	T.Run("a request with no readable target is an invalid one", func(t *testing.T) {
+		t.Parallel()
+
+		signature := sign(t, http.MethodGet, "http://api.internal/", "")
+
+		noHost := captured(t, signature, http.MethodGet, "/", "")
+		noHost.Host = ""
+		test.ErrorIs(t, build(t).VerifyRequest(t.Context(), noHost), ErrInvalidSignature)
+
+		noURL := captured(t, signature, http.MethodGet, "/", "")
+		noURL.RequestURI, noURL.URL = "", nil
+		test.ErrorIs(t, build(t).VerifyRequest(t.Context(), noURL), ErrInvalidSignature)
+	})
+
+	T.Run("rejects options it cannot act on", func(t *testing.T) {
+		t.Parallel()
+
+		for name, opt := range map[string]Option{"unknown": WithScheme("v3"), "none": WithScheme()} {
+			_, err := NewVerifier(keys, opt)
+			test.ErrorIs(t, err, ErrInvalidScheme, test.Sprint(name))
+		}
+
+		// An empty list must not read as "any host".
+		_, err := NewVerifier(keys, WithPublicHosts())
+		test.ErrorIs(t, err, ErrInvalidPublicHost)
+
+		for _, host := range []string{"", ":443", "https://api.example.com", "api.example.com/x", "*.example.com", "a b"} {
+			_, err = NewVerifier(keys, WithPublicHosts(host))
+			test.ErrorIs(t, err, ErrInvalidPublicHost, test.Sprint(host))
+		}
 	})
 }
 

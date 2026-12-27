@@ -27,6 +27,11 @@ func NewEventReporter() *EventReporter {
 	return &EventReporter{}
 }
 
+// Shutdown does nothing.
+func (c *EventReporter) Shutdown(context.Context) error {
+	return nil
+}
+
 // Close does nothing.
 func (c *EventReporter) Close(context.Context) error {
 	return nil

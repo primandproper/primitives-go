@@ -9,6 +9,7 @@ import (
 	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,10 +36,13 @@ var ErrNilConfig = platformerrors.New("nil object storage config provided")
 type (
 	// Uploader implements the uploads.UploadManager interface.
 	Uploader struct {
-		bucket         *blob.Bucket
 		o11y           observability.Observer
 		circuitBreaker circuitbreaking.CircuitBreaker
+		bucket         *blob.Bucket
 		instruments    *instruments
+		// filesystem is set only for the filesystem provider.
+		filesystem *filesystemCommitter
+		closing    teardown.Once
 	}
 
 	// Config configures our UploadManager.
@@ -56,11 +60,18 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// WithDefaults returns a copy of c with its circuit breaker's defaults applied.
-// None of the provider sub-configs carries a default of its own. It never
-// modifies c.
+// WithDefaults returns a copy of c with its circuit breaker's defaults applied,
+// and the filesystem sub-config's when that provider is selected. Defaulting an
+// unselected one would make a sub-config env parsing allocated look like one the
+// operator filled in, which validation refuses. It never modifies c.
 func (c Config) WithDefaults() Config {
 	c.CircuitBreaker = c.CircuitBreaker.WithDefaults()
+
+	// A zero sub-config is left alone for the same reason: validation reads it as
+	// absent.
+	if c.FilesystemConfig != nil && *c.FilesystemConfig != (FilesystemConfig{}) && cfgnorm.Provider(c.Provider) == FilesystemProvider {
+		c.FilesystemConfig = new(c.FilesystemConfig.WithDefaults())
+	}
 
 	return c
 }
@@ -206,10 +217,16 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 			CreateDir: true,
 			// Restrict created directories to owner-only so other users on the host
 			// can't traverse in and read stored objects (gocloud defaults to 0777).
-			DirFileMode: cfg.FilesystemConfig.directoryMode(),
+			DirFileMode: cfg.FilesystemConfig.DirectoryMode.FileMode(),
+			// Stage each upload beside its destination. The default is os.TempDir,
+			// where other users can reach it, and which a rename cannot leave when
+			// the root directory is on another mount.
+			NoTempDir: true,
 		}); err != nil {
 			return platformerrors.Wrap(err, "initializing filesystem bucket")
 		}
+
+		u.filesystem = &filesystemCommitter{fileMode: cfg.FilesystemConfig.FileMode.FileMode()}
 	default:
 		return platformerrors.Wrapf(platformerrors.ErrUnknownProvider, "storage provider %q", cfg.Provider)
 	}

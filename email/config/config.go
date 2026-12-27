@@ -188,17 +188,17 @@ func NewEmailer(ctx context.Context, cfg *Config, client *http.Client, opts ...O
 
 	switch strings.ToLower(strings.TrimSpace(resolved.Provider)) {
 	case ProviderSendgrid:
-		emailer, err = sendgrid.NewSendGridEmailer(resolved.Sendgrid, client, circuitBreaker, sendgrid.WithLogger(logger), sendgrid.WithTracerProvider(tracerProvider), sendgrid.WithMetricsProvider(metricsProvider))
+		emailer, err = sendgrid.NewSendGridEmailer(resolved.Sendgrid, client, sendgrid.WithCircuitBreaker(circuitBreaker), sendgrid.WithLogger(logger), sendgrid.WithTracerProvider(tracerProvider), sendgrid.WithMetricsProvider(metricsProvider))
 	case ProviderMailgun:
-		emailer, err = mailgun.NewMailgunEmailer(resolved.Mailgun, client, circuitBreaker, mailgun.WithLogger(logger), mailgun.WithTracerProvider(tracerProvider), mailgun.WithMetricsProvider(metricsProvider))
+		emailer, err = mailgun.NewMailgunEmailer(resolved.Mailgun, client, mailgun.WithCircuitBreaker(circuitBreaker), mailgun.WithLogger(logger), mailgun.WithTracerProvider(tracerProvider), mailgun.WithMetricsProvider(metricsProvider))
 	case ProviderMailjet:
-		emailer, err = mailjet.NewMailjetEmailer(resolved.Mailjet, client, circuitBreaker, mailjet.WithLogger(logger), mailjet.WithTracerProvider(tracerProvider), mailjet.WithMetricsProvider(metricsProvider))
+		emailer, err = mailjet.NewMailjetEmailer(resolved.Mailjet, client, mailjet.WithCircuitBreaker(circuitBreaker), mailjet.WithLogger(logger), mailjet.WithTracerProvider(tracerProvider), mailjet.WithMetricsProvider(metricsProvider))
 	case ProviderResend:
-		emailer, err = resend.NewResendEmailer(resolved.Resend, client, circuitBreaker, resend.WithLogger(logger), resend.WithTracerProvider(tracerProvider), resend.WithMetricsProvider(metricsProvider))
+		emailer, err = resend.NewResendEmailer(resolved.Resend, client, resend.WithCircuitBreaker(circuitBreaker), resend.WithLogger(logger), resend.WithTracerProvider(tracerProvider), resend.WithMetricsProvider(metricsProvider))
 	case ProviderPostmark:
-		emailer, err = postmark.NewPostmarkEmailer(resolved.Postmark, client, circuitBreaker, postmark.WithLogger(logger), postmark.WithTracerProvider(tracerProvider), postmark.WithMetricsProvider(metricsProvider))
+		emailer, err = postmark.NewPostmarkEmailer(resolved.Postmark, client, postmark.WithCircuitBreaker(circuitBreaker), postmark.WithLogger(logger), postmark.WithTracerProvider(tracerProvider), postmark.WithMetricsProvider(metricsProvider))
 	case ProviderSES:
-		emailer, err = ses.NewSESEmailer(ctx, resolved.SES, client, circuitBreaker, nil, ses.WithLogger(logger), ses.WithTracerProvider(tracerProvider), ses.WithMetricsProvider(metricsProvider))
+		emailer, err = ses.NewSESEmailer(ctx, resolved.SES, client, ses.WithCircuitBreaker(circuitBreaker), ses.WithLogger(logger), ses.WithTracerProvider(tracerProvider), ses.WithMetricsProvider(metricsProvider))
 	case ProviderNoop:
 		emailer = noop.NewEmailer()
 	default:

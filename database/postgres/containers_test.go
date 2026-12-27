@@ -71,16 +71,17 @@ func spansNamed(
 	return matched
 }
 
-// statementAttribute reads whichever key the span reported the query text under.
-func statementAttribute(span sdktrace.ReadOnlySpan) string {
-	attributes := span.Attributes()
-	for i := range attributes {
-		if attributes[i].Key == "db.statement" || attributes[i].Key == "db.query.text" {
-			return attributes[i].Value.AsString()
-		}
-	}
+// statementAttribute reads the query text the span reported, empty if it reported
+// none, and checks that the superseded db.statement is not on it.
+func statementAttribute(t *testing.T, span sdktrace.ReadOnlySpan) string {
+	t.Helper()
 
-	return ""
+	_, legacy := attributeValue(t, span, "db.statement")
+	test.False(t, legacy)
+
+	statement, _ := attributeValue(t, span, "db.query.text")
+
+	return statement.AsString()
 }
 
 func TestClient_TracesBothSurfaces(T *testing.T) {
@@ -99,7 +100,7 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
 			must.SliceLen(t, 1, spans)
 			test.EqOp(t, tracingName, spans[0].InstrumentationScope().Name)
-			test.EqOp(t, "SELECT 1", statementAttribute(spans[0]))
+			test.EqOp(t, "SELECT 1", statementAttribute(t, spans[0]))
 		})
 
 		T.Run("a native batch is spanned, one event per statement", func(t *testing.T) {
@@ -254,7 +255,7 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			must.SliceLen(t, 1, spansNamed(t, provider, recorder, pgxBatchSpanName))
 
 			for _, span := range recorder.Ended() {
-				test.EqOp(t, "", statementAttribute(span))
+				test.EqOp(t, "", statementAttribute(t, span))
 
 				for _, event := range span.Events() {
 					for _, attr := range event.Attributes {

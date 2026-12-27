@@ -81,8 +81,8 @@ func TestJPEGThumbnailHonorsOrientation(T *testing.T) {
 }
 
 // buildAnimatedGIF builds an animated GIF with the given number of distinct frames, each w x h.
-func buildAnimatedGIF(t *testing.T, frames, w, h int) []byte {
-	t.Helper()
+func buildAnimatedGIF(tb testing.TB, frames, w, h int) []byte {
+	tb.Helper()
 
 	g := &gif.GIF{
 		LoopCount: 3,
@@ -104,7 +104,7 @@ func buildAnimatedGIF(t *testing.T, frames, w, h int) []byte {
 	}
 
 	var b bytes.Buffer
-	must.NoError(t, gif.EncodeAll(&b, g))
+	must.NoError(tb, gif.EncodeAll(&b, g))
 
 	return b.Bytes()
 }

@@ -29,11 +29,10 @@ type (
 
 	// Receipt is what the provider said about a message it accepted.
 	//
-	// It exists because a text has a delivery lifecycle that an email send, as
-	// this module models it, does not: the provider's message ID is what a status
-	// callback, an inbound reply thread, and a metering row all key on, and a
-	// consumer that never receives it has no way to join any of the three back to
-	// the send that caused them.
+	// It exists because a text has a delivery lifecycle that outlasts the send:
+	// the provider's message ID is what a status callback, an inbound reply
+	// thread, and a metering row all key on, and a consumer that never receives it
+	// has no way to join any of the three back to the send that caused them.
 	//
 	// It carries the ID and nothing else, deliberately. Delivery status is not
 	// here because it is not known yet — the provider answers "accepted" in

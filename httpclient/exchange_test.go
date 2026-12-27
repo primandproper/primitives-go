@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
@@ -439,6 +440,34 @@ func TestStatusErrorRetryClassification(t *testing.T) {
 		statusErr := &StatusError{StatusCode: http.StatusBadRequest}
 		test.False(t, errors.Is(statusErr, retry.ErrExhausted))
 		test.False(t, errors.Is(statusErr, platformerrors.ErrNilInputParameter))
+	})
+}
+
+func TestStatusErrorRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	exchange := func(t *testing.T, resp *http.Response) error {
+		t.Helper()
+
+		_, err := Exchange[claim](t.Context(), exchangeClient(t, &recordingTransport{resp: resp}), http.MethodGet, "https://leader.example/v1/claim", nil)
+		must.Error(t, err)
+
+		return err
+	}
+
+	t.Run("the header is the hint a retry policy reads", func(t *testing.T) {
+		t.Parallel()
+
+		delay, ok := retry.HintedDelay(exchange(t, withHeader(response(http.StatusTooManyRequests, ""), "Retry-After", "2")))
+		test.True(t, ok)
+		test.EqOp(t, 2*time.Second, delay)
+	})
+
+	t.Run("no header is no hint", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := retry.HintedDelay(exchange(t, response(http.StatusTooManyRequests, "")))
+		test.False(t, ok)
 	})
 }
 

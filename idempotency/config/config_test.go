@@ -3,17 +3,24 @@ package idempotencycfg
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
 	pglock "github.com/primandproper/primitives-go/v3/distributedlock/postgres"
+	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // memoryConfig is a valid in-process configuration, for tests that care about
@@ -213,5 +220,68 @@ func TestNewManager_BuildFailures(T *testing.T) {
 		m, err := NewManager[payload](t.Context(), cfg, nil)
 		must.NoError(t, err)
 		must.NotNil(t, m)
+	})
+}
+
+// A synctest bubble fails if a goroutine started in it is still blocked when it
+// ends, so each of these fails if the record store's sweep is left running.
+// None of them gets as far as a circuit breaker, whose event goroutine is not
+// the Manager's to stop.
+func TestNewManager_StopsTheStoreSweep(T *testing.T) {
+	T.Parallel()
+
+	type payload struct {
+		Name string
+	}
+
+	noopLocked := func() *Config {
+		cfg := memoryConfig()
+		cfg.Lock.Provider = distributedlockcfg.NoopProvider
+
+		return cfg
+	}
+
+	T.Run("on Close", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			m, err := NewManager[payload](t.Context(), noopLocked(), nil)
+			must.NoError(t, err)
+			test.NoError(t, m.Close())
+		})
+	})
+
+	T.Run("when the locker cannot be built", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			errCounter := errors.New("no counter")
+			noop := metricsnoop.NewMetricsProvider()
+			mp := &metricsmock.ProviderMock{
+				NewInt64CounterFunc: func(name string, opts ...metric.Int64CounterOption) (metrics.Int64Counter, error) {
+					if name == circuitbreakingcfg.TrippedCounterName {
+						return nil, errCounter
+					}
+
+					return noop.NewInt64Counter(name, opts...)
+				},
+				NewFloat64HistogramFunc: noop.NewFloat64Histogram,
+			}
+
+			m, err := NewManager[payload](t.Context(), memoryConfig(), nil, WithMetricsProvider(mp))
+			test.ErrorIs(t, err, errCounter)
+			test.Nil(t, m)
+		})
+	})
+
+	T.Run("when the manager cannot be built", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			m, err := NewManager[payload](t.Context(), noopLocked(), nil,
+				WithManagerOptions(idempotency.WithRecordable(func(*int) bool { return true })))
+			test.ErrorIs(t, err, idempotency.ErrRecordableTypeMismatch)
+			test.Nil(t, m)
+		})
 	})
 }

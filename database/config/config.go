@@ -460,8 +460,9 @@ func (x *ConnectionDetails) LoadFromURL(u string) error {
 
 // NewDatabase creates a database client based on the configured provider
 // and optionally runs migrations if RunMigrations is true and a migrator is provided.
-// If metricsProvider is non-nil and cfg.EnableDatabaseMetrics is true, the client will emit db.sql.* metrics
-// (e.g. db_sql_latency_milliseconds). DB metrics are off by default to avoid high cardinality.
+// If metricsProvider is non-nil and cfg.EnableDatabaseMetrics is true, the client will emit the
+// db.client.operation.duration histogram and the db.sql.connection.* pool metrics.
+// DB metrics are off by default to avoid high cardinality.
 func NewDatabase(
 	ctx context.Context,
 	cfg *Config,

@@ -213,3 +213,8 @@ func (r *InMemoryRateLimiter) Close() error {
 
 	return nil
 }
+
+// Shutdown is Close under the name a do container calls.
+func (r *InMemoryRateLimiter) Shutdown(context.Context) error {
+	return r.Close()
+}

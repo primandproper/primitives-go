@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"os"
 	"strings"
 
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
@@ -10,8 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	semconvlegacy "go.opentelemetry.io/otel/semconv/v1.24.0"
-	semconvstable "go.opentelemetry.io/otel/semconv/v1.30.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -65,7 +63,6 @@ var (
 type pgxTracer struct {
 	tracer     tracing.Tracer
 	attributes []attribute.KeyValue
-	semconv    semconvMode
 	logQueries bool
 }
 
@@ -82,70 +79,17 @@ func newPgxTracer(tracerProvider tracing.Provider, attributes []attribute.KeyVal
 	return &pgxTracer{
 		tracer:     tracing.NewNamedTracer(tracerProvider, tracingName),
 		attributes: attributes,
-		semconv:    parseSemconvOptIn(os.Getenv(otelSemconvStabilityOptIn)),
 		logQueries: logQueries,
 	}
 }
 
-// otelSemconvStabilityOptIn is the OpenTelemetry environment variable deciding
-// which generation of the database conventions an instrumentation emits.
-const otelSemconvStabilityOptIn = "OTEL_SEMCONV_STABILITY_OPT_IN"
-
-// semconvMode is which database semantic conventions the query text is reported
-// under.
-type semconvMode uint8
-
-const (
-	// semconvLegacy emits db.statement only, and is the default: it is what
-	// OpenTelemetry's database conventions called the query text before they
-	// stabilized.
-	semconvLegacy semconvMode = iota
-	// semconvStable emits db.query.text only.
-	semconvStable
-	// semconvDup emits both, for a migration with dashboards on either.
-	semconvDup
-)
-
-// parseSemconvOptIn reads OTEL_SEMCONV_STABILITY_OPT_IN the way otelsql reads
-// it, "database/dup" taking precedence over "database" wherever in the list it
-// appears.
-//
-// otelsql parses the same variable in an internal package, which is why this is
-// a second copy rather than a call. The copy is deliberate and it is the
-// narrow kind: a native span that named the query text differently from the
-// database/sql span beside it would read as a different database, which is the
-// one thing this tracer exists not to do.
-func parseSemconvOptIn(value string) semconvMode {
-	mode := semconvLegacy
-
-	for item := range strings.SplitSeq(value, ",") {
-		switch strings.TrimSpace(item) {
-		case "database/dup":
-			return semconvDup
-		case "database":
-			mode = semconvStable
-		}
-	}
-
-	return mode
-}
-
-// statementAttributes reports the query text under whichever keys the mode asks
-// for.
-func (m semconvMode) statementAttributes(statement string) []attribute.KeyValue {
-	switch m {
-	case semconvStable:
-		return []attribute.KeyValue{semconvstable.DBQueryTextKey.String(statement)}
-	case semconvDup:
-		return []attribute.KeyValue{
-			semconvlegacy.DBStatementKey.String(statement),
-			semconvstable.DBQueryTextKey.String(statement),
-		}
-	case semconvLegacy:
-		return []attribute.KeyValue{semconvlegacy.DBStatementKey.String(statement)}
-	default:
-		return []attribute.KeyValue{semconvlegacy.DBStatementKey.String(statement)}
-	}
+// queryTextAttribute reports the query text as db.query.text, the one name
+// otelsql gives it. The two have to agree: a native span that named the query
+// text differently from the database/sql span beside it would read as a
+// different database, which is the one thing this tracer exists not to do.
+// Neither reads OTEL_SEMCONV_STABILITY_OPT_IN, so no environment can split them.
+func queryTextAttribute(statement string) attribute.KeyValue {
+	return semconv.DBQueryText(statement)
 }
 
 // start opens a client span for a native statement, unless the call reached pgx
@@ -167,11 +111,11 @@ func (t *pgxTracer) start(ctx context.Context, name, statement string) context.C
 // spanAttributes builds a span's attributes: the client-wide set every span on
 // either surface carries, plus the query text when the config opts into it.
 func (t *pgxTracer) spanAttributes(statement string) []attribute.KeyValue {
-	attributes := make([]attribute.KeyValue, 0, len(t.attributes)+2)
+	attributes := make([]attribute.KeyValue, 0, len(t.attributes)+1)
 	attributes = append(attributes, t.attributes...)
 
 	if t.logQueries && statement != "" {
-		attributes = append(attributes, t.semconv.statementAttributes(statement)...)
+		attributes = append(attributes, queryTextAttribute(statement))
 	}
 
 	return attributes
@@ -235,7 +179,7 @@ func (t *pgxTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.T
 
 	var opts []trace.EventOption
 	if t.logQueries && data.SQL != "" {
-		opts = append(opts, trace.WithAttributes(t.semconv.statementAttributes(data.SQL)...))
+		opts = append(opts, trace.WithAttributes(queryTextAttribute(data.SQL)))
 	}
 
 	span.AddEvent(pgxBatchQueryEvent, opts...)

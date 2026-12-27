@@ -12,6 +12,7 @@ import (
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
 	mqmock "github.com/primandproper/primitives-go/v3/messagequeue/mock"
+	secretsmock "github.com/primandproper/primitives-go/v3/secrets/mock"
 	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	"github.com/shoenig/test"
@@ -160,6 +161,19 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		github := validConfig()
 		test.NoError(t, github.ValidateWithContext(t.Context()))
 	})
+
+	T.Run("requires the public URL only for the twilio provider", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+		cfg.Provider = " Twilio "
+		test.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "publicURL")
+
+		cfg.PublicURL = "https://example.com/hooks/twilio"
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
 }
 
 func TestNewVerifier(T *testing.T) {
@@ -202,6 +216,57 @@ func TestNewVerifier(T *testing.T) {
 		must.NoError(t, err)
 
 		test.EqOp(t, "revenuecat", verifier.Provider())
+	})
+
+	// The worked example from Twilio's security documentation.
+	T.Run("builds the Twilio scheme", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.Provider = ProviderTwilio
+		cfg.Secret = "12345"
+		cfg.PublicURL = "https://example.com/myapp.php?foo=1&bar=2"
+
+		verifier, err := NewVerifier(t.Context(), cfg)
+		must.NoError(t, err)
+
+		headers := http.Header{}
+		headers.Set(inbound.TwilioSignatureHeader, "L/OH5YylLD5NRKLltdqwSvS0BnU=")
+
+		test.EqOp(t, "twilio", verifier.Provider())
+		test.NoError(t, verifier.Verify(t.Context(), headers,
+			[]byte("To=%2B18005551212&From=%2B14158675310&Digits=1234&CallSid=CA1234567890ABCDE&Caller=%2B14158675310")))
+	})
+
+	T.Run("refuses a Twilio URL that is not absolute", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.Provider = ProviderTwilio
+		cfg.PublicURL = "/hooks/twilio"
+
+		verifier, err := NewVerifier(t.Context(), cfg)
+		test.ErrorIs(t, err, platformerrors.ErrUnrecognizedInputValue)
+		test.Nil(t, verifier)
+	})
+
+	T.Run("reads a secret source over the configured secret", func(t *testing.T) {
+		t.Parallel()
+
+		source := &secretsmock.SecretSourceMock{
+			GetSecretFunc: func(context.Context, string) (string, error) { return "stored", nil },
+		}
+
+		verifier, err := NewVerifier(t.Context(), validConfig(),
+			WithVerifierOptions(inbound.WithSecretSource(source, "github-webhook", "")))
+		must.NoError(t, err)
+
+		headers := http.Header{}
+		headers.Set(inbound.GitHubSignatureHeader, "sha256="+hashing.Hex(hmac.NewHMACSHA256Hasher([]byte("stored")), body))
+		test.NoError(t, verifier.Verify(t.Context(), headers, body))
+
+		headers.Set(inbound.GitHubSignatureHeader, "sha256="+hashing.Hex(hmac.NewHMACSHA256Hasher([]byte(validConfig().Secret.Reveal())), body))
+		test.ErrorIs(t, verifier.Verify(t.Context(), headers, body), inbound.ErrInvalidSignature)
 	})
 
 	T.Run("builds the generic HMAC scheme", func(t *testing.T) {
@@ -273,6 +338,21 @@ func TestNewVerifier(T *testing.T) {
 
 func TestNewReceiver(T *testing.T) {
 	T.Parallel()
+
+	T.Run("builds a Twilio receiver", func(t *testing.T) {
+		t.Parallel()
+
+		var topics []string
+
+		cfg := validConfig()
+		cfg.Provider = ProviderTwilio
+		cfg.PublicURL = "https://example.com/hooks/twilio"
+
+		receiver, err := NewReceiver(t.Context(), cfg, publisherProvider(nil, &topics))
+
+		must.NoError(t, err)
+		test.NotNil(t, receiver)
+	})
 
 	T.Run("builds a publisher for the configured topic", func(t *testing.T) {
 		t.Parallel()

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/internal/redisclient"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -18,9 +19,15 @@ type Config struct {
 	// DeleteByPrefix) safe — and therefore possible. Include a trailing
 	// delimiter if you want one (e.g. "myservice:"); the namespace is used
 	// verbatim.
-	Namespace string   `env:"NAMESPACE" json:"namespace,omitempty" yaml:"namespace,omitempty"`
-	Addresses []string `env:"ADDRESSES" json:"addresses,omitempty" yaml:"addresses,omitempty"`
-	Cluster   bool     `env:"CLUSTER"   json:"cluster,omitempty"   yaml:"cluster,omitempty"`
+	Namespace string `env:"NAMESPACE" json:"namespace,omitempty" yaml:"namespace,omitempty"`
+	// TLS encrypts the connection. It is off by default, in which case the
+	// password and everything else travel in the clear.
+	TLS       config.ClientTLS `envPrefix:"TLS_" json:"tls,omitzero"        yaml:"tls,omitempty"`
+	Addresses []string         `env:"ADDRESSES"  json:"addresses,omitempty" yaml:"addresses,omitempty"`
+	// DB is the index of the database to select. A cluster has only database 0,
+	// so any other index is an error with one.
+	DB      int  `env:"DB"      json:"db,omitempty"      yaml:"db,omitempty"`
+	Cluster bool `env:"CLUSTER" json:"cluster,omitempty" yaml:"cluster,omitempty"`
 }
 
 // clusterMode reports whether the client should run in Redis Cluster mode. A
@@ -38,5 +45,9 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Addresses, validation.Required, validation.Length(1, 0)),
+		validation.Field(&cfg.TLS, validation.By(func(any) error { return cfg.TLS.ValidateWithContext(ctx) })),
+		validation.Field(&cfg.DB, validation.By(func(any) error {
+			return redisclient.ValidateDB(cfg.DB, cfg.Addresses, cfg.Cluster)
+		})),
 	)
 }

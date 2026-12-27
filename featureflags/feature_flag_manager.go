@@ -74,7 +74,10 @@ type (
 		// concrete type of the returned value is provider-specific — callers typically
 		// type-assert or json.Marshal it back into a known struct.
 		GetObjectValue(ctx context.Context, feature string, defaultValue any, evalCtx EvaluationContext) (any, error)
-		// Close releases any backend resources held by the FeatureFlagManager.
-		Close() error
+		// Shutdown flushes and releases any backend resources held by the
+		// FeatureFlagManager. It returns when that is done or when ctx is,
+		// whichever is first. It is named Shutdown because that is the only name
+		// a do container calls.
+		Shutdown(ctx context.Context) error
 	}
 )

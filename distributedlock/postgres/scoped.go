@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	stderrors "errors"
 	"fmt"
 
@@ -123,10 +124,15 @@ func (s *ScopedLocker) WithLock(ctx context.Context, key string, fn func(ctx con
 			return platformerrors.Wrap(execErr, "acquiring transaction-scoped advisory lock")
 		}
 
+		var fence uint64
+		if scanErr := tx.QueryRowContext(ctx, queryXactFence).Scan(&fence); scanErr != nil {
+			return platformerrors.Wrap(scanErr, "reading fencing token")
+		}
+
 		acquired = true
 		s.acquireCounter.Add(ctx, 1)
 
-		return fn(ctx)
+		return fn(distributedlock.ContextWithToken(ctx, fence))
 	})
 
 	// Only a failure to acquire is an infrastructure signal; fn's own errors
@@ -161,18 +167,18 @@ func (s *ScopedLocker) TryWithLock(ctx context.Context, key string, fn func(ctx 
 
 	var acquired bool
 	err := s.db.WithTransaction(ctx, func(tx database.Tx) error {
-		var got bool
-		if scanErr := tx.QueryRowContext(ctx, queryTryLockXact, lockID).Scan(&got); scanErr != nil {
+		var fence sql.Null[uint64]
+		if scanErr := tx.QueryRowContext(ctx, queryTryLockXact, lockID).Scan(&fence); scanErr != nil {
 			return platformerrors.Wrap(scanErr, "calling pg_try_advisory_xact_lock")
 		}
-		if !got {
+		if !fence.Valid {
 			return errScopedNotAcquired
 		}
 
 		acquired = true
 		s.acquireCounter.Add(ctx, 1)
 
-		return fn(ctx)
+		return fn(distributedlock.ContextWithToken(ctx, fence.V))
 	})
 
 	if stderrors.Is(err, errScopedNotAcquired) {

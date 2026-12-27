@@ -42,6 +42,7 @@ type (
 		maxKeyLength       int
 		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
+		ownsStore          bool
 	}
 )
 
@@ -140,6 +141,17 @@ func WithStoreFailurePolicy(policy StoreFailurePolicy) Option {
 	}
 }
 
+// WithOwnedStore hands the Manager its record store to close: Close closes it.
+//
+// It is for a caller that builds the store solely for this Manager and keeps no
+// handle of its own, which is what idempotencycfg.NewManager does. Without it
+// the store stays its builder's to close, since it may be shared.
+func WithOwnedStore() Option {
+	return func(o *managerOptions) {
+		o.ownsStore = true
+	}
+}
+
 // WithLogger attaches a logger.
 func WithLogger(logger logging.Logger) Option {
 	return func(o *managerOptions) {
@@ -185,6 +197,9 @@ type DoOption func(*doOptions)
 // option set to a zero value.
 type doOptions struct {
 	ttl *time.Duration
+	// principal needs no pointer: an empty one and an absent one both name the
+	// shared key space.
+	principal string
 }
 
 // newDoOptions applies opts, ignoring nil entries.
@@ -210,5 +225,18 @@ func WithCallTTL(ttl time.Duration) DoOption {
 		if ttl > 0 {
 			o.ttl = &ttl
 		}
+	}
+}
+
+// WithPrincipal scopes this call's key to the caller it came from, so that two
+// principals using the same key hold two records and cannot be answered with
+// each other's results.
+//
+// The transport adapters always pass it. A direct caller of Do should too,
+// whenever the key was chosen by a client. An empty principal is the same as
+// none: the key space every unscoped call shares.
+func WithPrincipal(principal string) DoOption {
+	return func(o *doOptions) {
+		o.principal = principal
 	}
 }

@@ -253,3 +253,19 @@ func TestPrefixPattern(t *testing.T) {
 	// search box reads as before anybody types.
 	test.EqOp(t, `%`, PrefixPattern(""))
 }
+
+func TestContainsPattern(t *testing.T) {
+	t.Parallel()
+
+	test.EqOp(t, `%ad%`, ContainsPattern("ad"))
+	test.EqOp(t, `%100!%%`, ContainsPattern("100%"))
+	test.EqOp(t, `%a!_c%`, ContainsPattern("a_c"))
+	test.EqOp(t, `%a!!%`, ContainsPattern("a!"))
+	test.EqOp(t, `%a\%`, ContainsPattern(`a\`))
+
+	// The escape rule must not double the escapes the wildcard rules introduce.
+	test.EqOp(t, `%!%!!%`, ContainsPattern("%!"))
+
+	// An empty term is in every value.
+	test.EqOp(t, `%%`, ContainsPattern(""))
+}

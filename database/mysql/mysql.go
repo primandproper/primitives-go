@@ -10,6 +10,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/database/dialect"
 	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
 	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
@@ -26,10 +27,11 @@ const (
 // Client is the primary database querying client.
 type Client struct {
 	o11y     observability.Observer
-	timeFunc func() time.Time
 	config   database.ClientConfig
+	timeFunc func() time.Time
 	readDB   *sql.DB
 	writeDB  *sql.DB
+	closing  teardown.Once
 }
 
 var (
@@ -39,8 +41,8 @@ var (
 
 // NewDatabaseClient provides a new DataManager client.
 // If a metrics provider is supplied via WithMetricsProvider, the DB driver will
-// use it so SQL latency and other db.sql.* metrics are emitted (e.g.
-// db_sql_latency_milliseconds_bucket in Prometheus).
+// use it to emit the db.client.operation.duration histogram, in seconds, and the
+// db.sql.connection.* pool metrics.
 func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...Option) (*Client, error) {
 	o := newOptions(opts)
 	o11y := observability.NewObserver(tracingName, o.logger, o.tracerProvider)
@@ -65,7 +67,7 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
 	if !cfg.GetLogQueries() {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
@@ -204,7 +206,16 @@ func isRetryableConflict(err error) bool {
 
 // Close closes the database connection.
 func (q *Client) Close() error {
-	return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, func() error {
+		return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	})
 }
 
 // IsReady returns whether the database is ready for the querier.

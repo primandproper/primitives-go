@@ -8,8 +8,9 @@ import (
 //
 // Use std "errors" for Is, As and Unwrap — they work with these types, and they
 // work on an error that has crossed a gRPC connection too, provided that
-// connection has errors/grpc's UnaryErrorDecodingInterceptor installed and the
-// RPC was unary; a streaming RPC's error is not decoded on the client yet. [Is]
+// connection has errors/grpc's UnaryErrorDecodingInterceptor installed, the
+// server encodes its errors with errors/grpc's WithPeerDetail, and the RPC was
+// unary; a streaming RPC's error is not decoded on the client yet. [Is]
 // below says when you would want cockroachdb's instead.
 var (
 	New    = crdberrors.New

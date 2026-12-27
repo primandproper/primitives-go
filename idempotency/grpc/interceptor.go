@@ -26,9 +26,10 @@ var ErrNilManager = platformerrors.New("nil idempotency manager for the gRPC int
 
 // interceptor holds what every call needs, built once at construction.
 type interceptor struct {
-	manager *idempotency.Manager[Response]
-	cfg     *config
-	o11y    observability.Observer
+	manager   *idempotency.Manager[Response]
+	principal func(context.Context) (string, error)
+	cfg       *config
+	o11y      observability.Observer
 
 	unsupportedCounter metrics.Int64Counter
 	truncatedCounter   metrics.Int64Counter
@@ -42,21 +43,34 @@ type interceptor struct {
 // platform's gRPC server already accepts a slice of unary interceptors and
 // chains them.
 //
+// principal identifies the caller, and is required: each principal has its own
+// key space, so one caller can never be replayed another's reply. There is no
+// platform-wide notion of a principal to read from, and no safe default, so a
+// deployment that has one global key space says so with idempotency.NoPrincipal.
+// An error from it refuses the call; see the idempotency package on what makes a
+// good principal.
+//
 // Streaming is out of scope. A stream has no single request to fingerprint and
 // no single reply to record, so the same treatment would not mean anything.
 func NewUnaryServerInterceptor(
 	manager *idempotency.Manager[Response],
+	principal func(context.Context) (string, error),
 	opts ...Option,
 ) (grpc.UnaryServerInterceptor, error) {
 	if manager == nil {
 		return nil, ErrNilManager
 	}
 
+	if principal == nil {
+		return nil, idempotency.ErrNilPrincipalExtractor
+	}
+
 	cfg := newConfig(opts...)
 	i := &interceptor{
-		manager: manager,
-		cfg:     cfg,
-		o11y:    observability.NewObserver(serviceName, cfg.logger, cfg.tracerProvider),
+		manager:   manager,
+		principal: principal,
+		cfg:       cfg,
+		o11y:      observability.NewObserver(serviceName, cfg.logger, cfg.tracerProvider),
 	}
 
 	mp := metrics.EnsureMetricsProvider(cfg.metricsProvider)
@@ -96,12 +110,9 @@ func (i *interceptor) serve(
 
 	key, _ := keyFromIncoming(ctx, i.cfg.metadataKey)
 
-	principal := ""
-	if i.cfg.principal != nil {
-		var err error
-		if principal, err = i.cfg.principal(ctx); err != nil {
-			return nil, op.Error(err, "extracting call principal")
-		}
+	principal, err := i.principal(ctx)
+	if err != nil {
+		return nil, op.Error(err, "extracting call principal")
 	}
 
 	// grpc-go allows non-proto codecs. Such a call cannot be fingerprinted, and
@@ -133,7 +144,7 @@ func (i *interceptor) serve(
 		rawReply, rawErr = handler(ctx, req)
 
 		return record(rawReply, rawErr, i.cfg.maxResponseBytes)
-	})
+	}, idempotency.WithPrincipal(principal))
 	if err != nil {
 		if stderrors.Is(err, ErrNotProtoMessage) {
 			// The handler has already run inside Do, and its claim was

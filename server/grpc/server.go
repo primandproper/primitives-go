@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 )
@@ -49,6 +50,22 @@ const (
 	// DefaultShutdownTimeout is how long Serve lets in-flight RPCs finish once
 	// its context is done, when Config.ShutdownTimeout is unset.
 	DefaultShutdownTimeout = 30 * time.Second
+
+	// DefaultMaxConcurrentStreams bounds the RPCs one client connection may have
+	// open at once. grpc-go's own default is no bound, which lets a single
+	// connection hold as many handlers open as it likes. A client that reaches
+	// the bound queues further calls until a stream closes.
+	//
+	// WithServerOptions(grpc.MaxConcurrentStreams(n)) overrides it.
+	DefaultMaxConcurrentStreams = 250
+
+	// DefaultKeepaliveMinTime is the shortest interval at which a client may send
+	// keepalive pings. One that pings more often is disconnected. grpc-go's own
+	// default is five minutes, and it refuses pings on a connection with no RPCs
+	// in flight, which this package permits.
+	//
+	// WithServerOptions(grpc.KeepaliveEnforcementPolicy(p)) overrides both.
+	DefaultKeepaliveMinTime = 30 * time.Second
 
 	// hardStopGrace is how long a forced stop waits for the RPCs it cancelled to
 	// return before leaving them behind.
@@ -78,6 +95,18 @@ type (
 		ShutdownTimeout config.Duration `env:"SHUTDOWN_TIMEOUT" json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty"`
 
 		Port uint16 `env:"PORT" json:"port,omitempty" yaml:"port,omitempty"`
+
+		// AllowTLS12 lowers the TLS floor from 1.3 to 1.2. It exists for a load
+		// balancer that cannot speak TLS 1.3 to its backends, such as an AWS
+		// Application Load Balancer with no HTTPS listener on a TLS 1.3 security
+		// policy. It cannot be combined with RequirePostQuantumKeyExchange.
+		AllowTLS12 bool `env:"ALLOW_TLS12" json:"allowTLS12,omitempty" yaml:"allowTLS12,omitempty"`
+
+		// RequirePostQuantumKeyExchange refuses a TLS client that offers no hybrid
+		// post-quantum key exchange, rather than falling back to a classical one.
+		// It is for a deployment that controls both ends. Like AllowTLS12 it
+		// shapes TLS where it is served, and does not turn TLS on.
+		RequirePostQuantumKeyExchange bool `env:"REQUIRE_POST_QUANTUM_KEY_EXCHANGE" json:"requirePostQuantumKeyExchange,omitempty" yaml:"requirePostQuantumKeyExchange,omitempty"`
 	}
 
 	Server struct {
@@ -152,6 +181,11 @@ func NewGRPCServer(
 		grpc.ChainStreamInterceptor(stream...),
 		grpc.MaxRecvMsgSize(maxReceive),
 		grpc.MaxSendMsgSize(maxSend),
+		grpc.MaxConcurrentStreams(DefaultMaxConcurrentStreams),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             DefaultKeepaliveMinTime,
+			PermitWithoutStream: true,
+		}),
 	}
 
 	if resolved.TLSCertificateKeyFile != "" && resolved.TLSCertificateFile != "" {
@@ -162,11 +196,18 @@ func NewGRPCServer(
 
 		// No client certificate is requested: this is server authentication,
 		// not mutual TLS.
-		tlsConfig := tlspolicy.ServerConfig()
+		tlsConfig := tlspolicy.ServerConfig(tlspolicy.Options{
+			AllowTLS12:                    resolved.AllowTLS12,
+			RequirePostQuantumKeyExchange: resolved.RequirePostQuantumKeyExchange,
+		})
 		tlsConfig.Certificates = []tls.Certificate{serverCert}
 
 		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
+
+	// The caller's options go last, because grpc-go lets a later option override
+	// an earlier one.
+	serverOpts = append(serverOpts, o.serverOptions...)
 
 	grpcServer := grpc.NewServer(serverOpts...)
 	for _, rf := range registrationFunctions {

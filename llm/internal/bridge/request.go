@@ -12,8 +12,8 @@ import (
 )
 
 // toolResultErrorPrefix marks a failed tool result. any-llm-go's normalized
-// message shape has no is_error flag — its Anthropic provider hardcodes false
-// — so the fact that a tool failed reaches the model as text or not at all.
+// message shape has no is_error flag, so the fact that a tool failed reaches the
+// model as text or not at all.
 const toolResultErrorPrefix = "error: "
 
 // toolTypeFunction is the only tool type the OpenAI-shaped API defines, and it
@@ -70,9 +70,7 @@ func Params(req *llm.CompletionRequest, model string) (anyllm.CompletionParams, 
 }
 
 // Messages translates platform messages into any-llm-go's, prepending the
-// system prompt as a leading system message. any-llm-go's Anthropic provider
-// hoists that message back out into the top-level system parameter, so the one
-// shape reaches both providers correctly.
+// system prompt as a leading system message, which is where OpenAI takes it.
 //
 // One platform message can become several: a tool message answering three calls
 // becomes three wire messages, because OpenAI's shape carries exactly one
@@ -148,8 +146,8 @@ func userMessage(msg *llm.Message) ([]anyllm.Message, error) {
 }
 
 // assistantMessage renders an assistant turn being replayed to the model.
-// Reasoning is carried, because a provider that requires thinking blocks to be
-// echoed back rejects a transcript that dropped them.
+// Reasoning text is carried; Part.Signature is not, because any-llm-go has
+// nowhere to put it.
 func assistantMessage(msg *llm.Message) ([]anyllm.Message, error) {
 	var (
 		text      strings.Builder
@@ -165,6 +163,9 @@ func assistantMessage(msg *llm.Message) ([]anyllm.Message, error) {
 			text.WriteString(part.Text)
 		case llm.PartThinking:
 			thinking.WriteString(part.Text)
+		case llm.PartRedactedThinking:
+			// Encrypted by, and only legible to, the provider that produced it.
+			// A transcript started there can still be continued here.
 		case llm.PartToolUse:
 			if part.ToolUse == nil {
 				return nil, invalidRequest("tool_use part has no tool use")

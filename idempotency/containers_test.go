@@ -369,7 +369,7 @@ func TestIdempotency_RedisExpiry_InFlight(T *testing.T) {
 
 		// Stand in for a process killed mid-execution: the claim is written
 		// and never completed.
-		must.NoError(t, m.store.Set(ctx, m.storeKey(testKey), &Record[wireShaped]{
+		must.NoError(t, m.store.Set(ctx, m.storeKey(scopeKey("", testKey)), &Record[wireShaped]{
 			CreatedAt:   time.Now().UTC(),
 			Fingerprint: testFingerprint,
 			ClaimID:     "dead-process",

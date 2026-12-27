@@ -63,7 +63,12 @@ func (*FeatureFlagManager) GetObjectValue(_ context.Context, _ string, defaultVa
 	return defaultValue, nil
 }
 
-// Close implements the FeatureFlagManager interface.
+// Shutdown implements the FeatureFlagManager interface.
+func (*FeatureFlagManager) Shutdown(context.Context) error {
+	return nil
+}
+
+// Close does nothing, as Shutdown does.
 func (*FeatureFlagManager) Close() error {
 	return nil
 }

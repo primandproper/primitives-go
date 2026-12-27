@@ -346,7 +346,7 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		ctx := t.Context()
 
-		// GetLogQueries() == false suppresses db.statement on
+		// GetLogQueries() == false suppresses db.query.text on
 		// spans, so query text does not leak into traces.
 		exampleConfig := &testClientConfig{
 			connectionString: filepath.Join(t.TempDir(), "test.db"),

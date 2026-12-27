@@ -89,6 +89,8 @@ func (t *breakerTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	ctx := req.Context()
 
 	if breaker.CannotProceed() {
+		closeRequestBody(req)
+
 		t.obs.circuitRejections.Add(ctx, 1, requestAttrs(req))
 
 		// Wrapped rather than replaced: errors/http already maps

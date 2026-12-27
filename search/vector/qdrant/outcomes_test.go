@@ -31,10 +31,10 @@ func TestIndexManager_ReportsOneOutcomePerCall(T *testing.T) {
 		failures int
 		cancel   bool
 	}{
-		{name: "upsert with an invalid ID", call: upsert(vectorsearch.Vector[doc]{ID: "a"})},
+		{name: "upsert with an invalid ID", call: upsert(vectorsearch.Vector[doc]{})},
 		{name: "upsert without an embedding", call: upsert(vectorsearch.Vector[doc]{ID: "1"})},
 		{name: "upsert of the wrong dimension", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{1}})},
-		{name: "delete with an invalid ID", call: func(ctx context.Context, im *IndexManager[doc]) error { return im.Delete(ctx, "a") }},
+		{name: "delete with an invalid ID", call: func(ctx context.Context, im *IndexManager[doc]) error { return im.Delete(ctx, "") }},
 		{name: "upsert that will not encode", call: upsert(vectorsearch.Vector[doc]{ID: "1", Embedding: []float32{float32(math.NaN()), 0, 0}})},
 		{name: "query that will not encode", call: func(ctx context.Context, im *IndexManager[doc]) error {
 			_, err := im.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{float32(math.NaN()), 0, 0}})

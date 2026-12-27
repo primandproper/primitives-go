@@ -5,15 +5,35 @@ import (
 	"context"
 	"errors"
 	"io"
+
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+)
+
+var (
+	// ErrNotFound is returned when an operation names an object that does not
+	// exist. Implementations join it with the provider's own error, so errors.Is
+	// matches it on every backend and a caller can tell a missing object from an
+	// outage without importing a storage driver's error package.
+	ErrNotFound = platformerrors.New("object not found")
+
+	// ErrAlreadyExists is returned by Save when WithCreateOnly was given and an
+	// object is already stored at the path. That object is left as it was.
+	ErrAlreadyExists = platformerrors.New("object already exists")
 )
 
 // UploadManager reads and writes objects in a storage provider.
 type UploadManager interface {
-	// Save writes the contents of r to the object at path.
+	// Save writes the contents of r to the object at path, replacing any object
+	// already there unless WithCreateOnly is given.
+	//
+	// A caller storing content a user supplied should pass WithContentType with a
+	// type it chose, or WithContentDisposition("attachment"). See
+	// SaveOptions.ContentType for why.
 	Save(ctx context.Context, path string, r io.Reader, opts ...SaveOption) error
-	// Open returns a reader for the object at path. The caller must close it.
+	// Open returns a reader for the object at path. The caller must close it. A
+	// missing object is ErrNotFound.
 	Open(ctx context.Context, path string) (io.ReadCloser, error)
-	// Delete removes the object at path.
+	// Delete removes the object at path. A missing object is ErrNotFound.
 	Delete(ctx context.Context, path string) error
 	// Exists reports whether an object exists at path.
 	Exists(ctx context.Context, path string) (bool, error)
@@ -34,9 +54,20 @@ type (
 
 		// ContentType sets the stored Content-Type. When empty, the provider sniffs it from the
 		// content on write.
+		//
+		// Sniffing lets whoever supplied the content choose the type. An upload that
+		// sniffs as text/html and is served from the bucket's origin runs its scripts
+		// there, which is stored cross-site scripting. Callers that serve user uploads
+		// should set this explicitly, or set ContentDisposition to "attachment".
 		ContentType string
 		// CacheControl sets the stored Cache-Control header for served objects.
 		CacheControl string
+		// ContentDisposition sets the stored Content-Disposition header for served objects.
+		// "attachment" makes a browser download the object rather than render it.
+		ContentDisposition string
+		// CreateOnly makes Save fail with ErrAlreadyExists, rather than overwrite, when an object
+		// is already stored at the path.
+		CreateOnly bool
 	}
 )
 
@@ -48,6 +79,17 @@ func WithContentType(contentType string) SaveOption {
 // WithCacheControl sets the stored Cache-Control header for a saved object.
 func WithCacheControl(cacheControl string) SaveOption {
 	return func(o *SaveOptions) { o.CacheControl = cacheControl }
+}
+
+// WithContentDisposition sets the stored Content-Disposition header for a saved object.
+func WithContentDisposition(contentDisposition string) SaveOption {
+	return func(o *SaveOptions) { o.ContentDisposition = contentDisposition }
+}
+
+// WithCreateOnly makes Save fail with ErrAlreadyExists, rather than overwrite, when an object is
+// already stored at the path.
+func WithCreateOnly() SaveOption {
+	return func(o *SaveOptions) { o.CreateOnly = true }
 }
 
 // BuildSaveOptions resolves SaveOptions from a list of options. UploadManager implementations call

@@ -37,7 +37,9 @@ func newMiddleware() (func(http.Handler) http.Handler, error) {
 		return nil, err
 	}
 
-	return idempotencyhttp.NewMiddleware(manager)
+	// This API has a single caller. One with users passes a function returning
+	// the authenticated user's ID instead, so that each has their own keys.
+	return idempotencyhttp.NewMiddleware(manager, idempotency.NoPrincipal)
 }
 
 // Example shows the client and server halves together: one key, two requests,

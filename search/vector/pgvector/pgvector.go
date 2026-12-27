@@ -54,7 +54,6 @@ type IndexManager[T any] struct {
 	queryCounter      metrics.Int64Counter
 	errCounter        metrics.Int64Counter
 	latencyHist       metrics.Float64Histogram
-	indexName         string
 	quotedIndex       string
 	quotedMetadataCol string
 	distanceOperator  string
@@ -64,9 +63,13 @@ type IndexManager[T any] struct {
 
 var _ vectorsearch.Index[any] = (*IndexManager[any])(nil)
 
-// NewIndexManager builds a pgvector-backed IndexManager. It runs an idempotent
-// schema migration on construction (CREATE EXTENSION + CREATE TABLE + CREATE INDEX)
-// so the table for indexName is guaranteed to exist after the constructor returns.
+// NewIndexManager builds a pgvector-backed IndexManager over the table named
+// indexName, which must already exist: Schema renders the DDL for the caller's own
+// migrations, and WithCreateSchema runs it here instead.
+//
+// It reads the table's shape before returning. A table that is not there is
+// ErrSchemaMissing, and one built for another dimension or metric is
+// vectorsearch.ErrIndexMismatch.
 func NewIndexManager[T any](
 	ctx context.Context,
 	cfg *Config,
@@ -99,6 +102,11 @@ func NewIndexManager[T any](
 	}
 
 	o := newOptions(opts)
+
+	schema, err := Schema(&resolved, indexName)
+	if err != nil {
+		return nil, err
+	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -137,7 +145,6 @@ func NewIndexManager[T any](
 		queryCounter:      queryCounter,
 		errCounter:        errCounter,
 		latencyHist:       latencyHist,
-		indexName:         indexName,
 		quotedIndex:       dialect.Postgres.QuoteIdentifier(indexName),
 		quotedMetadataCol: dialect.Postgres.QuoteIdentifier(metaCol),
 		distanceOperator:  op,
@@ -145,8 +152,14 @@ func NewIndexManager[T any](
 		dimension:         resolved.Dimension,
 	}
 
-	if migrateErr := im.ensureTable(ctx); migrateErr != nil {
-		return nil, migrateErr
+	if o.createSchema {
+		if createErr := im.createSchema(ctx, schema); createErr != nil {
+			return nil, createErr
+		}
+	}
+
+	if verifyErr := im.verifySchema(ctx); verifyErr != nil {
+		return nil, verifyErr
 	}
 
 	return im, nil
@@ -165,59 +178,6 @@ func operatorAndOpClass(metric vectorsearch.DistanceMetric) (op, opsClass string
 	default:
 		return "", "", platformerrors.Wrapf(vectorsearch.ErrInvalidMetric, "metric %q", metric)
 	}
-}
-
-// ensureSchemaLockKey is the constant int64 used for a Postgres transaction-scoped
-// advisory lock around schema migrations. Without serialization, concurrent calls to
-// CREATE EXTENSION IF NOT EXISTS race against themselves: Postgres' existence check
-// is not atomic with the catalog insert, so racing transactions can both pass the
-// check and one of them then collides on pg_extension_name_index. The constant value
-// is arbitrary but must be stable across processes that share a database.
-const ensureSchemaLockKey int64 = 0x7067766563746f72 // "pgvector" as ASCII
-
-// ensureTable runs the idempotent schema migration. It is safe to call repeatedly
-// and concurrently — concurrent callers serialize via a transaction-scoped advisory
-// lock so they observe each other's CREATE EXTENSION as already-done.
-func (i *IndexManager[T]) ensureTable(ctx context.Context) error {
-	ctx, op := i.o11y.Begin(ctx)
-	defer op.End()
-
-	stmts := []string{
-		`CREATE EXTENSION IF NOT EXISTS vector`,
-		fmt.Sprintf(
-			`CREATE TABLE IF NOT EXISTS %s (
-				id text PRIMARY KEY,
-				embedding vector(%d) NOT NULL,
-				%s jsonb NOT NULL DEFAULT '{}'::jsonb
-			)`,
-			i.quotedIndex, i.dimension, i.quotedMetadataCol,
-		),
-		fmt.Sprintf(
-			`CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s)`,
-			dialect.Postgres.QuoteIdentifier(i.indexName+"_embedding_idx"), i.quotedIndex, i.indexOpsClass,
-		),
-	}
-
-	// The advisory lock is transaction-scoped, so concurrent callers serialize until this
-	// transaction commits or rolls back — both released for us by WithTransaction.
-	if err := i.db.WithTransaction(ctx, func(tx database.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, ensureSchemaLockKey); err != nil {
-			return op.Error(err, "acquiring pgvector schema advisory lock")
-		}
-
-		for _, stmt := range stmts {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				return op.Error(err, "ensuring pgvector schema (%s)", firstWords(stmt))
-			}
-		}
-
-		return nil
-	}); err != nil {
-		i.errCounter.Add(ctx, 1)
-		return err
-	}
-
-	return nil
 }
 
 // Upsert implements vectorsearch.Index.

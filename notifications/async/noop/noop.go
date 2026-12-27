@@ -38,3 +38,8 @@ func (*AsyncNotifier) Publish(context.Context, string, *async.Event) error {
 func (*AsyncNotifier) Close() error {
 	return nil
 }
+
+// Shutdown is Close under the name a do container calls.
+func (a *AsyncNotifier) Shutdown(context.Context) error {
+	return a.Close()
+}

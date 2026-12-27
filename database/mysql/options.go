@@ -40,7 +40,8 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 }
 
 // WithMetricsProvider attaches a metrics provider; the DB driver uses it to
-// emit SQL latency and other db.sql.* metrics.
+// emit the db.client.operation.duration histogram and the db.sql.connection.*
+// pool metrics.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
 }

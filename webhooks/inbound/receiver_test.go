@@ -156,6 +156,25 @@ func TestReceiver_ServeHTTP(T *testing.T) {
 		test.SliceLen(t, 0, published)
 	})
 
+	// A store outage says nothing about the delivery, which may be authentic.
+	T.Run("answers 503 when the signing secret is unavailable", func(t *testing.T) {
+		t.Parallel()
+
+		var published []*Delivery
+
+		receiver, err := NewReceiver(
+			&stubVerifier{provider: "acme", err: platformerrors.Join(ErrSecretUnavailable, errStoreDown)},
+			capturingPublisher(nil, &published),
+		)
+		must.NoError(t, err)
+
+		res := httptest.NewRecorder()
+		receiver.ServeHTTP(res, post(t, body, nil))
+
+		test.EqOp(t, http.StatusServiceUnavailable, res.Code)
+		test.SliceLen(t, 0, published)
+	})
+
 	// The case the whole design turns on: nothing was acked, so the delivery is still the
 	// provider's and its retry is what covers the outage.
 	T.Run("does not ack a delivery it could not publish", func(t *testing.T) {

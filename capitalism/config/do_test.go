@@ -28,7 +28,7 @@ func TestRegisterPaymentManager(T *testing.T) {
 		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123"},
 		})
 
 		RegisterPaymentManager(i)
@@ -36,6 +36,29 @@ func TestRegisterPaymentManager(T *testing.T) {
 		pm, err := do.Invoke[capitalism.PaymentManager](i)
 		must.NoError(t, err)
 		test.NotNil(t, pm)
+	})
+}
+
+func TestRegisterWebhookHandler(T *testing.T) {
+	T.Parallel()
+
+	T.Run("standard", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.ProvideValue(i, t.Context())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
+		do.ProvideValue(i, &Config{
+			Provider: StripeProvider,
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
+		})
+
+		RegisterWebhookHandler(i)
+
+		handler, err := do.Invoke[capitalism.WebhookHandler](i)
+		must.NoError(t, err)
+		test.NotNil(t, handler)
 	})
 }
 

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -113,8 +115,9 @@ func TestNewDatabaseClient_QuerySpans(T *testing.T) {
 		provider, recorder := recordingTracerProvider(t)
 		queryOnce(t, true, WithTracerProvider(provider))
 
-		test.SliceLen(t, 1, spansNamed(recorder, querySpanName))
-		test.True(t, carriesText(recorder, "SELECT 1"))
+		spans := spansNamed(recorder, querySpanName)
+		must.SliceLen(t, 1, spans)
+		test.True(t, slices.Contains(spans[0].Attributes(), attribute.String("db.query.text", "SELECT 1")))
 	})
 }
 

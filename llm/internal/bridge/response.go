@@ -10,10 +10,9 @@ import (
 
 // Response translates a completion back into the platform's shape.
 //
-// Two things are lost on the way in, both upstream of here. any-llm-go
-// collapses Anthropic's stop_sequence onto OpenAI's "stop", so a response that
-// ended on a stop sequence reports llm.StopReasonEndTurn rather than
-// llm.StopReasonStopSequence. And it flattens a response's content blocks into
+// Two things are lost on the way in, both upstream of here. OpenAI reports a
+// stop sequence as "stop", so a response that ended on one reports
+// llm.StopReasonEndTurn rather than llm.StopReasonStopSequence. And any-llm-go flattens a response's content blocks into
 // one text string plus sidecar tool calls, so the platform parts come back in
 // canonical order — reasoning, then text, then tool calls — rather than the
 // order the model emitted them in. Neither is recoverable without going around

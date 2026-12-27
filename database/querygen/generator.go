@@ -71,10 +71,16 @@ func (g *Generator) Dialect() dialect.Dialect {
 // substringMatch renders a case-insensitive substring match of column against a
 // bound argument.
 //
-// The wildcards are concatenated around the bound value rather than the caller
-// passing '%term%', because a caller assembling the pattern is a caller who can
-// forget to escape a literal '%' in a user's search term, which turns a search
-// for "50%" into a search for everything.
+// The argument is the raw search term. The statement escapes the term's own
+// wildcards and concatenates the two that make it a substring match, so there is
+// no pattern for a caller to assemble and no escaping for one to forget — which
+// is what would turn a search for "%" into a search for everything. See
+// escapedTerm for the escaping, and [ContainsPattern] for the same pattern built
+// in Go. A caller must not combine the two: a term escaped twice matches rows
+// containing the escape characters.
+//
+// The parentheses are for sqlc's SQLite grammar rather than for a server, as
+// they are around a prefix search's predicate — see Generator.prefixCondition.
 //
 // Postgres has an operator for this and it is ILIKE, which folds case by the
 // database's collation rules — Unicode included. Neither of the others has one.
@@ -102,13 +108,31 @@ func (g *Generator) Dialect() dialect.Dialect {
 func (g *Generator) substringMatch(column, argument string) string {
 	switch g.dialect {
 	case dialect.MySQL:
-		return fmt.Sprintf("LOWER(%s) LIKE CONCAT('%%', LOWER(sqlc.arg(%s)), '%%')", column, argument)
+		return fmt.Sprintf("(LOWER(%s) LIKE CONCAT('%%', %s, '%%') ESCAPE '%s')",
+			column, escapedTerm(fmt.Sprintf("LOWER(sqlc.arg(%s))", argument)), LikeEscape)
 	case dialect.SQLite:
-		return fmt.Sprintf("LOWER(%s) LIKE '%%' || LOWER(sqlc.arg(%s)) || '%%'", column, argument)
+		return fmt.Sprintf("(LOWER(%s) LIKE '%%' || %s || '%%' ESCAPE '%s')",
+			column, escapedTerm(fmt.Sprintf("LOWER(sqlc.arg(%s))", argument)), LikeEscape)
 	// Postgres, which For has already narrowed the alternatives to.
 	default:
-		return fmt.Sprintf("%s ILIKE '%%' || sqlc.arg(%s)::text || '%%'", column, argument)
+		return fmt.Sprintf("(%s ILIKE '%%' || %s || '%%' ESCAPE '%s')",
+			column, escapedTerm(fmt.Sprintf("sqlc.arg(%s)::text", argument)), LikeEscape)
 	}
+}
+
+// escapedTerm wraps a SQL expression so that the LIKE wildcards in its value,
+// and [LikeEscape] itself, stand for themselves. It is escapeLike written in
+// SQL, and all three dialects spell it the same way.
+//
+// The escape character is replaced first, innermost. Each REPLACE reads what the
+// one inside it wrote, so replacing it any later would double the escapes the
+// wildcards had just been given.
+func escapedTerm(expression string) string {
+	for _, special := range []string{LikeEscape, "%", "_"} {
+		expression = fmt.Sprintf("REPLACE(%s, '%s', '%s')", expression, special, LikeEscape+special)
+	}
+
+	return expression
 }
 
 // prefixPatternArgument renders the bound side of a prefix match: the argument

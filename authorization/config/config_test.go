@@ -285,6 +285,16 @@ func TestNewCachedResolver(T *testing.T) {
 		test.True(t, set.Has(permRead))
 	})
 
+	T.Run("a nil resolver is refused with or without a cache", func(t *testing.T) {
+		t.Parallel()
+
+		for _, c := range []cache.Cache[authorization.PermissionSet]{nil, newCache(t)} {
+			wrapped, err := NewCachedResolver(t.Context(), &Config{}, nil, c)
+			test.ErrorIs(t, err, errors.ErrNilInputParameter)
+			test.Nil(t, wrapped)
+		}
+	})
+
 	T.Run("a nil config is the zero config", func(t *testing.T) {
 		t.Parallel()
 

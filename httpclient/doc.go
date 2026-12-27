@@ -16,8 +16,9 @@ overridden after it:
 
 	client, err := httpclient.NewHTTPClient(append(cfg.Options(), httpclient.WithTracing(true))...)
 
-The error reports only that the client could not be instrumented — the metrics
-provider refused an instrument. Nothing else here can fail.
+The error reports that the client could not be instrumented, because the metrics
+provider refused an instrument, or that a dial guard was combined with
+WithTransport, where it could not be enforced. Nothing else here can fail.
 
 # The exchange
 
@@ -42,6 +43,12 @@ body. A body that is not text at all — a CBOR problem document, a gzip stream
 from a confused gateway — is reported as its size and media type rather than run
 through a string, because mojibake in a log line fails at a UTF-8 column one
 layer away from anything that explains it.
+
+A successful body is bounded too, because it is read whole before it is decoded
+and a timeout bounds time and not bytes. Past DefaultMaxResponseBody, 32 MiB,
+the exchange fails with a *ResponseTooLargeError. WithMaxResponseBody moves the
+limit for one exchange, and WithDefaultMaxResponseBody for every exchange over a
+client. Neither touches a response read from http.Client.Do directly.
 
 # The encoding is a choice, and JSON is only its default
 
@@ -78,7 +85,8 @@ BaseURLClient binds a client to one service's root, so a call site names a path:
 
 It is the other half every consumer rebuilds, and the joining is url.URL.JoinPath's
 rather than string concatenation, which is where the doubled slash and the
-missing one come from.
+missing one come from. A path whose ".." segments climb out of the base is
+refused with ErrPathOutsideBaseURL.
 
 # The exchange adds no resilience
 
@@ -93,7 +101,8 @@ What the error does carry is the classification those transports already use. A
 retry.ErrUnretryable under errors.Is, so a caller wrapping a whole operation in
 a retry.Policy of its own stops on a 400 and keeps trying a 429 — the same rule,
 read from an error instead of from a response, rather than a second copy of it
-free to drift.
+free to drift. It carries the response's Retry-After too, which such a policy
+waits out up to its MaxDelay.
 
 # Resilience
 
@@ -192,7 +201,7 @@ precondition this transport has no business answering from a stored copy.
 
 # Request signing
 
-WithRequestSigning stamps an HMAC signature over every outgoing request body, so
+WithRequestSigning stamps an HMAC signature over every outgoing request, so
 a first-party callee can prove the call came from a holder of the shared key:
 
 	client, err := httpclient.NewHTTPClient(
@@ -214,27 +223,50 @@ also has WithHTTPCache.
 
 # Redirects
 
-A client follows redirects by default, as http.Client does. WithFollowRedirects
-turns that off, and Config.DisableRedirects is the same switch from the
-environment:
+A plain client follows redirects, as http.Client does. One with
+WithRequestSigning or WithAuthorization does not, unless it is told to:
 
 	client, err := httpclient.NewHTTPClient(
 		httpclient.WithRequestSigning(signer),
-		httpclient.WithFollowRedirects(false),
+		httpclient.WithFollowRedirects(true),
 	)
 
-It matters for any client that carries a credential, because http.Client
-follows a redirect above every layer this package installs. Each hop is a new
-request through the whole stack — re-signed, rate limited, retried, and judged
-by the breaker on its own — so a signing client that follows a redirect sends
-a freshly, validly signed request to whatever host the redirect names. A
-leaked header would be the smaller problem.
+WithFollowRedirects(false), or Config.DisableRedirects from the environment,
+turns following off for a client of any kind.
+
+A client that carries a credential is different because http.Client follows a
+redirect above every layer this package installs. Each hop is a new request
+through the whole stack — re-signed, rate limited, retried, and judged by the
+breaker on its own — so a signing client that follows a redirect sends a
+freshly, validly signed request to whatever host the redirect names. A leaked
+header would be the smaller problem.
 
 Not followed, the 3xx is the response the caller gets and no second request is
 made. Through Exchange it is a *StatusError whose StatusCode is the 3xx and
 whose Location is where the server pointed. Error does not print Location, for
 the reason it prints the path and not the query: a redirect target's query
 string is where a token ends up.
+
+# Fetching a URL somebody else supplied
+
+A webhook delivery or an import-from-link feature sends requests where its users
+say to, and a user can say 169.254.169.254, or a service that trusts anything
+inside the network. Any client that fetches a caller-supplied URL needs
+WithPublicAddressesOnly:
+
+	client, err := httpclient.NewHTTPClient(
+		httpclient.WithPublicAddressesOnly(),
+	)
+
+The check is made in the dialer, on the address being connected to, so a
+redirect to an internal host and a name that resolves differently the second
+time are both refused. WithDialGuard takes a rule of the caller's own, and an
+address has to satisfy every guard given. It is off by default because most
+clients exist to call internal services.
+
+A refusal matches ErrAddressRefused. It is not retried, and the circuit breaker
+does not count it. A guarded client ignores the proxy environment variables, and
+cannot be combined with WithTransport.
 
 # The nesting is fixed
 

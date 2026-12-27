@@ -11,6 +11,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/authentication/webauthn/webauthntest"
 	"github.com/primandproper/primitives-go/v3/cache"
 	"github.com/primandproper/primitives-go/v3/cache/memory"
+	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
@@ -340,6 +341,35 @@ func TestSessionStore_Consume(T *testing.T) {
 				test.SliceEmpty(t, c.deletes)
 			})
 		}
+	})
+}
+
+func TestSessionStore_Close(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes a cache it owns", func(t *testing.T) {
+		t.Parallel()
+
+		c := &cachemock.CacheMock[webauthn.SessionData]{CloseFunc: func() error { return errBoom }}
+		store, err := NewSessionStore(c, WithOwnedCache())
+		must.NoError(t, err)
+
+		test.ErrorIs(t, store.Close(), errBoom)
+
+		c.CloseFunc = func() error { return nil }
+		test.NoError(t, store.Close())
+		test.SliceLen(t, 2, c.CloseCalls())
+	})
+
+	T.Run("leaves a cache it was lent alone", func(t *testing.T) {
+		t.Parallel()
+
+		c := &cachemock.CacheMock[webauthn.SessionData]{}
+		store, err := NewSessionStore(c)
+		must.NoError(t, err)
+
+		test.NoError(t, store.Close())
+		test.SliceEmpty(t, c.CloseCalls())
 	})
 }
 

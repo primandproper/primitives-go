@@ -16,11 +16,13 @@ obtained by type assertion: database.RawAccess for the *sql.DB, and this
 package's PgxAccess for the native pools.
 
 Both surfaces are traced. The database/sql layer carries the otelsql
-instrumentation (spans and the db.sql.* metric series, unchanged from earlier
-releases), and the pools carry a pgx tracer for statements issued natively
-through PgxAccess — Query, QueryRow, Exec, SendBatch, CopyFrom, and Prepare —
-spanned in otelsql's own sql.* naming so that a trace reads as one database
-rather than two.
+instrumentation (spans, the db.client.operation.duration histogram and the
+db.sql.connection.* pool metrics), and the pools carry a pgx tracer for
+statements issued natively through PgxAccess — Query, QueryRow, Exec, SendBatch,
+CopyFrom, and Prepare — spanned in otelsql's own sql.* naming so that a trace
+reads as one database rather than two. Both report the query text, when the
+config's LogQueries asks for it, as db.query.text and under no other name; the
+database package's documentation covers moving dashboards off db.statement.
 
 Each statement is spanned once. The two surfaces run on the same connections,
 so pgx's tracer hook fires for the database/sql layer's statements as well; the

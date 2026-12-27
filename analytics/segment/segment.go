@@ -8,7 +8,9 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/analytics"
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -39,6 +41,7 @@ type (
 		eventCounter   metrics.Int64Counter
 		errorCounter   metrics.Int64Counter
 		circuitBreaker circuitbreaking.CircuitBreaker
+		closing        teardown.Once
 	}
 
 	// breakerCallback bridges the Segment client's asynchronous delivery outcomes
@@ -134,6 +137,7 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	logger := logging.EnsureLogger(o.logger)
+	circuitBreaker = circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(logger))
 
 	client, err := segment.NewWithConfig(apiKey, segment.Config{
 		Callback: &breakerCallback{
@@ -157,15 +161,24 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	return c, nil
 }
 
-// Close wraps the internal client's Close method.
+// Close is Shutdown under the name this reporter had for it first.
 func (c *EventReporter) Close(ctx context.Context) error {
-	_, op := c.o11y.Begin(ctx)
+	return c.Shutdown(ctx)
+}
+
+// Shutdown flushes the client's buffer and closes the client. It returns when
+// that finishes or when ctx is done, whichever is first; an error matching ctx's
+// means the flush was still running, and buffered events may not arrive.
+//
+// Calling it again waits for the same flush and reports the same result.
+func (c *EventReporter) Shutdown(ctx context.Context) error {
+	ctx, op := c.o11y.Begin(ctx)
 	defer op.End()
 
 	// The error is returned rather than only logged: this is the final flush of
 	// whatever is still buffered, and a caller shutting down is the last chance
 	// anyone has to notice those events did not make it.
-	if err := c.client.Close(); err != nil {
+	if err := c.closing.Do(ctx, c.client.Close); err != nil {
 		return observability.PrepareError(err, op.Span(), "closing connection")
 	}
 

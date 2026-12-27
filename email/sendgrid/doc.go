@@ -21,10 +21,15 @@ event webhooks rather than from this call.
 
 # What one send is
 
-SendEmail delivers one HTML message to one recipient, passing the caller's
-context through to the request. It is synchronous and does not retry; a failed
-send — transport error or unexpected status — scores the circuit breaker, and
-while that breaker is open every call returns circuitbreaking.ErrCircuitBroken.
+SendEmail delivers one message, HTML with an optional plain-text alternative, to
+one recipient, passing the caller's context through to the request. It is
+synchronous and does not retry; a failed send — transport error or unexpected
+status — scores the circuit breaker, and while that breaker is open every call
+returns circuitbreaking.ErrCircuitBroken.
+
+The Receipt carries the X-Message-Id response header. SendGrid's event webhook
+reports a longer sg_message_id that begins with it, so compare the two by prefix
+rather than for equality.
 
 Addressing goes through the SDK's own mail helper rather than
 email.FormatAddress, because the payload carries the display name and the

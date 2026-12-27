@@ -20,7 +20,7 @@ var _ email.Emailer = &EmailerMock{}
 //
 //		// make and configure a mocked email.Emailer
 //		mockedEmailer := &EmailerMock{
-//			SendEmailFunc: func(ctx context.Context, details *email.OutboundEmailMessage) error {
+//			SendEmailFunc: func(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 //				panic("mock out the SendEmail method")
 //			},
 //		}
@@ -31,7 +31,7 @@ var _ email.Emailer = &EmailerMock{}
 //	}
 type EmailerMock struct {
 	// SendEmailFunc mocks the SendEmail method.
-	SendEmailFunc func(ctx context.Context, details *email.OutboundEmailMessage) error
+	SendEmailFunc func(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -47,7 +47,7 @@ type EmailerMock struct {
 }
 
 // SendEmail calls SendEmailFunc.
-func (mock *EmailerMock) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (mock *EmailerMock) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	if mock.SendEmailFunc == nil {
 		panic("EmailerMock.SendEmailFunc: method is nil but Emailer.SendEmail was just called")
 	}

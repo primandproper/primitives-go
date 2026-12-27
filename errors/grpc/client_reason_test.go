@@ -198,7 +198,7 @@ func TestStripEncodedErrorDetail(T *testing.T) {
 
 	// The status an interceptor builds: both details, for two different readers.
 	fromTheStore := platformerrors.Wrap(sentinel, "scanning widget_catalog_entries")
-	full := statusWithDetails(context.Background(), codes.FailedPrecondition, "fetching the widget", fromTheStore)
+	full := statusWithDetails(context.Background(), newConfig(WithPeerDetail()), codes.FailedPrecondition, "fetching the widget", fromTheStore)
 	must.SliceLen(T, 2, full.Proto().GetDetails())
 
 	T.Run("the client detail survives and the peer detail does not", func(t *testing.T) {
@@ -321,10 +321,10 @@ func TestErrorEncodingInterceptors_attachTheReason(T *testing.T) {
 		test.False(t, ok)
 	})
 
-	T.Run("the encoded chain is still there beside it", func(t *testing.T) {
+	T.Run("WithPeerDetail puts the encoded chain beside it", func(t *testing.T) {
 		t.Parallel()
 
-		interceptor := UnaryErrorEncodingInterceptor()
+		interceptor := UnaryErrorEncodingInterceptor(WithPeerDetail())
 		handler := func(context.Context, any) (any, error) {
 			return nil, platformerrors.Wrap(sentinel, "storing the object")
 		}
@@ -449,7 +449,7 @@ func TestStripEncodedErrorDetailInterceptors(T *testing.T) {
 		t.Parallel()
 
 		strip := StripEncodedErrorDetailUnaryServerInterceptor()
-		encode := UnaryErrorEncodingInterceptor()
+		encode := UnaryErrorEncodingInterceptor(WithPeerDetail())
 		info := &grpc.UnaryServerInfo{FullMethod: "/test/Method"}
 
 		_, err := strip(t.Context(), "request", info, func(ctx context.Context, req any) (any, error) {
@@ -478,7 +478,7 @@ func TestStripEncodedErrorDetailInterceptors(T *testing.T) {
 		t.Parallel()
 
 		strip := StripEncodedErrorDetailStreamServerInterceptor()
-		encode := StreamErrorEncodingInterceptor()
+		encode := StreamErrorEncodingInterceptor(WithPeerDetail())
 		info := &grpc.StreamServerInfo{FullMethod: "/test/Stream"}
 		ss := &mockServerStream{ctx: context.Background()}
 

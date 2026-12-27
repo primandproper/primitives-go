@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// SignatureHeader carries the signature(s) over the request body.
+	// SignatureHeader carries the signature(s) over the request.
 	SignatureHeader = "X-Platform-Signature"
 
 	// TimestampHeader carries the signing timestamp, as Unix seconds. It is the
@@ -18,9 +18,20 @@ const (
 	// a receiver can reject a stale request before doing any HMAC work.
 	TimestampHeader = "X-Platform-Timestamp"
 
-	// SchemeV1 is the only scheme this package mints. It is the literal prefix
-	// bound into the signed bytes, so changing it is a wire break, not a rename.
+	// SchemeV1 signs the timestamp and the body, and nothing about where the
+	// request is going. It is what Sign and Verify speak, and it suits a webhook,
+	// whose receiver is one known endpoint. A Signer or Verifier uses it only
+	// when WithScheme says to.
+	//
+	// It is the literal prefix bound into the signed bytes, so changing it is a
+	// wire break, not a rename.
 	SchemeV1 = "v1"
+
+	// SchemeV2 signs the timestamp, method, host, path, raw query, and a digest
+	// of the body. It is what NewSigner and NewVerifier use unless told
+	// otherwise. The package doc gives the exact bytes. Like SchemeV1, it is
+	// itself part of them.
+	SchemeV2 = "v2"
 
 	// DefaultTolerance is how far a signature's timestamp may sit from the
 	// verifier's clock before verification rejects it.
@@ -34,8 +45,9 @@ const (
 
 var (
 	// ErrInvalidSignature indicates a signature header that is missing,
-	// malformed, carries no recognized scheme, or does not match the body under
-	// any key the verifier holds. The cases are deliberately one error: telling
+	// malformed, carries no scheme the verifier accepts, or does not match the
+	// request under any key the verifier holds, and a request for a host the
+	// verifier was not told is its own. The cases are deliberately one error: telling
 	// a caller which of them applied tells an attacker how close a forgery came.
 	ErrInvalidSignature = platformerrors.New("invalid request signature")
 
@@ -63,6 +75,15 @@ var (
 	// ErrNilKeySource indicates a constructor called without a KeySource. It
 	// wraps errors.ErrNilInputParameter, so a caller may check either.
 	ErrNilKeySource = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil signing key source")
+
+	// ErrInvalidScheme indicates a WithScheme that a constructor cannot act on:
+	// a scheme this package does not have, none at all, or more than one for a
+	// Signer, which mints exactly one.
+	ErrInvalidScheme = platformerrors.Wrap(platformerrors.ErrUnrecognizedInputValue, "invalid request signature scheme")
+
+	// ErrInvalidPublicHost indicates a WithPublicHosts that names no hosts, or
+	// names something other than a bare host.
+	ErrInvalidPublicHost = platformerrors.Wrap(platformerrors.ErrUnrecognizedInputValue, "invalid public host")
 )
 
 // Keyring carries the HMAC keys a signature is minted and checked under.
@@ -98,8 +119,8 @@ func (k Keyring) Keys() [][]byte {
 }
 
 type (
-	// Signer stamps a request with whatever proves its body was produced by
-	// someone holding the key.
+	// Signer stamps a request with whatever proves it was produced by someone
+	// holding the key.
 	//
 	// It takes the request rather than a header bag and a []byte, and that is
 	// what keeps it honest: the bytes it signs are read from the same request
@@ -113,7 +134,7 @@ type (
 
 		// SignRequest reads req's body through RequestBody and writes the proof
 		// into req.Header. It writes headers rather than returning one value
-		// because a scheme may carry more than one — v1 sets a timestamp beside
+		// because a scheme may carry more than one — NewSigner's sets a timestamp beside
 		// its signature, so a receiver can shed a stale request before hashing
 		// anything.
 		//
@@ -128,7 +149,7 @@ type (
 	// Verifier checks that a request was signed by a holder of a key it trusts,
 	// and is the inbound half of Signer.
 	//
-	// NewVerifier is only its v1 implementation. A scheme this package did not
+	// NewVerifier builds only this package's implementation. A scheme this package did not
 	// design — a proof in another header, in another format — satisfies these
 	// same two methods, so a service checking somebody else's signature runs the
 	// same middleware over the same seam rather than a second verification stack
@@ -144,8 +165,8 @@ type (
 		// spans and log lines; nothing dispatches on it.
 		Scheme() string
 
-		// VerifyRequest checks req and returns nil only if its body was signed
-		// under a key this verifier holds. A request carrying no proof at all is
+		// VerifyRequest checks req and returns nil only if it was signed under
+		// a key this verifier holds. A request carrying no proof at all is
 		// ErrInvalidSignature: unsigned and badly signed are both "did not prove
 		// it holds the key".
 		//

@@ -215,13 +215,12 @@ func (s *stream) handle(chunk *anyllm.ChatCompletionChunk) {
 
 // accumulateToolCall folds one streamed tool call delta into the accumulator.
 //
-// The two providers disagree about what a delta is, and neither says which it
+// OpenAI-shaped servers disagree about what a delta is, and none says which it
 // is doing. OpenAI sends the ID and name once and then bare argument fragments;
-// Anthropic sends the ID and name every time along with the arguments
-// accumulated so far. any-llm-go drops the tool call index on the way through,
+// others send the ID and name every time along with the arguments accumulated so
+// far. any-llm-go drops the tool call index on the way through,
 // so the ID is the only handle on identity, and a repeated ID is ambiguous:
-// Anthropic re-sending the whole call, or an OpenAI-compatible server repeating
-// the ID on a fragment.
+// a server re-sending the whole call, or one repeating the ID on a fragment.
 //
 // The prefix test settles it. Cumulative arguments always start with everything
 // already seen for that call; a fragment does not, because it is the
@@ -231,8 +230,8 @@ func (s *stream) handle(chunk *anyllm.ChatCompletionChunk) {
 // The one case this cannot get right is a provider that interleaves fragments
 // of several tool calls, since an ID-less fragment can then only be attributed
 // to the most recently opened call. That needs the wire's tool call index, which
-// any-llm-go drops, so it is not recoverable here at all. Neither provider does
-// it today: both stream one call to completion before starting the next.
+// any-llm-go drops, so it is not recoverable here at all. OpenAI does not do
+// it today: it streams one call to completion before starting the next.
 func (s *stream) accumulateToolCall(call *anyllm.ToolCall) {
 	args := call.Function.Arguments
 

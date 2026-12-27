@@ -52,6 +52,7 @@ func newTestInterceptor(tb testing.TB, opts ...Option) grpc.UnaryServerIntercept
 	return newInterceptorFor(tb, newTestManager(tb), opts...)
 }
 
+// newInterceptorFor builds an interceptor with one global key space.
 func newInterceptorFor(
 	tb testing.TB,
 	manager *idempotency.Manager[Response],
@@ -59,7 +60,19 @@ func newInterceptorFor(
 ) grpc.UnaryServerInterceptor {
 	tb.Helper()
 
-	i, err := NewUnaryServerInterceptor(manager, opts...)
+	return newScopedInterceptor(tb, manager, idempotency.NoPrincipal, opts...)
+}
+
+// newScopedInterceptor builds an interceptor scoped by principal.
+func newScopedInterceptor(
+	tb testing.TB,
+	manager *idempotency.Manager[Response],
+	principal func(context.Context) (string, error),
+	opts ...Option,
+) grpc.UnaryServerInterceptor {
+	tb.Helper()
+
+	i, err := NewUnaryServerInterceptor(manager, principal, opts...)
 	must.NoError(tb, err)
 
 	return i

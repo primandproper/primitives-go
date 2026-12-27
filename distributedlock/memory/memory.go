@@ -17,6 +17,10 @@ import (
 
 const serviceName = "in_memory_distributed_lock"
 
+// lockHeldKey is set to false on the span of a release that found the lock
+// already gone.
+const lockHeldKey = "lock.held"
+
 var (
 	_ distributedlock.Locker = (*Locker)(nil)
 	_ distributedlock.Lock   = (*lock)(nil)
@@ -41,7 +45,11 @@ type Locker struct {
 	refreshCounter metrics.Int64Counter
 	contendCounter metrics.Int64Counter
 	latencyHist    metrics.Float64Histogram
-	mu             sync.Mutex
+	// fence is the last fencing token handed out. One counter serves every key,
+	// which keeps each key's tokens increasing without an entry per key that
+	// could never be swept.
+	fence uint64
+	mu    sync.Mutex
 }
 
 // NewLocker constructs a new in-memory Locker.
@@ -129,12 +137,14 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 
 	token := identifiers.New()
 	l.held[key] = &held{token: token, expires: now.Add(ttl)}
+	l.fence++
 	l.acquireCounter.Add(ctx, 1)
 
 	return &lock{
 		locker: l,
 		key:    key,
 		token:  token,
+		fence:  l.fence,
 		ttl:    ttl,
 	}, nil
 }
@@ -153,13 +163,18 @@ func (l *Locker) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (l *Locker) Shutdown(context.Context) error {
+	return l.Close()
+}
+
 // release is the internal release path called by lock handles. It runs under the
 // Locker's mutex and verifies the token still owns the key.
 //
-// It spans and times like Acquire does. Both siblings instrument this path; this
-// one counted the successes and recorded nothing else, so a release that failed
-// because the lock had already expired left no trace at all — which is the case
-// worth seeing, since it means someone else may already hold the key.
+// It spans and times like Acquire does. A lock that is no longer held is returned
+// to the caller and not logged, as in the redis and postgres providers: only the
+// caller knows whether it matters, and one that keeps a lock until it lapses
+// expects it. The span records it either way.
 func (l *Locker) release(ctx context.Context, key, token string) error {
 	ctx, op := l.o11y.BeginCustom(ctx, "release")
 	defer op.End()
@@ -176,7 +191,9 @@ func (l *Locker) release(ctx context.Context, key, token string) error {
 
 	current, ok := l.held[key]
 	if !ok || current.token != token || l.clock.Now().After(current.expires) {
-		return op.Error(distributedlock.ErrLockNotHeld, "releasing lock")
+		op.SpanOnly(lockHeldKey, false)
+
+		return distributedlock.ErrLockNotHeld
 	}
 	delete(l.held, key)
 	l.releaseCounter.Add(ctx, 1)
@@ -219,6 +236,7 @@ type lock struct {
 	locker *Locker
 	key    string
 	token  string
+	fence  uint64
 	ttl    time.Duration
 }
 
@@ -227,6 +245,9 @@ func (l *lock) Key() string { return l.key }
 
 // TTL implements distributedlock.Lock.
 func (l *lock) TTL() time.Duration { return l.ttl }
+
+// Token implements distributedlock.Lock.
+func (l *lock) Token() uint64 { return l.fence }
 
 // Release implements distributedlock.Lock.
 func (l *lock) Release(ctx context.Context) error {

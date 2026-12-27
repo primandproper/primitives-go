@@ -1,6 +1,8 @@
 package observability
 
 import (
+	"context"
+
 	"github.com/primandproper/primitives-go/v3/config/injection"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
@@ -65,6 +67,31 @@ func InvokePillars(i do.Injector) (*Pillars, error) {
 	p.Profiler = profiler
 
 	return p, nil
+}
+
+// RegisterPillars registers a *Pillars built from the injector's *Config, and
+// installs it as the process's OpenTelemetry globals when it is first resolved.
+// InvokePillars resolves it, so any component wired through the injector is
+// enough to do that.
+// Prerequisite: context.Context and *Config must be registered in the injector.
+//
+// It is the whole of a service's observability wiring. The per-pillar
+// registrations (loggingcfg.RegisterLogger, tracingcfg.RegisterTracerProvider,
+// and so on) are for a container that wants pillars individually; they install
+// no globals, and InvokePillars prefers this bundle to them. Resolving a pillar
+// both ways builds it twice, which for the pprof profiler is an error: the
+// second finds the port taken.
+func RegisterPillars(i do.Injector) {
+	do.Provide(i, func(i do.Injector) (*Pillars, error) {
+		pillars, err := do.MustInvoke[*Config](i).NewPillars(do.MustInvoke[context.Context](i))
+		if err != nil {
+			return nil, err
+		}
+
+		InstallGlobals(pillars)
+
+		return pillars, nil
+	})
 }
 
 // RegisterO11yConfigs registers sub-configs extracted from *Config with the injector.

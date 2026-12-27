@@ -6,7 +6,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
-// Option configures the issuer this package constructs. The zero
+// Option configures the issuers and verifiers this package constructs. The zero
 // configuration works: an absent logger logs nowhere, an absent tracer provider
 // traces nowhere, and an absent metrics provider records nothing.
 type Option func(*options)

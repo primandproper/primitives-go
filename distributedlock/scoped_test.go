@@ -260,6 +260,7 @@ func TestScopedLocker_WithScopedClock(T *testing.T) {
 				}
 
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return nil },
 				}, nil
 			},
@@ -300,6 +301,7 @@ func TestScopedLocker_WithScopedClock(T *testing.T) {
 				}
 
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return nil },
 				}, nil
 			},
@@ -375,6 +377,7 @@ func TestScopedLocker_LockerFailures(T *testing.T) {
 		raw := &distributedlockmock.LockerMock{
 			AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return errReleaseBroken },
 				}, nil
 			},
@@ -400,6 +403,7 @@ func TestScopedLocker_LockerFailures(T *testing.T) {
 		raw := &distributedlockmock.LockerMock{
 			AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return distributedlock.ErrLockNotHeld },
 				}, nil
 			},

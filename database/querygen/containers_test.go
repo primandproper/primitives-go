@@ -975,6 +975,61 @@ func runWidgetSuite(t *testing.T, ctx context.Context, d dialect.Dialect, db *sq
 		test.Eq(t, []string{"w_005"}, found)
 	})
 
+	t.Run("the search condition matches the term's own wildcards literally", func(t *testing.T) {
+		// An owner of its own, so these rows move no other subtest's id lists.
+		const literalAccount = "account_literal"
+
+		widgets := [][2]string{
+			{"w_020", "100%"},
+			{"w_021", "1000"},
+			{"w_022", "a_c"},
+			{"w_023", "abc"},
+			{"w_024", "wow!"},
+			{"w_025", `a\c`},
+		}
+
+		for i := range widgets {
+			insertWidget(t, ctx, d, db, widgets[i][0], widgets[i][1], literalAccount)
+		}
+
+		g := For(d)
+		column := Qualify(widgetsTable, "name")
+
+		search := func(t *testing.T, predicate, bound string) []string {
+			t.Helper()
+
+			statement, order := bindArguments(d, fmt.Sprintf("SELECT %s FROM %s WHERE %s = sqlc.arg(%s) AND %s ORDER BY %s",
+				IDColumn, widgetsTable, BelongsToAccountColumn, BelongsToAccountColumn, predicate, IDColumn))
+
+			return scanIDs(t, ctx, db, statement, argumentsFor(t, order, map[string]any{
+				BelongsToAccountColumn: literalAccount,
+				"name_query":           bound,
+			}))
+		}
+
+		// A query of the caller's own, binding the whole pattern.
+		handWritten := fmt.Sprintf("(%s LIKE %s ESCAPE '%s')", column, g.prefixPatternArgument("name_query"), LikeEscape)
+
+		for term, expected := range map[string][]string{
+			"100%": {"w_020"},
+			"100":  {"w_020", "w_021"},
+			"a_c":  {"w_022"},
+			"%":    {"w_020"},
+			"_":    {"w_022"},
+			"!":    {"w_024"},
+			"!%":   nil,
+			"!_":   nil,
+			`\`:    {"w_025"},
+			"":     {"w_020", "w_021", "w_022", "w_023", "w_024", "w_025"},
+		} {
+			test.Eq(t, expected, search(t, g.ContainsCondition(column, "name_query"), term), test.Sprintf("term %q", term))
+			test.Eq(t, expected, search(t, handWritten, ContainsPattern(term)), test.Sprintf("pattern for %q", term))
+		}
+
+		// Folding and escaping compose.
+		test.Eq(t, []string{"w_022"}, search(t, g.ContainsCondition(column, "name_query"), "A_C"))
+	})
+
 	t.Run("the prefix search pages by the column it searched", func(t *testing.T) {
 		// id, name, owner. w_013 matches and is archived below, w_014 does not
 		// match, and w_015 matches but belongs to somebody else — one row per

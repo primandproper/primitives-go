@@ -76,7 +76,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `circuitbreaking`  | Circuit breaker                               | partitioned                           |
 | `retry`            | Retry with backoff                            | —                                     |
 | `idempotency`      | At-most-once effect for retried requests      | http, grpc (server + client)          |
-| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, generic HMAC          |
+| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, revenuecat, twilio, generic HMAC |
 
 ### Observability & operations
 | Package         | Purpose                              | Implementations                                    |
@@ -96,7 +96,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `authentication/oauth2server/mcp`   | An MCP server behind oauth2server's Verifier: bearer guard, RFC 9728 document, SDK `TokenVerifier` | — |
 | `authorization`                     | Role/permission policy, enforcement                                         | static (default), cached (+ http, grpc) |
 | `cryptography`                      | Cryptographic primitives                                                    | encryption (aes, kms), hashing |
-| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v1                             |
+| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v2, v1                         |
 | `random`                            | Secure randomness                                                           | —                              |
 | `identifiers`                       | ID generation                                                               | —                              |
 

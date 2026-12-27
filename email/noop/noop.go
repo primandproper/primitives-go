@@ -1,5 +1,5 @@
 // Package noop is the email.Emailer that sends nothing. SendEmail accepts every
-// message and returns nil, so password resets, receipts, and verification links
+// message and returns an empty receipt, so password resets, receipts, and verification links
 // are addressed, rendered, and dropped — with no bounce, no provider-side log,
 // and no error for anyone to notice.
 //
@@ -9,6 +9,9 @@
 // nothing in the metrics distinguishes that from a quiet week. email/config
 // builds it only for the "noop" provider name; an unrecognized name is
 // errors.ErrUnknownProvider.
+//
+// The receipt's ProviderMessageID is empty because no provider accepted the
+// message, so none named it.
 package noop
 
 import (
@@ -20,7 +23,7 @@ import (
 var _ email.Emailer = (*Emailer)(nil)
 
 // Emailer is the email.Emailer that sends nothing: SendEmail accepts every
-// message and returns nil.
+// message and returns an empty receipt.
 type Emailer struct{}
 
 // NewEmailer returns a new no-op Emailer.
@@ -29,6 +32,6 @@ func NewEmailer() *Emailer {
 }
 
 // SendEmail is a no-op.
-func (*Emailer) SendEmail(context.Context, *email.OutboundEmailMessage) error {
-	return nil
+func (*Emailer) SendEmail(context.Context, *email.OutboundEmailMessage) (*email.Receipt, error) {
+	return &email.Receipt{}, nil
 }

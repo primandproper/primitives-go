@@ -4,7 +4,7 @@
 // Logging, tracing, and metrics are threaded into components as options, because
 // each records what a particular component did. A profiler records what the
 // process did, so nothing is instrumented with it — observability.Pillars holds
-// one to start and stop it, and no constructor in this module takes one. That is
+// one in order to stop it, and no constructor in this module takes one. That is
 // why Pillars.Deps hands back three things and not four.
 //
 // Two implementations answer the interface and they differ in who does the
@@ -20,9 +20,9 @@ package profiling
 
 import "context"
 
-// Provider manages the lifecycle of continuous profiling.
-// Start begins profiling; Shutdown stops it gracefully.
+// Provider is a running profiler. Every implementation begins profiling in its
+// constructor, so holding one means it is already running and a failure to start
+// is the constructor's error. Shutdown stops it gracefully.
 type Provider interface {
-	Start(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }

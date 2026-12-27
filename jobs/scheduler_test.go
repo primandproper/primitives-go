@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -288,6 +289,19 @@ func TestScheduler_Register(T *testing.T) {
 
 		err := newTestScheduler(t).Register(jobs.Job{Name: "one", Run: noop})
 		test.ErrorIs(t, err, jobs.ErrInvalidJob)
+	})
+
+	T.Run("with a lease shorter than the interval", func(t *testing.T) {
+		t.Parallel()
+
+		err := newTestScheduler(t).Register(jobs.Job{
+			Name: "one", Interval: testInterval, LeaseTTL: testInterval - 1, Run: noop,
+		})
+		test.ErrorIs(t, err, jobs.ErrInvalidJob)
+
+		test.NoError(t, newTestScheduler(t).Register(jobs.Job{
+			Name: "one", Interval: testInterval, LeaseTTL: testInterval, Run: noop,
+		}))
 	})
 
 	T.Run("with a schedule instead of an interval", func(t *testing.T) {
@@ -1115,32 +1129,21 @@ func TestScheduler_Leasing(T *testing.T) {
 		})
 	})
 
-	T.Run("counts a lease that expired mid-run", func(t *testing.T) {
+	T.Run("counts a run that outlived its claim", func(t *testing.T) {
 		t.Parallel()
 
 		synctest.Test(t, func(t *testing.T) {
 			spy := newCounterSpy()
 			ran := make(chan struct{}, 1)
 
-			locker := &distributedlockmock.LockerMock{
-				AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
-					return &distributedlockmock.LockMock{
-						ReleaseFunc: func(context.Context) error {
-							return distributedlock.ErrLockNotHeld
-						},
-					}, nil
-				},
-			}
-
-			scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
-				jobs.WithSchedulerMetricsProvider(spy.provider()))
-			must.NoError(t, err)
-
+			scheduler := newTestScheduler(t, jobs.WithSchedulerMetricsProvider(spy.provider()))
 			must.NoError(t, scheduler.Register(jobs.Job{
 				Name:       "overrunner",
-				Interval:   time.Hour,
+				Schedule:   jobs.MustCron("0 3 * * *"),
+				LeaseTTL:   time.Minute,
 				RunOnStart: true,
 				Run: func(context.Context) error {
+					time.Sleep(2 * time.Minute)
 					ran <- struct{}{}
 
 					return nil
@@ -1153,38 +1156,86 @@ func TestScheduler_Leasing(T *testing.T) {
 			synctest.Wait()
 
 			test.EqOp(t, int64(1), spy.count("jobs_scheduler_leases_expired"))
+			test.EqOp(t, int64(0), spy.count("jobs_scheduler_lock_errors"))
 		})
 	})
 
-	T.Run("counts a release that fails for its own reasons", func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		releaseErr error
+		lockErrors int64
+	}{
+		"gives the handle back only once its claim has lapsed":    {},
+		"a backend that expired the claim itself is not an error": {releaseErr: distributedlock.ErrLockNotHeld},
+		"counts a release that fails for its own reasons":         {releaseErr: errors.New("lock backend is down"), lockErrors: 1},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				const lease = 90 * time.Minute
+
+				spy := newCounterSpy()
+				var releases atomic.Int64
+
+				locker := &distributedlockmock.LockerMock{
+					AcquireFunc: func(_ context.Context, _ string, ttl time.Duration) (distributedlock.Lock, error) {
+						test.EqOp(t, lease, ttl)
+
+						return &distributedlockmock.LockMock{
+							ReleaseFunc: func(ctx context.Context) error {
+								releases.Add(1)
+								test.NoError(t, ctx.Err())
+
+								return tc.releaseErr
+							},
+						}, nil
+					},
+				}
+
+				scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
+					jobs.WithSchedulerMetricsProvider(spy.provider()))
+				must.NoError(t, err)
+
+				must.NoError(t, scheduler.Register(jobs.Job{
+					Name:       "claimant",
+					Interval:   time.Hour,
+					LeaseTTL:   lease,
+					RunOnStart: true,
+					Run:        func(context.Context) error { return nil },
+				}))
+
+				go scheduler.Run()
+				synctest.Wait()
+
+				// Closing gives nothing back either: the slot has been run, and the
+				// replicas that are left must not run it again.
+				must.NoError(t, scheduler.Close(context.Background()))
+
+				time.Sleep(lease - time.Second)
+				test.EqOp(t, int64(0), releases.Load())
+
+				time.Sleep(2 * time.Second)
+				test.EqOp(t, int64(1), releases.Load())
+				test.EqOp(t, tc.lockErrors, spy.count("jobs_scheduler_lock_errors"))
+				test.EqOp(t, int64(0), spy.count("jobs_scheduler_failures"))
+				test.EqOp(t, int64(0), spy.count("jobs_scheduler_leases_expired"))
+			})
+		})
+	}
+
+	T.Run("a calendar run may outlast its claim on the fire time", func(t *testing.T) {
 		t.Parallel()
 
 		synctest.Test(t, func(t *testing.T) {
 			spy := newCounterSpy()
 			ran := make(chan struct{}, 1)
 
-			// Not ErrLockNotHeld: the lease did not expire, the backend simply
-			// could not be told to let go of it. That is a lock error rather
-			// than a "this job may have run twice" warning.
-			locker := &distributedlockmock.LockerMock{
-				AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
-					return &distributedlockmock.LockMock{
-						ReleaseFunc: func(context.Context) error {
-							return errors.New("lock backend is down")
-						},
-					}, nil
-				},
-			}
-
-			scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
-				jobs.WithSchedulerMetricsProvider(spy.provider()))
-			must.NoError(t, err)
-
+			scheduler := newTestScheduler(t, jobs.WithSchedulerMetricsProvider(spy.provider()))
 			must.NoError(t, scheduler.Register(jobs.Job{
-				Name:       "unreleasable",
-				Interval:   time.Hour,
-				RunOnStart: true,
+				Name:     "nightly",
+				Schedule: jobs.MustCron("0 3 * * *"),
 				Run: func(context.Context) error {
+					time.Sleep(time.Hour)
 					ran <- struct{}{}
 
 					return nil
@@ -1196,9 +1247,36 @@ func TestScheduler_Leasing(T *testing.T) {
 			<-ran
 			synctest.Wait()
 
-			test.EqOp(t, int64(1), spy.count("jobs_scheduler_lock_errors"))
+			// Nobody takes a fire time this late, so nothing went wrong.
+			test.EqOp(t, int64(1), spy.count("jobs_scheduler_runs"))
 			test.EqOp(t, int64(0), spy.count("jobs_scheduler_leases_expired"))
-			test.EqOp(t, int64(0), spy.count("jobs_scheduler_failures"))
+		})
+	})
+
+	T.Run("takes no fencing token from a locker that can do without", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			// Acquire is left unset on the mock, so calling it panics.
+			locker := &unfencedLocker{unfenced: newTestLocker(t)}
+
+			scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker)
+			must.NoError(t, err)
+
+			ran := make(chan struct{}, 1)
+			must.NoError(t, scheduler.Register(jobs.Job{
+				Name:       "unfenced",
+				Interval:   testInterval,
+				RunOnStart: true,
+				Run: func(context.Context) error {
+					ran <- struct{}{}
+
+					return nil
+				},
+			}))
+
+			runScheduler(t, scheduler)
+			<-ran
 		})
 	})
 
@@ -1240,8 +1318,337 @@ func TestScheduler_Leasing(T *testing.T) {
 	})
 }
 
+// unfencedLocker is a Locker that offers AcquireUnfenced and serves it from
+// another Locker.
+type unfencedLocker struct {
+	unfenced distributedlock.Locker
+	distributedlockmock.LockerMock
+}
+
+func (l *unfencedLocker) AcquireUnfenced(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	return l.unfenced.Acquire(ctx, key, ttl)
+}
+
+// stallingClock is a clock whose first wait ends stall later than it was asked
+// to, which is what a suspended process sees when it is resumed.
+func stallingClock(stall time.Duration) clock.Clock {
+	var waits atomic.Int64
+
+	wall := clock.NewClock()
+
+	return &clockmock.ClockMock{
+		NowFunc:   wall.Now,
+		SinceFunc: wall.Since,
+		NewTickerFunc: func(d time.Duration) clock.Ticker {
+			if waits.Add(1) == 1 {
+				d += stall
+			}
+
+			return wall.NewTicker(d)
+		},
+	}
+}
+
+// skewedClock is a clock that reads offset away from the bubble's time, which is
+// how a replica with a wrong clock looks to the ones around it.
+func skewedClock(offset time.Duration) clock.Clock {
+	return &clockmock.ClockMock{
+		NowFunc:       func() time.Time { return time.Now().Add(offset) },
+		SinceFunc:     func(t time.Time) time.Duration { return time.Now().Add(offset).Sub(t) },
+		NewTickerFunc: clock.NewClock().NewTicker,
+	}
+}
+
+// fleetJob is the job a fleet test registers on every replica. record notes a
+// run and is safe to call from any of them.
+type fleetJob func(record func()) jobs.Job
+
+// runFleet runs one job on several replicas sharing a locker, for as long as
+// drive takes, and returns when each run started. It must be called inside a
+// synctest bubble.
+func runFleet(t *testing.T, build fleetJob, drive func(start func(offset time.Duration))) []time.Time {
+	t.Helper()
+
+	var (
+		mu   sync.Mutex
+		runs []time.Time
+	)
+
+	record := func() {
+		mu.Lock()
+		defer mu.Unlock()
+
+		runs = append(runs, time.Now())
+	}
+
+	locker := newTestLocker(t)
+
+	var fleet []*jobs.Scheduler
+
+	drive(func(offset time.Duration) {
+		scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
+			jobs.WithSchedulerClock(skewedClock(offset)))
+		must.NoError(t, err)
+		must.NoError(t, scheduler.Register(build(record)))
+
+		fleet = append(fleet, scheduler)
+
+		go scheduler.Run()
+	})
+
+	for _, scheduler := range fleet {
+		must.NoError(t, scheduler.Close(context.Background()))
+	}
+
+	return runs
+}
+
+// oncePerSlot asserts that runs holds exactly one run in each of want
+// consecutive slots.
+func oncePerSlot(t *testing.T, runs []time.Time, slot time.Duration, want int) {
+	t.Helper()
+
+	must.SliceLen(t, want, runs)
+
+	for i, ran := range runs {
+		test.EqOp(t, runs[0].Truncate(slot).Add(time.Duration(i)*slot), ran.Truncate(slot))
+	}
+}
+
+func TestScheduler_Fleet(T *testing.T) {
+	T.Parallel()
+
+	const interval = 10 * time.Second
+
+	T.Run("an interval job runs once per interval across staggered replicas", func(t *testing.T) {
+		t.Parallel()
+
+		for name, lease := range map[string]time.Duration{"derived lease": 0, "lease of exactly the interval": interval} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					runs := runFleet(t, func(record func()) jobs.Job {
+						return jobs.Job{Name: "sweep", Interval: interval, LeaseTTL: lease, Run: func(context.Context) error {
+							time.Sleep(5 * time.Millisecond)
+							record()
+
+							return nil
+						}}
+					}, func(start func(time.Duration)) {
+						for range 3 {
+							start(0)
+							time.Sleep(2 * time.Second)
+						}
+
+						// Six seconds in. The first slot is the one the fleet
+						// started in, and the ten after it are the ones it owes.
+						time.Sleep(11*interval - 7*time.Second)
+					})
+
+					oncePerSlot(t, runs, interval, 10)
+				})
+			})
+		}
+	})
+
+	T.Run("a cron job runs once per fire time across skewed clocks", func(t *testing.T) {
+		t.Parallel()
+
+		for _, spec := range []string{"* * * * *", "@every 1m"} {
+			t.Run(spec, func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					runs := runFleet(t, func(record func()) jobs.Job {
+						return jobs.Job{Name: "calendar", Schedule: jobs.MustCron(spec), Run: func(context.Context) error {
+							record()
+
+							return nil
+						}}
+					}, func(start func(time.Duration)) {
+						// Off the minute, so no replica's clock starts on one.
+						time.Sleep(10 * time.Second)
+
+						for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+							start(offset)
+							time.Sleep(3 * time.Second)
+						}
+
+						time.Sleep(10 * time.Minute)
+					})
+
+					// Every run is the fast clock's, a second ahead of the minute.
+					for i := range runs {
+						runs[i] = runs[i].Add(time.Second)
+					}
+
+					oncePerSlot(t, runs, time.Minute, 10)
+				})
+			})
+		}
+	})
+
+	T.Run("a failed slot is not retried by another replica", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			runs := runFleet(t, func(record func()) jobs.Job {
+				return jobs.Job{Name: "failing", Interval: interval, Run: func(context.Context) error {
+					record()
+
+					return errJob
+				}}
+			}, func(start func(time.Duration)) {
+				for range 3 {
+					start(0)
+					time.Sleep(2 * time.Second)
+				}
+
+				time.Sleep(4*interval - 7*time.Second)
+			})
+
+			oncePerSlot(t, runs, interval, 3)
+		})
+	})
+
+	T.Run("a replica that overran does not rerun slots others have run", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int64
+
+			// A lease with no margin, so a claim is gone the moment it can be.
+			runs := runFleet(t, func(record func()) jobs.Job {
+				return jobs.Job{Name: "sluggish", Interval: interval, LeaseTTL: interval, Run: func(context.Context) error {
+					record()
+
+					if calls.Add(1) == 1 {
+						time.Sleep(19500 * time.Millisecond)
+					}
+
+					return nil
+				}}
+			}, func(start func(time.Duration)) {
+				// Nine seconds into a slot. The second replica is a second behind
+				// it, and so at the very start of the one after.
+				time.Sleep(9 * time.Second)
+				start(0)
+				time.Sleep(time.Second)
+				start(0)
+				time.Sleep(6*interval - time.Second)
+			})
+
+			oncePerSlot(t, runs, interval, 6)
+		})
+	})
+
+	T.Run("a replica stalled past the claim leaves the fire time alone", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var runs atomic.Int64
+
+			spy := newCounterSpy()
+			locker := newTestLocker(t)
+
+			for _, replicaClock := range []clock.Clock{clock.NewClock(), stallingClock(5 * time.Minute)} {
+				scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, locker,
+					jobs.WithSchedulerClock(replicaClock),
+					jobs.WithSchedulerMetricsProvider(spy.provider()))
+				must.NoError(t, err)
+
+				must.NoError(t, scheduler.Register(jobs.Job{
+					Name:     "hourly",
+					Schedule: jobs.MustCron("0 * * * *"),
+					Run: func(context.Context) error {
+						runs.Add(1)
+
+						return nil
+					},
+				}))
+
+				runScheduler(t, scheduler)
+			}
+
+			// Past the first fire time and the stalled replica's late arrival.
+			time.Sleep(time.Until(jobs.MustCron("0 * * * *").Next(time.Now())) + 10*time.Minute)
+
+			test.EqOp(t, int64(1), runs.Load())
+			test.EqOp(t, int64(1), spy.count("jobs_scheduler_skipped"))
+
+			// And it is back on schedule afterwards.
+			time.Sleep(time.Hour)
+
+			test.EqOp(t, int64(2), runs.Load())
+			test.EqOp(t, int64(2), spy.count("jobs_scheduler_skipped"))
+		})
+	})
+
+	T.Run("RunOnStart runs once for the fleet and leaves the next fire alone", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			runs := runFleet(t, func(record func()) jobs.Job {
+				return jobs.Job{Name: "eager", Schedule: jobs.MustCron("0 * * * *"), RunOnStart: true, Run: func(context.Context) error {
+					record()
+
+					return nil
+				}}
+			}, func(start func(time.Duration)) {
+				for range 3 {
+					start(0)
+					time.Sleep(15 * time.Minute)
+				}
+
+				time.Sleep(20 * time.Minute)
+			})
+
+			must.SliceLen(t, 2, runs)
+			test.EqOp(t, time.Hour, runs[1].Sub(runs[0]))
+		})
+	})
+}
+
 func TestScheduler_Close(T *testing.T) {
 	T.Parallel()
+
+	T.Run("an expired context cancels the running jobs", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			entered := make(chan struct{}, 1)
+			observed := make(chan error, 1)
+
+			scheduler := newTestScheduler(t)
+			must.NoError(t, scheduler.Register(jobs.Job{
+				Name:       "cooperative",
+				Interval:   time.Hour,
+				RunOnStart: true,
+				Run: func(ctx context.Context) error {
+					entered <- struct{}{}
+					<-ctx.Done()
+					observed <- ctx.Err()
+
+					return ctx.Err()
+				},
+			}))
+
+			go scheduler.Run()
+			<-entered
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+
+			// Not before the deadline: until then Close is waiting for the job.
+			start := time.Now()
+			test.ErrorIs(t, scheduler.Close(ctx), context.DeadlineExceeded)
+			test.EqOp(t, time.Second, time.Since(start))
+
+			test.ErrorIs(t, <-observed, context.Canceled)
+			must.NoError(t, scheduler.Close(context.Background()))
+		})
+	})
 
 	T.Run("waits for the in-flight run", func(t *testing.T) {
 		t.Parallel()
@@ -1407,4 +1814,33 @@ func drain[T any](ch <-chan T) []T {
 			return received
 		}
 	}
+}
+
+func TestScheduler_BeforeRun(T *testing.T) {
+	T.Parallel()
+
+	T.Run("Shutdown returns at once and a later Run does nothing", func(t *testing.T) {
+		t.Parallel()
+
+		scheduler, err := jobs.NewScheduler(t.Context(), &jobs.SchedulerConfig{}, newTestLocker(t))
+		must.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+		defer cancel()
+
+		must.NoError(t, scheduler.Shutdown(ctx))
+		must.NoError(t, scheduler.Shutdown(ctx))
+
+		ran := make(chan struct{})
+		go func() {
+			defer close(ran)
+			scheduler.Run()
+		}()
+
+		select {
+		case <-ran:
+		case <-ctx.Done():
+			must.Unreachable(t, must.Sprint("Run did not return on a closed scheduler"))
+		}
+	})
 }

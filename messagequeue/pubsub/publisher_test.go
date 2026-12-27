@@ -1,9 +1,12 @@
 package pubsub
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/messagequeue"
@@ -28,7 +31,7 @@ func TestBuildPubSubPublisher(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		publisher, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), nil, "test-topic")
+		publisher, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), nil, "test-topic", nil)
 		must.NoError(t, err)
 		must.NotNil(t, publisher)
 	})
@@ -46,7 +49,7 @@ func TestBuildPubSubPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
@@ -68,7 +71,7 @@ func TestBuildPubSubPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
@@ -86,7 +89,7 @@ func TestBuildPubSubPublisher(T *testing.T) {
 			},
 		}
 
-		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t")
+		actual, err := buildPubSubPublisher(loggingnoop.NewLogger(), nil, tracingnoop.NewTracerProvider(), mp, "t", nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
@@ -178,6 +181,86 @@ func TestPublisherProvider_NewPublisher(T *testing.T) {
 		test.Nil(t, pub)
 		test.ErrorIs(t, err, messagequeue.ErrEmptyTopicName)
 	})
+}
+
+// newBlackHole returns options pointing a provider at a server that accepts
+// connections and never answers.
+func newBlackHole(t *testing.T) Option {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	return emulatorClientOptions(listener.Addr().String())
+}
+
+func TestPubSubPublisher_Publish_deadline(T *testing.T) {
+	T.Parallel()
+
+	for name, backend := range map[string]func(*testing.T) Option{
+		"nothing listening": func(*testing.T) Option { return offlineClientOptions() },
+		"nothing answering": newBlackHole,
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			provider, err := NewPubSubPublisherProvider(t.Context(), Config{ProjectID: "test-project"}, backend(t))
+			must.NoError(t, err)
+
+			publisher, err := provider.NewPublisher(t.Context(), "orders")
+			must.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			// The client's own timeout is a minute.
+			startedAt := time.Now()
+			test.ErrorIs(t, publisher.Publish(ctx, []byte("x")), context.DeadlineExceeded)
+			test.Less(t, 3*time.Second, time.Since(startedAt))
+		})
+	}
+}
+
+// stubPublisher records which keys were resumed.
+type stubPublisher struct {
+	messagePublisher
+
+	resumed chan string
+}
+
+func (s *stubPublisher) ResumePublish(key string) { s.resumed <- key }
+
+// stubResult is a publish that fails when ready is closed.
+type stubResult struct{ ready chan struct{} }
+
+func (s *stubResult) Ready() <-chan struct{} { return s.ready }
+
+func (s *stubResult) Get(context.Context) (string, error) {
+	<-s.ready
+
+	return "", errors.New("publish failed")
+}
+
+// A publish abandoned at the caller's deadline is still in flight, and its later
+// failure pauses the key with nobody waiting for it.
+func TestPubSubPublisher_resume(t *testing.T) {
+	t.Parallel()
+
+	stub := &stubPublisher{resumed: make(chan string, 1)}
+	result := &stubResult{ready: make(chan struct{})}
+
+	(&pubSubPublisher{publisher: stub}).resume(t.Context(), result, "account_1")
+	test.EqOp(t, 0, len(stub.resumed))
+
+	close(result.ready)
+
+	select {
+	case key := <-stub.resumed:
+		test.EqOp(t, "account_1", key)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ordering key was left paused")
+	}
 }
 
 // TestPubSubPublisher_Container holds the publisher subtests that need a real

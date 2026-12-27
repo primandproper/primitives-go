@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -385,6 +386,14 @@ func TestRetryOptions(T *testing.T) {
 
 func TestRetryAfterDelay(T *testing.T) {
 	T.Parallel()
+
+	T.Run("saturates rather than overflowing", func(t *testing.T) {
+		t.Parallel()
+
+		delay, ok := retryAfterDelay(withHeader(response(http.StatusTooManyRequests, ""), "Retry-After", "9223372036854775807"))
+		test.True(t, ok)
+		test.EqOp(t, time.Duration(math.MaxInt64), delay)
+	})
 
 	T.Run("reads a count of seconds", func(t *testing.T) {
 		t.Parallel()

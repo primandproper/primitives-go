@@ -34,6 +34,11 @@ func (n *RateLimiter) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (n *RateLimiter) Shutdown(context.Context) error {
+	return n.Close()
+}
+
 // NewRateLimiter returns a RateLimiter that never limits.
 func NewRateLimiter() *RateLimiter {
 	return &RateLimiter{}

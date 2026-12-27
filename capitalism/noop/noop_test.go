@@ -39,7 +39,7 @@ func TestPaymentManager_ImplementsInterface(T *testing.T) {
 func TestPaymentManager_ProviderSideWrites(T *testing.T) {
 	T.Parallel()
 
-	// The three operations that would create state at a provider all report
+	// The operations that would change state at a provider all report
 	// ErrPaymentsDisabled rather than the empty IDs and nil errors they once
 	// returned. An empty customer ID stored as though it were real is a bug that
 	// surfaces months later, against a provider that has never heard of the
@@ -50,9 +50,9 @@ func TestPaymentManager_ProviderSideWrites(T *testing.T) {
 
 		mgr := NewPaymentManager()
 
-		customerID, err := mgr.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Name: "Acme"})
+		customer, err := mgr.CreateCustomer(t.Context(), &capitalism.CustomerCreationInput{Name: "Acme"})
 		test.ErrorIs(t, err, capitalism.ErrPaymentsDisabled)
-		test.EqOp(t, "", customerID)
+		test.Nil(t, customer)
 	})
 
 	T.Run("CreatePaymentIntent reports payments are disabled", func(t *testing.T) {
@@ -73,9 +73,17 @@ func TestPaymentManager_ProviderSideWrites(T *testing.T) {
 
 		mgr := NewPaymentManager()
 
-		subscriptionID, err := mgr.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{})
+		subscription, err := mgr.CreateSubscription(t.Context(), &capitalism.SubscriptionCreationInput{})
 		test.ErrorIs(t, err, capitalism.ErrPaymentsDisabled)
-		test.EqOp(t, "", subscriptionID)
+		test.Nil(t, subscription)
+	})
+
+	T.Run("CancelSubscription reports payments are disabled", func(t *testing.T) {
+		t.Parallel()
+
+		subscription, err := NewPaymentManager().CancelSubscription(t.Context(), "sub_123", nil)
+		test.ErrorIs(t, err, capitalism.ErrPaymentsDisabled)
+		test.Nil(t, subscription)
 	})
 
 	T.Run("a nil input is refused the same way", func(t *testing.T) {

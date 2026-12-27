@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
 	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
@@ -55,11 +54,11 @@ const (
 // not form-encoded therefore fails verification like any other body that did
 // not prove where it came from.
 type TwilioVerifier struct {
+	keys *signingKeys
 	// signedURLs are the forms of the configured URL Twilio may have signed,
 	// computed once by twilioSignedURLs. There is more than one because the
 	// backend is inconsistent about the default port; see that function.
 	signedURLs []string
-	hashers    []hashing.Hasher
 }
 
 var _ Verifier = (*TwilioVerifier)(nil)
@@ -85,7 +84,8 @@ var _ Verifier = (*TwilioVerifier)(nil)
 //
 // Reads WithAdditionalSecrets, which is how Twilio's secondary auth token is
 // supplied: the console issues a second token for exactly this rotation, and
-// deliveries may be signed under either one while the promotion happens. The
+// deliveries may be signed under either one while the promotion happens. Also
+// reads WithSecretSource, which resolves both tokens per call instead. The
 // timestamp options do nothing, as this scheme signs no timestamp.
 func NewTwilioVerifier(authToken, publicURL string, opts ...VerifierOption) (*TwilioVerifier, error) {
 	if publicURL == "" {
@@ -103,17 +103,12 @@ func NewTwilioVerifier(authToken, publicURL string, opts ...VerifierOption) (*Tw
 
 	cfg := newVerifierConfig(opts)
 
-	secrets := cfg.secretsWith(authToken)
-	if len(secrets) == 0 {
-		return nil, ErrNoSecret
+	keys, err := cfg.signingKeys(authToken, hmac.NewHMACSHA1Hasher)
+	if err != nil {
+		return nil, err
 	}
 
-	hashers := make([]hashing.Hasher, 0, len(secrets))
-	for _, key := range secrets {
-		hashers = append(hashers, hmac.NewHMACSHA1Hasher([]byte(key)))
-	}
-
-	return &TwilioVerifier{signedURLs: twilioSignedURLs(publicURL), hashers: hashers}, nil
+	return &TwilioVerifier{signedURLs: twilioSignedURLs(publicURL), keys: keys}, nil
 }
 
 // Provider returns "twilio".
@@ -121,7 +116,7 @@ func (v *TwilioVerifier) Provider() string { return providerTwilio }
 
 // Verify checks X-Twilio-Signature against the verifier's URL and body's form
 // parameters.
-func (v *TwilioVerifier) Verify(_ context.Context, headers http.Header, body []byte) error {
+func (v *TwilioVerifier) Verify(ctx context.Context, headers http.Header, body []byte) error {
 	// A nil header bag reads as an absent header rather than a special case, which is what
 	// http.Header.Get already does.
 	presented := headers.Get(TwilioSignatureHeader)
@@ -133,6 +128,11 @@ func (v *TwilioVerifier) Verify(_ context.Context, headers http.Header, body []b
 	candidate, err := base64.StdEncoding.DecodeString(presented)
 	if err != nil {
 		return platformerrors.Wrapf(ErrInvalidSignature, "%s is not valid base64", TwilioSignatureHeader)
+	}
+
+	hashers, err := v.keys.hashers(ctx)
+	if err != nil {
+		return err
 	}
 
 	// Every URL Twilio may have signed, against every secret, without
@@ -153,7 +153,7 @@ func (v *TwilioVerifier) Verify(_ context.Context, headers http.Header, body []b
 			return platformerrors.Wrap(ErrInvalidSignature, "body is not form-encoded")
 		}
 
-		if hmac.MatchesAny(v.hashers, []byte(signed), candidate) {
+		if hmac.MatchesAny(hashers, []byte(signed), candidate) {
 			matched = true
 		}
 	}

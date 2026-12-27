@@ -28,8 +28,16 @@ func TestNewMiddleware(T *testing.T) {
 	T.Run("rejects a nil manager", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewMiddleware(nil)
+		_, err := NewMiddleware(nil, idempotency.NoPrincipal)
 		test.ErrorIs(t, err, ErrNilManager)
+	})
+
+	T.Run("rejects a nil principal extractor", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewMiddleware(newTestManager(t), nil)
+		test.ErrorIs(t, err, idempotency.ErrNilPrincipalExtractor)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
 	})
 }
 
@@ -348,26 +356,6 @@ func TestMiddleware_Mismatch(T *testing.T) {
 		test.EqOp(t, http.StatusUnprocessableEntity, second.Code)
 	})
 
-	T.Run("a different principal is 422", func(t *testing.T) {
-		t.Parallel()
-
-		handler := okHandler()
-		wrapped := wrap(t, handler, newTestManager(t), WithPrincipalExtractor(func(req *http.Request) (string, error) {
-			return req.Header.Get("X-User"), nil
-		}))
-
-		first := post(t.Context(), testKey, "/charges", "{}")
-		first.Header.Set("X-User", "alice")
-		do(wrapped, first)
-
-		// Without the principal in the fingerprint, bob would be handed
-		// alice's response.
-		second := post(t.Context(), testKey, "/charges", "{}")
-		second.Header.Set("X-User", "bob")
-
-		test.EqOp(t, http.StatusUnprocessableEntity, do(wrapped, second).Code)
-	})
-
 	T.Run("reordered query parameters are not a mismatch", func(t *testing.T) {
 		t.Parallel()
 
@@ -394,6 +382,98 @@ func TestMiddleware_Mismatch(T *testing.T) {
 		second := do(wrapped, post(t.Context(), testKey, "/charges?a=2", "{}"))
 
 		test.EqOp(t, http.StatusUnprocessableEntity, second.Code)
+	})
+}
+
+// TestMiddleware_Principals covers two callers presenting one key. Neither may
+// see, or be refused because of, the other's record.
+func TestMiddleware_Principals(T *testing.T) {
+	T.Parallel()
+
+	// echoUser answers with the caller's name, so a response served to the
+	// wrong caller is visible as such.
+	echoUser := func() *countingHandler {
+		return newCountingHandler(func(res http.ResponseWriter, req *http.Request) {
+			res.WriteHeader(http.StatusCreated)
+			_, _ = res.Write([]byte("for " + req.Header.Get(userHeader)))
+		})
+	}
+
+	// bodyOnly is the canonicalizing fingerprint a caller would write, with
+	// the principal left out: the scoping must not depend on it.
+	bodyOnly := WithFingerprint(func(_ *http.Request, _ string, body []byte) (idempotency.Fingerprint, error) {
+		return idempotency.Fingerprint(body), nil
+	})
+
+	for name, opts := range map[string][]Option{
+		"default fingerprint": nil,
+		"custom fingerprint":  {bodyOnly},
+	} {
+		T.Run("the same key and body run once per principal with the "+name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := echoUser()
+			wrapped := wrapFor(t, handler, newTestManager(t), userPrincipal, opts...)
+
+			for _, replayed := range []string{"", "true"} {
+				for _, user := range []string{"alice", "bob"} {
+					res := do(wrapped, postAs(t.Context(), user, testKey, "/charges", "{}"))
+
+					test.EqOp(t, http.StatusCreated, res.Code)
+					test.EqOp(t, "for "+user, res.Body.String())
+					test.EqOp(t, replayed, res.Header().Get(ReplayHeader))
+				}
+			}
+
+			test.EqOp(t, int64(2), handler.Calls())
+		})
+	}
+
+	T.Run("the same key with different bodies succeeds for both", func(t *testing.T) {
+		t.Parallel()
+
+		handler := echoUser()
+		wrapped := wrapFor(t, handler, newTestManager(t), userPrincipal)
+
+		alice := do(wrapped, postAs(t.Context(), "alice", "order-1001", "/charges", `{"amount":10}`))
+		bob := do(wrapped, postAs(t.Context(), "bob", "order-1001", "/charges", `{"amount":20}`))
+
+		test.EqOp(t, http.StatusCreated, alice.Code)
+		test.EqOp(t, http.StatusCreated, bob.Code)
+		test.EqOp(t, "for bob", bob.Body.String())
+		test.EqOp(t, int64(2), handler.Calls())
+	})
+
+	T.Run("NoPrincipal shares one key space", func(t *testing.T) {
+		t.Parallel()
+
+		handler := echoUser()
+		wrapped := wrapFor(t, handler, newTestManager(t), idempotency.NoPrincipal)
+
+		do(wrapped, postAs(t.Context(), "alice", testKey, "/charges", "{}"))
+		same := do(wrapped, postAs(t.Context(), "bob", testKey, "/charges", "{}"))
+		different := do(wrapped, postAs(t.Context(), "bob", testKey, "/charges", `{"amount":20}`))
+
+		test.EqOp(t, "for alice", same.Body.String())
+		test.EqOp(t, "true", same.Header().Get(ReplayHeader))
+		test.EqOp(t, http.StatusUnprocessableEntity, different.Code)
+		test.EqOp(t, int64(1), handler.Calls())
+	})
+
+	T.Run("a custom fingerprint is handed the principal", func(t *testing.T) {
+		t.Parallel()
+
+		var got string
+		wrapped := wrapFor(t, okHandler(), newTestManager(t), userPrincipal,
+			WithFingerprint(func(_ *http.Request, principal string, body []byte) (idempotency.Fingerprint, error) {
+				got = principal
+
+				return idempotency.Fingerprint(body), nil
+			}))
+
+		do(wrapped, postAs(t.Context(), "alice", testKey, "/charges", "{}"))
+
+		test.EqOp(t, "alice", got)
 	})
 }
 
@@ -442,9 +522,9 @@ func TestMiddleware_Rejections(T *testing.T) {
 		t.Parallel()
 
 		handler := okHandler()
-		wrapped := wrap(t, handler, newTestManager(t), WithPrincipalExtractor(func(*http.Request) (string, error) {
+		wrapped := wrapFor(t, handler, newTestManager(t), func(*http.Request) (string, error) {
 			return "", platformerrors.New("no principal")
-		}))
+		})
 
 		res := do(wrapped, post(t.Context(), testKey, "/charges", "{}"))
 
@@ -456,7 +536,7 @@ func TestMiddleware_Rejections(T *testing.T) {
 		t.Parallel()
 
 		handler := okHandler()
-		wrapped := wrap(t, handler, newTestManager(t), WithFingerprint(func(*http.Request, []byte) (idempotency.Fingerprint, error) {
+		wrapped := wrap(t, handler, newTestManager(t), WithFingerprint(func(*http.Request, string, []byte) (idempotency.Fingerprint, error) {
 			return "", platformerrors.New("cannot fingerprint")
 		}))
 
@@ -661,7 +741,7 @@ func TestNewMiddleware_Options(T *testing.T) {
 			},
 		}
 
-		_, err := NewMiddleware(newTestManager(t), WithMetricsProvider(provider))
+		_, err := NewMiddleware(newTestManager(t), idempotency.NoPrincipal, WithMetricsProvider(provider))
 		test.ErrorIs(t, err, boom)
 	})
 

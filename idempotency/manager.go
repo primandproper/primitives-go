@@ -60,6 +60,7 @@ func NewManager[T any](
 		maxKeyLength:       o.maxKeyLength,
 		recordVersion:      o.recordVersion,
 		storeFailurePolicy: o.storeFailurePolicy,
+		ownsStore:          o.ownsStore,
 		recordable:         func(*T) bool { return true },
 	}
 
@@ -113,7 +114,33 @@ func NewManager[T any](
 	return m, nil
 }
 
-// Do runs fn at most once for key.
+// Close closes the record store if the Manager owns it — see WithOwnedStore —
+// and does nothing otherwise. A Manager built by idempotencycfg.NewManager owns
+// its store, and must be closed for a memory store's sweep to stop.
+//
+// Call it once no Do is running. The locker is never closed, since a
+// ScopedLocker has no Close.
+func (m *Manager[T]) Close() error {
+	if !m.ownsStore {
+		return nil
+	}
+
+	return platformerrors.Wrap(m.store.Close(), "closing idempotency record store")
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done.
+func (m *Manager[T]) Shutdown(ctx context.Context) error {
+	return m.closing.Do(ctx, m.Close)
+}
+
+// Do runs fn at most once for key, within the key space of the principal named
+// by WithPrincipal.
+//
+// Without WithPrincipal every caller shares one key space, which is right only
+// when the keys are not chosen by mutually distrusting callers: a job ID, a
+// provider's event ID. Where the key comes from a client, pass the client's
+// identity, or one client can be replayed another's result.
 //
 // The fingerprint identifies the request the key is being used for. A stored
 // record whose fingerprint differs yields ErrFingerprintMismatch rather than a
@@ -166,7 +193,10 @@ func (m *Manager[T]) Do(
 	// matches string exactly, so a named string type would miss it.
 	op.Set(keyKey, string(key)).Set(fingerprintKey, string(fingerprint))
 
-	storeKey := m.storeKey(key)
+	// From here on only the scoped form is used: the record and the lock both
+	// belong to one principal's use of the key, never to the key alone.
+	scoped := scopeKey(o.principal, key)
+	storeKey := m.storeKey(scoped)
 
 	// Read before locking. The overwhelmingly common case is a replay of a
 	// completed record, and it costs one round trip with no coordination.
@@ -178,7 +208,7 @@ func (m *Manager[T]) Do(
 		return m.replay(ctx, op, record, fingerprint)
 	}
 
-	claimID, existing, err := m.claim(ctx, op, key, storeKey, fingerprint)
+	claimID, existing, err := m.claim(ctx, op, scoped, storeKey, fingerprint)
 	if err != nil {
 		if !m.failsOpen(ctx) {
 			return nil, op.Error(err, "claiming idempotency key")
@@ -193,22 +223,22 @@ func (m *Manager[T]) Do(
 		return m.replay(ctx, op, existing, fingerprint)
 	}
 
-	value, err := m.invoke(ctx, op, key, storeKey, claimID, fn)
+	value, err := m.invoke(ctx, op, scoped, storeKey, claimID, fn)
 	if err != nil {
-		m.release(ctx, op, key, storeKey, claimID)
+		m.release(ctx, op, scoped, storeKey, claimID)
 
 		return nil, err
 	}
 
 	if !m.recordable(value) {
 		op.Set(recordedKey, false)
-		m.release(ctx, op, key, storeKey, claimID)
+		m.release(ctx, op, scoped, storeKey, claimID)
 		m.count(ctx, outcomeExecuted)
 
 		return &Result[T]{Value: value}, nil
 	}
 
-	m.commit(ctx, op, key, storeKey, claimID, fingerprint, value, ttl)
+	m.commit(ctx, op, scoped, storeKey, claimID, fingerprint, value, ttl)
 	m.count(ctx, outcomeExecuted)
 
 	return &Result[T]{Value: value}, nil
@@ -298,7 +328,7 @@ func (m *Manager[T]) replay(
 func (m *Manager[T]) claim(
 	ctx context.Context,
 	op observability.Operation,
-	key Key,
+	key scopedKey,
 	storeKey string,
 	fingerprint Fingerprint,
 ) (claimID string, existing *Record[T], err error) {
@@ -381,7 +411,7 @@ func (m *Manager[T]) claim(
 func (m *Manager[T]) withLock(
 	ctx context.Context,
 	op observability.Operation,
-	key Key,
+	key scopedKey,
 	action string,
 	fn func(ctx context.Context) error,
 ) error {
@@ -414,7 +444,7 @@ func (m *Manager[T]) withLock(
 func (m *Manager[T]) invoke(
 	ctx context.Context,
 	op observability.Operation,
-	key Key,
+	key scopedKey,
 	storeKey, claimID string,
 	fn func(ctx context.Context) (*T, error),
 ) (value *T, err error) {
@@ -453,7 +483,7 @@ func detach(ctx context.Context) (context.Context, context.CancelFunc) {
 func (m *Manager[T]) commit(
 	ctx context.Context,
 	op observability.Operation,
-	key Key,
+	key scopedKey,
 	storeKey, claimID string,
 	fingerprint Fingerprint,
 	value *T,
@@ -502,7 +532,7 @@ func (m *Manager[T]) commit(
 // on a cancelled request context was the commonest way for a claim to outlive
 // its call: a client that timed out and retried was refused for the whole
 // InFlightTTL.
-func (m *Manager[T]) release(ctx context.Context, op observability.Operation, key Key, storeKey, claimID string) {
+func (m *Manager[T]) release(ctx context.Context, op observability.Operation, key scopedKey, storeKey, claimID string) {
 	ctx, cancel := detach(ctx)
 	defer cancel()
 
@@ -611,14 +641,14 @@ func (m *Manager[T]) count(ctx context.Context, outcome string) {
 	m.requestCounter.Add(ctx, 1, metric.WithAttributes(attribute.String(outcomeKey, outcome)))
 }
 
-// storeKey namespaces a caller's key for the record store.
-func (m *Manager[T]) storeKey(key Key) string {
+// storeKey namespaces a scoped key for the record store.
+func (m *Manager[T]) storeKey(key scopedKey) string {
 	return m.keyPrefix + string(key)
 }
 
-// lockKey namespaces a caller's key for the locker. It is deliberately
+// lockKey namespaces a scoped key for the locker. It is deliberately
 // distinct from the store key: the two live in different systems, and a shared
 // spelling invites the assumption that one can be derived from the other.
-func (m *Manager[T]) lockKey(key Key) string {
+func (m *Manager[T]) lockKey(key scopedKey) string {
 	return m.keyPrefix + "lock:" + string(key)
 }

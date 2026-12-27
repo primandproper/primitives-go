@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
 	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -23,6 +25,9 @@ const serviceName = "elasticsearch_index"
 
 var (
 	_ textsearch.Index[any] = (*IndexManager[any])(nil)
+
+	// ErrNilConfig indicates a nil Config was passed to NewIndexManager.
+	ErrNilConfig = errors.New("nil elasticsearch config provided")
 )
 
 type (
@@ -60,6 +65,10 @@ func provideElasticsearchClient(cfg *Config) (*elasticsearch.Client, error) {
 }
 
 func NewIndexManager[T any](ctx context.Context, cfg *Config, indexName string, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*IndexManager[T], error) {
+	if cfg == nil {
+		return nil, ErrNilConfig
+	}
+
 	c, err := provideElasticsearchClient(cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "initializing search client")
@@ -91,7 +100,7 @@ func NewIndexManager[T any](ctx context.Context, cfg *Config, indexName string, 
 		instruments:           instruments,
 		indexOperationTimeout: cfg.IndexOperationTimeout.Duration(),
 		indexName:             normalizedIndex,
-		circuitBreaker:        circuitBreaker,
+		circuitBreaker:        circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(logger)),
 	}
 
 	if indexErr := im.ensureIndices(ctx); indexErr != nil {
@@ -209,13 +218,13 @@ func (sm *IndexManager[T]) ensureIndices(ctx context.Context) error {
 		}()
 		if createRes.IsError() {
 			sm.circuitBreaker.Failed()
-			return observability.PrepareError(errors.New(createRes.String()), op.Span(), "creating index")
+			return observability.PrepareError(errors.New(backenderr.Text(createRes.String())), op.Span(), "creating index")
 		}
 	case res.IsError():
 		// IndicesExists returns 200 (exists) or 404 (missing); anything else (401,
 		// 500, ...) is a real error that must not be mistaken for "index exists".
 		sm.circuitBreaker.Failed()
-		return observability.PrepareError(errors.New(res.String()), op.Span(), "checking index existence")
+		return observability.PrepareError(errors.New(backenderr.Text(res.String())), op.Span(), "checking index existence")
 	}
 
 	sm.circuitBreaker.Succeeded()

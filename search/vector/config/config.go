@@ -92,6 +92,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // argument is required only when Provider is PGvectorProvider; pass nil otherwise.
 // An unknown or empty provider is an error; the noop index is reachable by
 // naming it, matching the search/text dispatch convention.
+//
+// The pgvector provider creates no table: see pgvector.Schema for the DDL, and
+// WithPgvectorOptions to have it run at construction instead.
 func NewIndex[T any](
 	ctx context.Context,
 	cfg *Config,
@@ -121,7 +124,7 @@ func NewIndex[T any](
 
 	switch strings.TrimSpace(strings.ToLower(resolved.Provider)) {
 	case PGvectorProvider:
-		index, indexErr := pgvector.NewIndexManager[T](ctx, resolved.Pgvector, db, indexName, circuitBreaker, pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider))
+		index, indexErr := pgvector.NewIndexManager[T](ctx, resolved.Pgvector, db, indexName, circuitBreaker, append([]pgvector.Option{pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider)}, o.pgvector...)...)
 		if indexErr != nil {
 			return nil, indexErr
 		}

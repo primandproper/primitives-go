@@ -3,15 +3,19 @@ package anthropic
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/llm"
-	"github.com/primandproper/primitives-go/v3/llm/internal/bridge"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
-	anyllm "github.com/mozilla-ai/any-llm-go"
-	anyllmanthropic "github.com/mozilla-ai/any-llm-go/providers/anthropic"
+	anthropicsdk "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 )
 
 const (
@@ -32,6 +36,16 @@ const (
 	// model at all gets — a library should not silently select the most
 	// expensive option on their behalf.
 	fallbackModel = "claude-sonnet-5"
+	// defaultCompletionTimeout bounds a Completion when Config.Timeout is unset.
+	// It is the SDK's own default, spelled here because the SDK otherwise
+	// refuses, before sending, any non-streaming request whose max_tokens it
+	// estimates would outlast it, which includes every high-effort one.
+	defaultCompletionTimeout = 10 * time.Minute
+
+	// envAPIKey and envBaseURL are the variables the SDK falls back to for a
+	// value the config leaves empty.
+	envAPIKey  = "ANTHROPIC_API_KEY" //nolint:gosec // The variable's name, not a credential.
+	envBaseURL = "ANTHROPIC_BASE_URL"
 )
 
 var _ llm.Provider = (*Provider)(nil)
@@ -42,19 +56,16 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 		return nil, errors.New("anthropic config is required")
 	}
 
-	providerOpts := []anyllm.Option{
-		anyllm.WithAPIKey(cfg.APIKey.Reveal()),
-	}
-	if cfg.BaseURL != "" {
-		providerOpts = append(providerOpts, anyllm.WithBaseURL(cfg.BaseURL))
-	}
-	if cfg.Timeout > 0 {
-		providerOpts = append(providerOpts, anyllm.WithTimeout(cfg.Timeout.Duration()))
-	}
-
-	provider, err := anyllmanthropic.New(providerOpts...)
+	clientOpts, err := clientOptions(cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "create anthropic provider")
+	}
+
+	client := anthropicsdk.NewClient(clientOpts...)
+
+	completionTimeout := cfg.Timeout.Duration()
+	if completionTimeout <= 0 {
+		completionTimeout = defaultCompletionTimeout
 	}
 
 	o := newOptions(opts)
@@ -71,26 +82,67 @@ func NewProvider(cfg *Config, opts ...Option) (*Provider, error) {
 	}
 
 	return &Provider{
-		o11y:         observability.NewObserver(name, o.logger, o.tracerProvider),
-		instruments:  instruments,
-		tokenCounter: tokenCounter,
-		provider:     provider,
-		defaultModel: cfg.DefaultModel,
+		o11y:              observability.NewObserver(name, o.logger, o.tracerProvider),
+		instruments:       instruments,
+		tokenCounter:      tokenCounter,
+		messages:          client.Messages,
+		completionTimeout: completionTimeout,
+		defaultModel:      cfg.DefaultModel,
 	}, nil
+}
+
+// clientOptions translates the config into the SDK's client options.
+func clientOptions(cfg *Config) ([]option.RequestOption, error) {
+	httpClient := &http.Client{}
+	if cfg.Timeout > 0 {
+		httpClient.Timeout = cfg.Timeout.Duration()
+	}
+
+	clientOpts := []option.RequestOption{
+		// The SDK retries twice by default. llm promises that nothing here
+		// does, and a caller wrapping calls in its own retry policy would
+		// otherwise make three attempts for each one it counted.
+		option.WithMaxRetries(0),
+		option.WithHTTPClient(httpClient),
+	}
+
+	if key := cfg.APIKey.Reveal(); key != "" {
+		clientOpts = append(clientOpts, option.WithAPIKey(key))
+	} else if os.Getenv(envAPIKey) == "" {
+		return nil, errors.Wrap(llm.ErrAuthentication, "no API key configured")
+	}
+
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		baseURL = os.Getenv(envBaseURL)
+	}
+
+	if baseURL = strings.TrimSpace(baseURL); baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil {
+			return nil, errors.Wrap(err, "parsing base URL")
+		}
+
+		if parsed.Scheme == "" || parsed.Host == "" {
+			return nil, errors.Newf("base URL %q must have a scheme and a host", baseURL)
+		}
+
+		clientOpts = append(clientOpts, option.WithBaseURL(baseURL))
+	}
+
+	return clientOpts, nil
 }
 
 // Provider is the Anthropic llm.Provider implementation. It is exported, and
 // returned by NewProvider, so a caller who has chosen Anthropic can depend on that
 // choice rather than on the interface every model provider shares.
 type Provider struct {
-	o11y         observability.Observer
-	instruments  *metrics.OperationSet
-	tokenCounter metrics.Int64Counter
-	// provider is the interface rather than the concrete Anthropic provider, so
-	// that the observability and translation seams around it can be exercised
-	// without an HTTP round trip.
-	provider     anyllm.Provider
-	defaultModel string
+	o11y              observability.Observer
+	instruments       *metrics.OperationSet
+	tokenCounter      metrics.Int64Counter
+	defaultModel      string
+	messages          anthropicsdk.MessageService
+	completionTimeout time.Duration
 }
 
 // Name implements llm.Provider.
@@ -100,8 +152,8 @@ func (*Provider) Name() string {
 
 // Capabilities implements llm.Provider.
 //
-// the capability describes the provider rather than what a caller can currently
-// ask for.
+// Each one is demonstrated by a test that reads the request this provider sends
+// or the response it decodes; see TestAnthropicProvider_Capabilities.
 func (*Provider) Capabilities() llm.Capabilities {
 	return llm.Capabilities{
 		Streaming:        true,
@@ -138,14 +190,14 @@ func (p *Provider) Completion(ctx context.Context, req *llm.CompletionRequest) (
 		return nil, op.Error(err, "building request")
 	}
 
-	resp, err := p.provider.Completion(ctx, params)
+	msg, err := p.messages.New(ctx, *params, option.WithRequestTimeout(p.completionTimeout))
 	if err != nil {
 		p.instruments.Failed(ctx)
 
-		return nil, op.Error(bridge.NormalizeError(err), "completing request")
+		return nil, op.Error(normalizeError(err), "completing request")
 	}
 
-	out := bridge.Response(resp)
+	out := response(msg)
 	p.recordUsage(ctx, op, out.Usage)
 	op.Set("llm.stop_reason", string(out.StopReason))
 
@@ -162,21 +214,35 @@ func (p *Provider) Completion(ctx context.Context, req *llm.CompletionRequest) (
 func (p *Provider) Stream(ctx context.Context, req *llm.CompletionRequest) (llm.Stream, error) {
 	ctx, op := p.o11y.Begin(ctx)
 
+	// Counted before anything can fail, as in Completion, so that _errors never
+	// exceeds _requests.
+	p.instruments.Attempt(ctx)
+	recordLatency := op.Time(ctx, nil, p.instruments.Latency)
+
 	params, err := p.params(req, op)
 	if err != nil {
 		defer op.End()
+		recordLatency()
 		p.instruments.Failed(ctx)
 
 		return nil, op.Error(err, "building request")
 	}
 
-	recordLatency := op.Time(ctx, nil, p.instruments.Latency)
-	p.instruments.Attempt(ctx)
-
 	streamCtx, cancel := context.WithCancel(ctx)
-	chunks, errs := p.provider.CompletionStream(streamCtx, params)
 
-	return bridge.Stream(chunks, errs, func(streamErr error, streamUsage *llm.Usage) {
+	// The SDK sends the request here and returns once the response headers are
+	// in, so a refusal is reported by this call rather than by Stream.Err.
+	upstream := p.messages.NewStreaming(streamCtx, *params)
+	if err = upstream.Err(); err != nil {
+		defer op.End()
+		cancel()
+		recordLatency()
+		p.instruments.Failed(ctx)
+
+		return nil, op.Error(normalizeError(err), "starting stream")
+	}
+
+	return newStream(upstream, func(streamErr error, streamUsage *llm.Usage) {
 		cancel()
 		recordLatency()
 		p.recordUsage(ctx, op, streamUsage)
@@ -193,11 +259,8 @@ func (p *Provider) Stream(ctx context.Context, req *llm.CompletionRequest) (llm.
 // recordUsage puts a request's token accounting on the span and the token
 // counter.
 //
-// Streaming reached neither until now. The usage is only known from the final
-// chunk, so it was not available when Stream returned, and nothing carried it
-// back afterwards — which meant a service doing all its work through Stream had
-// no token numbers at all, despite this provider asking the API for them
-// specifically.
+// A stream only learns its usage near the end, so it arrives here through the
+// stream's finish hook rather than when Stream returns.
 func (p *Provider) recordUsage(ctx context.Context, op observability.Operation, u *llm.Usage) {
 	if u == nil {
 		return
@@ -209,7 +272,7 @@ func (p *Provider) recordUsage(ctx context.Context, op observability.Operation, 
 
 // params resolves the model and translates the request, recording what was
 // asked for on the operation either way.
-func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation) (anyllm.CompletionParams, error) {
+func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation) (*anthropicsdk.MessageNewParams, error) {
 	model := ""
 	messageCount := 0
 	if req != nil {
@@ -226,5 +289,5 @@ func (p *Provider) params(req *llm.CompletionRequest, op observability.Operation
 
 	op.Set("llm.model", model).Set("llm.message_count", messageCount)
 
-	return bridge.Params(req, model)
+	return messageParams(req, model)
 }

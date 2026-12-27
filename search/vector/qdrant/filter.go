@@ -1,6 +1,10 @@
 package qdrant
 
 import (
+	"strconv"
+	"strings"
+
+	"github.com/primandproper/primitives-go/v3/charset"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 )
@@ -8,14 +12,45 @@ import (
 // payloadKey is where a condition names the payload field it is about.
 const payloadKey = "key"
 
-// renderFilter renders f as a qdrant filter object. See
-// https://qdrant.tech/documentation/concepts/filtering/.
-func renderFilter(f searchfilter.Filter) (map[string]any, error) {
-	expr, err := f.Expression()
-	if err != nil {
-		return nil, err
+// maxFilterShapeBytes bounds what filterShape returns, since a filter can have any number
+// of operands.
+const maxFilterShapeBytes = 512
+
+// filterShape describes expr for a span or a log line: its operators and fields, and how
+// many values each field is compared with, but none of the values. An example is
+// "and(tenant_id[1],not(kind[3]))".
+func filterShape(expr *searchfilter.Expression) string {
+	var b strings.Builder
+	writeFilterShape(&b, expr)
+
+	return charset.TruncateUTF8(b.String(), maxFilterShapeBytes)
+}
+
+func writeFilterShape(b *strings.Builder, expr *searchfilter.Expression) {
+	switch expr.Op {
+	case searchfilter.OpMatch:
+		b.WriteString(expr.Field + "[" + strconv.Itoa(len(expr.Values)) + "]")
+		return
+	case searchfilter.OpAnd:
+		b.WriteString("and(")
+	case searchfilter.OpOr:
+		b.WriteString("or(")
+	case searchfilter.OpNot:
+		b.WriteString("not(")
 	}
 
+	for n, operand := range expr.Operands {
+		if n > 0 {
+			b.WriteByte(',')
+		}
+		writeFilterShape(b, operand)
+	}
+	b.WriteByte(')')
+}
+
+// renderFilter renders expr as a qdrant filter object. See
+// https://qdrant.tech/documentation/concepts/filtering/.
+func renderFilter(expr *searchfilter.Expression) (map[string]any, error) {
 	condition, err := renderCondition(expr)
 	if err != nil {
 		return nil, err

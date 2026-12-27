@@ -16,11 +16,14 @@ import (
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	"github.com/primandproper/primitives-go/v3/uploads"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	s3v2 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/memblob"
+	"gocloud.dev/blob/s3blob"
 	"gocloud.dev/gcerrors"
 )
 
@@ -37,6 +40,25 @@ func newTestUploader(t *testing.T, b *blob.Bucket, obs observability.Observer, c
 		circuitBreaker: cb,
 		instruments:    instruments,
 	}
+}
+
+// newFailingBucket returns a bucket whose every operation fails as an outage would, with an error
+// gocloud has no code for.
+func newFailingBucket(t *testing.T) *blob.Bucket {
+	t.Helper()
+
+	client := s3v2.New(s3v2.Options{
+		Region:  "us-east-1",
+		Retryer: aws.NopRetryer{},
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New("credentials are unavailable")
+		}),
+	})
+
+	b, err := s3blob.OpenBucketV2(t.Context(), client, "failing", nil)
+	must.NoError(t, err)
+
+	return b
 }
 
 func readAll(t *testing.T, r io.ReadCloser) []byte {
@@ -178,8 +200,7 @@ func TestUploader_Save(T *testing.T) {
 			FailedFunc:        func() {},
 		}
 
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		obs := observability.NewRecordingObserver()
 		u := newTestUploader(t, b, obs, cb)
@@ -602,8 +623,7 @@ func TestUploader_SignedURL(T *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
@@ -698,8 +718,7 @@ func TestUploader_Exists_error(T *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },

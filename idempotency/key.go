@@ -2,6 +2,8 @@ package idempotency
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"github.com/primandproper/primitives-go/v3/charset"
 	"github.com/primandproper/primitives-go/v3/identifiers"
@@ -44,6 +46,40 @@ type (
 	Key         string
 	Fingerprint string
 )
+
+// scopedKey is a client's key qualified by the principal that sent it. It is a
+// type of its own so that a bare Key cannot reach the store or the locker: the
+// only way to get one is scopeKey, which asks for the principal.
+type scopedKey string
+
+// scopeKey places key in principal's key space.
+//
+// The principal is hashed rather than embedded. Its hash has a fixed length and
+// no separator in it, so no choice of principal and key can spell another
+// pair's scoped key, and an identity that may be an email address does not end
+// up in the store's key listing.
+//
+// An empty principal is hashed like any other. It names the one key space
+// shared by everybody who has none.
+func scopeKey(principal string, key Key) scopedKey {
+	sum := sha256.Sum256([]byte(principal))
+
+	return scopedKey(hex.EncodeToString(sum[:]) + ":" + string(key))
+}
+
+// NoPrincipal is the principal extractor for a deployment that has one global
+// key space. Pass it to idempotency/http's NewMiddleware or idempotency/grpc's
+// NewUnaryServerInterceptor, which both require an extractor; the type argument
+// is inferred:
+//
+//	idempotencyhttp.NewMiddleware(manager, idempotency.NoPrincipal)
+//
+// With it, two callers who send the same key for the same request share a
+// record, and the second is handed the first's response. That is right for an
+// API with a single caller, and wrong for one with users.
+func NoPrincipal[T any](T) (principal string, err error) {
+	return "", nil
+}
 
 // ValidateKey reports whether a client-supplied key is usable.
 //

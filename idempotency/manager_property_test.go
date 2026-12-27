@@ -123,7 +123,7 @@ func (m *managerMachine) Do(t *rapid.T) {
 // records, and nothing else — no claim stranded by a call that has returned.
 func (m *managerMachine) Check(t *rapid.T) {
 	for _, key := range []Key{"k1", "k2", "k3"} {
-		record, err := m.sut.store.Get(t.Context(), m.sut.storeKey(key))
+		record, err := m.sut.store.Get(t.Context(), m.sut.storeKey(scopeKey("", key)))
 
 		want, found := m.model.Completed[key]
 		if !found {

@@ -28,8 +28,8 @@ const (
 var _ tokens.IssuerVerifier = (*Issuer)(nil)
 
 type (
-	// Issuer is the PASETO tokens.IssuerVerifier implementation. It is exported,
-	// and returned by NewIssuer, so a caller who has chosen PASETO can depend on
+	// Issuer is the v4.local tokens.IssuerVerifier implementation. It is exported,
+	// and returned by NewIssuer, so a caller who has chosen v4.local can depend on
 	// that choice rather than on the interface every token format shares.
 	Issuer struct {
 		o11y     observability.Observer
@@ -43,7 +43,7 @@ type (
 	}
 )
 
-// NewIssuer builds a PASETO-backed tokens.IssuerVerifier that mints under current
+// NewIssuer builds a v4.local tokens.IssuerVerifier that mints under current
 // and parses under any key in keyset.
 //
 // current has to name one of them. Every key must be exactly 32 bytes, not only
@@ -87,7 +87,7 @@ func newKey(material tokens.SigningKey) (paseto.V4SymmetricKey, error) {
 	return key, nil
 }
 
-// implicitAssertion encodes the issuer and audience as the data v4.local
+// implicitAssertion encodes the issuer and audience as the data v4
 // authenticates without carrying it in the token.
 //
 // Each part is prefixed with its length in bytes so the two cannot run together:
@@ -114,6 +114,25 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	_, op := i.o11y.Begin(ctx)
 	defer op.End()
 
+	key := i.ring.Current()
+
+	token, jti, err := newToken(op, key.ID, i.issuer, i.audience, subject, expiry, extraClaims)
+	if err != nil {
+		return "", "", err
+	}
+
+	return token.V4Encrypt(key.Material, i.implicit), jti, nil
+}
+
+// newToken builds the claims and footer of a token, ready to be sealed. Every
+// issuer in this package mints through it.
+func newToken(
+	op observability.Operation,
+	keyID tokens.KeyID,
+	issuer, audience, subject string,
+	expiry time.Duration,
+	extraClaims map[string]any,
+) (token *paseto.Token, jti string, err error) {
 	if expiry <= 0 {
 		expiry = time.Minute * 10
 	}
@@ -121,14 +140,14 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	jti = identifiers.New()
 
 	op.Set(keys.UserIDKey, subject).
-		Set("token.issuer", i.issuer).
-		Set("token.audience", i.audience).
+		Set("token.issuer", issuer).
+		Set("token.audience", audience).
 		Set("token.jti", jti).
 		Set("token.ttl", expiry.String())
 
 	payload := map[string]any{
-		"aud": i.audience,
-		"iss": i.issuer,
+		"aud": audience,
+		"iss": issuer,
 		"jti": jti,
 		"sub": subject,
 		"iat": time.Now().UTC(),
@@ -137,24 +156,23 @@ func (i *Issuer) IssueToken(ctx context.Context, subject string, expiry time.Dur
 	}
 	for k, v := range extraClaims {
 		if _, reserved := tokens.ReservedClaimKeys[k]; reserved {
-			return "", "", fmt.Errorf("%w: %q", tokens.ErrReservedClaim, k)
+			return nil, "", fmt.Errorf("%w: %q", tokens.ErrReservedClaim, k)
 		}
 		payload[k] = v
 	}
 
-	token := paseto.NewToken()
+	built := paseto.NewToken()
 	for k, v := range payload {
-		if err = token.Set(k, v); err != nil {
-			return "", "", fmt.Errorf("encoding token claims: %w", err)
+		if err = built.Set(k, v); err != nil {
+			return nil, "", fmt.Errorf("encoding token claims: %w", err)
 		}
 	}
 
-	key := i.ring.Current()
-	op.Set(keyring.IDAttribute, string(key.ID))
+	op.Set(keyring.IDAttribute, string(keyID))
 
-	token.SetFooter([]byte(key.ID))
+	built.SetFooter([]byte(keyID))
 
-	return token.V4Encrypt(key.Material, i.implicit), jti, nil
+	return &built, jti, nil
 }
 
 // ParseToken parses and decrypts a PASETO token and returns its claims.
@@ -166,15 +184,39 @@ func (i *Issuer) ParseToken(ctx context.Context, providedToken string) (tokens.C
 	defer op.End()
 	defer op.Time(ctx, nil, i.ring.Latency())()
 
+	return parseToken(ctx, op, i.ring.VerifyRing, paseto.V4Local, paseto.Parser.ParseV4Local, i.implicit, i.issuer, i.audience, providedToken)
+}
+
+// parseToken is ParseToken for everything in this package that parses.
+//
+// protocol is the only one accepted, and open is the library's method for
+// authenticating a token of it.
+func parseToken[K any](
+	ctx context.Context,
+	op observability.Operation,
+	ring *keyring.VerifyRing[K],
+	protocol paseto.Protocol,
+	open func(paseto.Parser, K, string, []byte) (*paseto.Token, error),
+	implicit []byte,
+	issuer, audience, providedToken string,
+) (tokens.Claims, error) {
 	var parsed map[string]any
 
-	key, err := i.selectKey(op, providedToken)
+	key, err := selectKey(op, ring, protocol, providedToken)
 	if err == nil {
 		op.Set(keyring.IDAttribute, string(key.ID))
-		parsed, err = i.decryptToken(op, key.Material, providedToken)
+
+		// No parser rules: the library's own check only exp by default and report
+		// its errors rather than the tokens sentinels.
+		var token *paseto.Token
+		if token, err = open(paseto.NewParserWithoutExpiryCheck(), key.Material, providedToken, implicit); err != nil {
+			err = op.Error(err, "parsing PASETO token")
+		} else {
+			parsed, err = validateToken(op, token, issuer, audience)
+		}
 	}
 
-	i.ring.CountParse(ctx, key, err)
+	ring.CountParse(ctx, key, err)
 
 	if err != nil {
 		return nil, err
@@ -186,14 +228,19 @@ func (i *Issuer) ParseToken(ctx context.Context, providedToken string) (tokens.C
 // selectKey finds the key a token's footer names.
 //
 // The footer is not authenticated yet, so it is used to choose a key and for
-// nothing else. decryptToken authenticates it along with the rest of the token.
-func (i *Issuer) selectKey(op observability.Operation, providedToken string) (*keyring.Key[paseto.V4SymmetricKey], error) {
-	footer, err := paseto.NewParserWithoutExpiryCheck().UnsafeParseFooter(paseto.V4Local, providedToken)
+// nothing else. parseToken authenticates it along with the rest of the token.
+func selectKey[K any](
+	op observability.Operation,
+	ring *keyring.VerifyRing[K],
+	protocol paseto.Protocol,
+	providedToken string,
+) (*keyring.Key[K], error) {
+	footer, err := paseto.NewParserWithoutExpiryCheck().UnsafeParseFooter(protocol, providedToken)
 	if err != nil {
 		return nil, op.Error(err, "parsing PASETO token")
 	}
 
-	key, err := i.ring.Select(tokens.KeyID(footer))
+	key, err := ring.Select(tokens.KeyID(footer))
 	if err != nil {
 		return nil, op.Error(err, "selecting PASETO token key")
 	}
@@ -201,22 +248,17 @@ func (i *Issuer) selectKey(op observability.Operation, providedToken string) (*k
 	return key, nil
 }
 
-func (i *Issuer) decryptToken(op observability.Operation, key paseto.V4SymmetricKey, providedToken string) (map[string]any, error) {
-	// No parser rules: the library's own check only exp by default and report
-	// its errors rather than the tokens sentinels.
-	token, err := paseto.NewParserWithoutExpiryCheck().ParseV4Local(key, providedToken, i.implicit)
-	if err != nil {
-		return nil, op.Error(err, "parsing PASETO token")
-	}
-
+// validateToken decodes an authenticated token's claims and checks the
+// registered ones.
+func validateToken(op observability.Operation, token *paseto.Token, issuer, audience string) (map[string]any, error) {
 	// Not token.Claims(), which panics on a claim that is valid JSON but does
 	// not fit a Go value, such as the number 1e999.
 	var parsedToken map[string]any
-	if err = json.Unmarshal(token.ClaimsJSON(), &parsedToken); err != nil {
+	if err := json.Unmarshal(token.ClaimsJSON(), &parsedToken); err != nil {
 		return nil, op.Error(err, "decoding PASETO token claims")
 	}
 
-	// Parsing without rules is authenticated decryption only — it does NOT
+	// Parsing without rules is authentication only — it does NOT
 	// validate registered claims. Validate them explicitly so an expired,
 	// not-yet-valid, or wrong-audience token is rejected, matching the JWT
 	// backend's behavior.
@@ -234,11 +276,11 @@ func (i *Issuer) decryptToken(op observability.Operation, key paseto.V4Symmetric
 		return nil, op.Error(tokens.ErrTokenNotYetValid, "validating PASETO token")
 	}
 
-	if aud, ok := parsedToken["aud"].(string); !ok || aud != i.audience {
+	if aud, ok := parsedToken["aud"].(string); !ok || aud != audience {
 		return nil, op.Error(tokens.ErrInvalidAudience, "validating PASETO token")
 	}
 
-	if iss, ok := parsedToken["iss"].(string); !ok || iss != i.issuer {
+	if iss, ok := parsedToken["iss"].(string); !ok || iss != issuer {
 		return nil, op.Error(tokens.ErrInvalidIssuer, "validating PASETO token")
 	}
 

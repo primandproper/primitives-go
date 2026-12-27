@@ -10,7 +10,8 @@ import (
 )
 
 const (
-	// ProviderExponential retries with exponential backoff and optional jitter.
+	// ProviderExponential retries with exponential backoff, jittered unless
+	// Config.Jitter says otherwise.
 	// It is what an unset provider selects, since a retry policy that does not
 	// retry is the surprising answer rather than the default one.
 	ProviderExponential = "exponential"

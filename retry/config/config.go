@@ -30,6 +30,19 @@ const (
 	defaultInitialDelay = 100 * time.Millisecond
 	defaultMaxDelay     = 5 * time.Second
 	defaultMultiplier   = 2.0
+	defaultJitter       = JitterEqual
+)
+
+// The jitter strategies Config.Jitter names.
+const (
+	// JitterEqual keeps half of each delay and spreads the other half; see
+	// retry.Equal. It is what an unset Jitter selects.
+	JitterEqual = "equal"
+	// JitterFull spreads each delay across its whole interval; see retry.Full.
+	JitterFull = "full"
+	// JitterNone waits the exact schedule. Processes that fail together then
+	// retry together, so turning jitter off has to be named.
+	JitterNone = "none"
 )
 
 // Config configures retry behavior.
@@ -38,12 +51,15 @@ const (
 // dataprivacy, jobs, webhooks) as well as read from the environment directly,
 // which is why the zero value is meaningful: WithDefaults fills it in.
 type Config struct {
-	Provider     string          `env:"PROVIDER"      json:"provider,omitempty"     yaml:"provider,omitempty"`
+	Provider string `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
+	// Jitter is how each delay is spread, so that processes which failed
+	// together do not retry together: JitterEqual (the default), JitterFull or
+	// JitterNone.
+	Jitter       string          `env:"JITTER"        json:"jitter,omitempty"       yaml:"jitter,omitempty"`
 	MaxAttempts  uint            `env:"MAX_ATTEMPTS"  json:"maxAttempts,omitempty"  yaml:"maxAttempts,omitempty"`
 	InitialDelay config.Duration `env:"INITIAL_DELAY" json:"initialDelay,omitempty" yaml:"initialDelay,omitempty"`
 	MaxDelay     config.Duration `env:"MAX_DELAY"     json:"maxDelay,omitempty"     yaml:"maxDelay,omitempty"`
 	Multiplier   float64         `env:"MULTIPLIER"    json:"multiplier,omitempty"   yaml:"multiplier,omitempty"`
-	UseJitter    bool            `env:"USE_JITTER"    json:"useJitter,omitempty"    yaml:"useJitter,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -70,6 +86,10 @@ func (cfg Config) WithDefaults() Config {
 
 	if cfg.Multiplier == 0 {
 		cfg.Multiplier = defaultMultiplier
+	}
+
+	if cfg.Jitter == "" {
+		cfg.Jitter = defaultJitter
 	}
 
 	return cfg
@@ -102,5 +122,6 @@ func (cfg *Config) fieldRules() []*validation.FieldRules {
 		validation.Field(&cfg.InitialDelay, validation.Min(time.Duration(1))),
 		validation.Field(&cfg.MaxDelay, validation.Min(time.Duration(1))),
 		validation.Field(&cfg.Multiplier, validation.Min(1.0)),
+		validation.Field(&cfg.Jitter, validation.In(JitterEqual, JitterFull, JitterNone)),
 	}
 }

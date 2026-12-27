@@ -33,6 +33,18 @@ type (
 		// by the context it is given instead.
 		ShutdownTimeout config.Duration `env:"SHUTDOWN_TIMEOUT" json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty"`
 		Port            uint16          `env:"PORT"             json:"port,omitempty"            yaml:"port,omitempty"`
+
+		// AllowTLS12 lowers the TLS floor from 1.3 to 1.2. It exists for a load
+		// balancer that cannot speak TLS 1.3 to its backends, such as an AWS
+		// Application Load Balancer with no HTTPS listener on a TLS 1.3 security
+		// policy. It cannot be combined with RequirePostQuantumKeyExchange.
+		AllowTLS12 bool `env:"ALLOW_TLS12" json:"allowTLS12,omitempty" yaml:"allowTLS12,omitempty"`
+
+		// RequirePostQuantumKeyExchange refuses a TLS client that offers no hybrid
+		// post-quantum key exchange, rather than falling back to a classical one.
+		// It is for a deployment that controls both ends. Like AllowTLS12 it
+		// shapes TLS where it is served, and does not turn TLS on.
+		RequirePostQuantumKeyExchange bool `env:"REQUIRE_POST_QUANTUM_KEY_EXCHANGE" json:"requirePostQuantumKeyExchange,omitempty" yaml:"requirePostQuantumKeyExchange,omitempty"`
 	}
 )
 
@@ -71,6 +83,9 @@ func (cfg Config) WithDefaults() Config {
 //
 // The timeouts are checked for sign instead: a negative one is always a
 // mistake, and net/http reads it as "no timeout" rather than rejecting it.
+//
+// AllowTLS12 and RequirePostQuantumKeyExchange are refused together: the hybrid
+// key exchanges are TLS 1.3 only, so no TLS 1.2 client could ever connect.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	resolved := cfg.WithDefaults()
 
@@ -82,6 +97,8 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&resolved.WriteTimeout, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.IdleTimeout, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.ShutdownTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.AllowTLS12, validation.When(resolved.RequirePostQuantumKeyExchange,
+			validation.Empty.Error("cannot be combined with requirePostQuantumKeyExchange, whose key exchanges are TLS 1.3 only"))),
 		validation.Field(&resolved.AppleAppSiteAssociation),
 	)
 }

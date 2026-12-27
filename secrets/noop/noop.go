@@ -35,6 +35,11 @@ func (n *SecretSource) Close() error {
 	return nil
 }
 
+// Shutdown is Close under the name a do container calls.
+func (n *SecretSource) Shutdown(context.Context) error {
+	return n.Close()
+}
+
 // NewSecretSource returns a SecretSource that reports every secret as absent.
 func NewSecretSource() *SecretSource {
 	return &SecretSource{}

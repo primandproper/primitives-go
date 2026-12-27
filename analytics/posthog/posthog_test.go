@@ -1,6 +1,7 @@
 package posthog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -124,7 +125,8 @@ func TestNewEventReporter_deliverySettings(T *testing.T) {
 
 		r, err := NewEventReporter(t.Name(), cb, opts...)
 		if r != nil {
-			t.Cleanup(func() { test.NoError(t, r.Close(t.Context())) })
+			// t.Context() is canceled by the time a cleanup runs.
+			t.Cleanup(func() { test.NoError(t, r.Close(context.WithoutCancel(t.Context()))) })
 		}
 		if err == nil {
 			must.True(t, observed)

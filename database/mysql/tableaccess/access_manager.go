@@ -160,7 +160,7 @@ func (m *Manager) duplicateUserError(ctx context.Context, username string, cause
 //
 // The password never appears in statement text. CREATE USER accepts no bind
 // parameters, so the direct spelling has to interpolate the credential into the
-// SQL — and otelsql copies statement text onto the db.statement span attribute
+// SQL — and otelsql copies statement text onto the db.query.text span attribute
 // whenever LOG_QUERIES is on, which puts a live credential on a span that may
 // well be exported to a third party. Binding the arguments into session
 // variables and assembling the statement server-side means every statement that

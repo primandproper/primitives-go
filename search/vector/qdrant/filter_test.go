@@ -39,7 +39,9 @@ func Test_renderFilter(T *testing.T) {
 		T.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rendered, err := renderFilter(tc.filter)
+			expr, err := tc.filter.Expression()
+			must.NoError(t, err)
+			rendered, err := renderFilter(expr)
 			must.NoError(t, err)
 			got, err := json.Marshal(rendered)
 			must.NoError(t, err)
@@ -55,7 +57,7 @@ func TestIndexManager_Query_RefusesAnInvalidFilter(t *testing.T) {
 		if r.Method == http.MethodPost {
 			t.Error("a search was sent")
 		}
-		_, _ = w.Write([]byte(`{"result":true}`))
+		_, _ = w.Write([]byte(collectionBody))
 	}))
 	t.Cleanup(srv.Close)
 

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -49,7 +48,7 @@ type postmarkPayload struct {
 func newRecordingEmailer(t *testing.T, cfg *Config, client *http.Client) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	c, err := NewPostmarkEmailer(cfg, client, cbnoop.NewCircuitBreaker())
+	c, err := NewPostmarkEmailer(cfg, client)
 	must.NotNil(t, c)
 	must.NoError(t, err)
 
@@ -94,9 +93,9 @@ func testEmailMessage(t *testing.T) *email.OutboundEmailMessage {
 	t.Helper()
 
 	return &email.OutboundEmailMessage{
-		ToAddress:   t.Name(),
+		ToAddress:   "recipient@example.com",
 		ToName:      t.Name(),
-		FromAddress: t.Name(),
+		FromAddress: "sender@example.com",
 		FromName:    t.Name(),
 		Subject:     t.Name(),
 		HTMLContent: t.Name(),
@@ -111,7 +110,7 @@ func TestNewPostmarkEmailer(T *testing.T) {
 
 		cfg := &Config{ServerToken: config.Secret(t.Name())}
 
-		client, err := NewPostmarkEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, &http.Client{})
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -119,7 +118,7 @@ func TestNewPostmarkEmailer(T *testing.T) {
 	T.Run("with missing config", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewPostmarkEmailer(nil, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(nil, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -129,7 +128,7 @@ func TestNewPostmarkEmailer(T *testing.T) {
 
 		cfg := &Config{}
 
-		client, err := NewPostmarkEmailer(cfg, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -139,7 +138,7 @@ func TestNewPostmarkEmailer(T *testing.T) {
 
 		cfg := &Config{ServerToken: config.Secret(t.Name())}
 
-		client, err := NewPostmarkEmailer(cfg, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewPostmarkEmailer(cfg, nil)
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -164,7 +163,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := testEmailMessage(t)
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -202,17 +201,17 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			ReplyToAddress: "owner@example.com",
 			ReplyToName:    "Owner Name",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		test.EqOp(t, http.MethodPost, gotMethod)
 		test.EqOp(t, "/email", gotPath)
 		test.EqOp(t, "the server token", gotToken)
-		test.EqOp(t, email.FormatAddress(details.FromName, details.FromAddress), gotBody.From)
-		test.EqOp(t, email.FormatAddress(details.ToName, details.ToAddress), gotBody.To)
+		test.EqOp(t, `"Sender Name" <sender@example.com>`, gotBody.From)
+		test.EqOp(t, `"Recipient Name" <recipient@example.com>`, gotBody.To)
 		test.EqOp(t, details.Subject, gotBody.Subject)
 		test.EqOp(t, details.HTMLContent, gotBody.HtmlBody)
 		must.NotNil(t, gotBody.ReplyTo)
-		test.EqOp(t, details.ReplyTo(), *gotBody.ReplyTo)
+		test.EqOp(t, `"Owner Name" <owner@example.com>`, *gotBody.ReplyTo)
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
@@ -235,25 +234,13 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 			Subject:        "the subject line",
 			HTMLContent:    "<p>the html body</p>",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		must.NotNil(t, gotBody.ReplyTo)
 		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, *gotBody.ReplyTo)
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		test.Nil(t, gotBody.ReplyTo)
-	})
-
-	T.Run("with nil message", func(t *testing.T) {
-		t.Parallel()
-
-		ts := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
-			res.WriteHeader(http.StatusInternalServerError)
-		}))
-
-		c, _ := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
-
-		must.Error(t, c.SendEmail(t.Context(), nil))
 	})
 
 	T.Run("with error executing request", func(t *testing.T) {
@@ -269,7 +256,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, client)
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
@@ -290,7 +277,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		c, obs := newRecordingEmailer(t, &Config{ServerToken: config.Secret(t.Name()), BaseURL: ts.URL}, ts.Client())
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -309,7 +296,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 
 		c, obs, outcome := newOutcomeEmailer(t, ts)
 
-		must.NoError(t, c.SendEmail(t.Context(), testEmailMessage(t)))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), testEmailMessage(t))))
 
 		obs.ObservedOperationWithData(t, map[string]any{"email.message_id": "the-message-id"})
 		test.SliceLen(t, 1, outcome.breaker.SucceededCalls())
@@ -328,7 +315,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 
 		c, _, outcome := newOutcomeEmailer(t, ts)
 
-		must.ErrorIs(t, c.SendEmail(t.Context(), testEmailMessage(t)), postmark.ErrEmailFailed)
+		must.ErrorIs(t, sendError(c.SendEmail(t.Context(), testEmailMessage(t))), postmark.ErrEmailFailed)
 
 		test.SliceLen(t, 1, outcome.breaker.FailedCalls())
 		test.SliceEmpty(t, outcome.breaker.SucceededCalls())
@@ -348,7 +335,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		c, _, outcome := newOutcomeEmailer(t, ts)
 
 		var apiErr postmark.APIError
-		must.ErrorAs(t, c.SendEmail(t.Context(), testEmailMessage(t)), &apiErr)
+		must.ErrorAs(t, sendError(c.SendEmail(t.Context(), testEmailMessage(t))), &apiErr)
 		test.EqOp(t, int64(300), apiErr.ErrorCode)
 
 		test.SliceLen(t, 1, outcome.breaker.FailedCalls())
@@ -371,7 +358,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), context.Canceled)
+		must.ErrorIs(t, sendError(c.SendEmail(ctx, testEmailMessage(t))), context.Canceled)
 
 		test.EqOp(t, int64(0), requests.Load())
 		// The caller gave up, which says nothing against Postmark.
@@ -398,7 +385,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 
 		c, _, _ := newOutcomeEmailer(t, ts)
 
-		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), context.Canceled)
+		must.ErrorIs(t, sendError(c.SendEmail(ctx, testEmailMessage(t))), context.Canceled)
 	})
 
 	// net/http returns the context's cause in place of context.Canceled, so these
@@ -418,7 +405,7 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		cancel(cause)
 
-		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), cause)
+		must.ErrorIs(t, sendError(c.SendEmail(ctx, testEmailMessage(t))), cause)
 
 		test.EqOp(t, int64(0), requests.Load())
 		test.SliceEmpty(t, outcome.breaker.FailedCalls())
@@ -443,10 +430,13 @@ func TestPostmarkEmailer_SendEmail(T *testing.T) {
 
 		c, _, outcome := newOutcomeEmailer(t, ts)
 
-		must.ErrorIs(t, c.SendEmail(ctx, testEmailMessage(t)), cause)
+		must.ErrorIs(t, sendError(c.SendEmail(ctx, testEmailMessage(t))), cause)
 
 		test.SliceEmpty(t, outcome.breaker.FailedCalls())
 		test.SliceLen(t, 1, outcome.breaker.SucceededCalls())
 		test.SliceLen(t, 1, outcome.errors.AddCalls())
 	})
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

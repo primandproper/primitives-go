@@ -7,6 +7,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
 )
 
 func TestConfig_Validate(T *testing.T) {
@@ -107,5 +108,26 @@ func TestConfig_ShutdownTimeout(T *testing.T) {
 		cfg := &Config{ShutdownTimeout: config.Duration(-time.Second)}
 
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
+	})
+}
+
+func TestConfig_ValidateWithContext_tlsPolicy(T *testing.T) {
+	T.Parallel()
+
+	T.Run("accepts either choice alone", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, (&Config{AllowTLS12: true}).ValidateWithContext(t.Context()))
+		test.NoError(t, (&Config{RequirePostQuantumKeyExchange: true}).ValidateWithContext(t.Context()))
+	})
+
+	T.Run("refuses both together", func(t *testing.T) {
+		t.Parallel()
+
+		err := (&Config{AllowTLS12: true, RequirePostQuantumKeyExchange: true}).ValidateWithContext(t.Context())
+
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "allowTLS12")
+		test.StrContains(t, err.Error(), "requirePostQuantumKeyExchange")
 	})
 }

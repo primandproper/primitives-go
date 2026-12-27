@@ -41,6 +41,16 @@ func TestNewPublishOptions(T *testing.T) {
 		test.EqOp(t, "second", actual.OrderingKey)
 	})
 
+	T.Run("accumulates attributes without keeping the caller's map", func(t *testing.T) {
+		t.Parallel()
+
+		given := map[string]string{"a": "1", "b": "1"}
+		actual := NewPublishOptions(WithAttributes(given), WithAttributes(map[string]string{"b": "2"}))
+
+		test.Eq(t, map[string]string{"a": "1", "b": "2"}, actual.Attributes)
+		test.EqOp(t, "1", given["b"])
+	})
+
 	T.Run("skips a nil option", func(t *testing.T) {
 		t.Parallel()
 

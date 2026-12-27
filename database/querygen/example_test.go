@@ -95,7 +95,7 @@ func ExampleGenerator_FilterConditions() {
 	// things.created_at > COALESCE(sqlc.narg(created_after), (SELECT CURRENT_TIMESTAMP - '999 years'::INTERVAL))
 	// 	AND things.created_at < COALESCE(sqlc.narg(created_before), (SELECT CURRENT_TIMESTAMP + '999 years'::INTERVAL))
 	// 	AND (COALESCE(sqlc.narg(include_archived), false)::boolean OR things.archived_at IS NULL)
-	// 	AND things.name ILIKE '%' || sqlc.arg(name_query)::text || '%'
+	// 	AND (things.name ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.arg(name_query)::text, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!')
 	// 	AND things.id > COALESCE(sqlc.narg(page_cursor), '')
 }
 

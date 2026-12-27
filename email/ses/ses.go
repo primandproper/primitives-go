@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
 	"github.com/primandproper/primitives-go/v3/email"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -53,6 +54,9 @@ type Message struct {
 	Subject string
 	// HTMLBody is the message body, as HTML.
 	HTMLBody string
+	// TextBody is the plain-text alternative to HTMLBody, and is empty when the
+	// message has none.
+	TextBody string
 	// To holds the recipients, rendered.
 	To []string
 	// ReplyTo holds the Reply-To addresses, rendered, and is empty when the
@@ -71,9 +75,11 @@ type Emailer struct {
 }
 
 // NewSESEmailer returns a new AWS SES-backed Emailer.
-// If sesClient is non-nil it is used directly; otherwise a new SES v2 client
-// is created from the default AWS credential chain using the provided HTTP client.
-func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, sesClient SendEmailAPI, opts ...Option) (*Emailer, error) {
+//
+// The SES v2 client is created from the default AWS credential chain and calls
+// through httpClient, which is therefore required. With WithClient, the client
+// given is used instead and httpClient is not consulted, so it may be nil.
+func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, opts ...Option) (*Emailer, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
@@ -82,11 +88,11 @@ func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, ci
 		return nil, ErrEmptyRegion
 	}
 
-	if sesClient == nil && httpClient == nil {
+	o := newOptions(opts)
+
+	if o.client == nil && httpClient == nil {
 		return nil, ErrNilHTTPClient
 	}
-
-	o := newOptions(opts)
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -105,23 +111,17 @@ func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, ci
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	if sesClient != nil {
-		return &Emailer{
-			o11y:           observability.NewObserver(name, o.logger, o.tracerProvider),
-			sendCounter:    sendCounter,
-			errorCounter:   errorCounter,
-			latencyHist:    latencyHist,
-			client:         sesClient,
-			circuitBreaker: circuitBreaker,
-		}, nil
-	}
+	client := o.client
+	if client == nil {
+		awsCfg, awsErr := awsconfig.LoadDefaultConfig(ctx,
+			awsconfig.WithRegion(cfg.Region),
+			awsconfig.WithHTTPClient(httpClient),
+		)
+		if awsErr != nil {
+			return nil, platformerrors.Wrap(awsErr, "loading AWS config")
+		}
 
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
-		awsconfig.WithRegion(cfg.Region),
-		awsconfig.WithHTTPClient(httpClient),
-	)
-	if err != nil {
-		return nil, platformerrors.Wrap(err, "loading AWS config")
+		client = &sdkClient{api: sesv2.NewFromConfig(awsCfg)}
 	}
 
 	return &Emailer{
@@ -129,35 +129,52 @@ func NewSESEmailer(ctx context.Context, cfg *Config, httpClient *http.Client, ci
 		sendCounter:    sendCounter,
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
-		client:         &sdkClient{api: sesv2.NewFromConfig(awsCfg)},
-		circuitBreaker: circuitBreaker,
+		client:         client,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(o.circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 	}, nil
 }
 
 // SendEmail sends an email via AWS SES v2.
-func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
+
+	if err := details.Validate(); err != nil {
+		return nil, op.Error(err, "validating email")
+	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
 
-	if e.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting from address")
 	}
 
-	from := email.FormatAddress(details.FromName, details.FromAddress)
-	to := email.FormatAddress(details.ToName, details.ToAddress)
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return nil, op.Error(err, "formatting reply-to address")
+	}
+
+	if e.circuitBreaker.CannotProceed() {
+		return nil, circuitbreaking.ErrCircuitBroken
+	}
 
 	msg := &Message{
 		From:     from,
 		To:       []string{to},
 		Subject:  details.Subject,
 		HTMLBody: details.HTMLContent,
+		TextBody: details.TextContent,
 	}
 
-	if replyTo := details.ReplyTo(); replyTo != "" {
+	if replyTo != "" {
 		msg.ReplyTo = []string{replyTo}
 	}
 
@@ -165,12 +182,12 @@ func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMes
 	if err != nil {
 		circuitbreaking.Report(e.circuitBreaker, err)
 		e.errorCounter.Add(ctx, 1)
-		return op.Error(err, "sending email")
+		return nil, op.Error(err, "sending email")
 	}
 
 	op.Set("email.message_id", messageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)
-	return nil
+	return &email.Receipt{ProviderMessageID: messageID}, nil
 }

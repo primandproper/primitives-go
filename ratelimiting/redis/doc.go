@@ -56,5 +56,16 @@ out of it to make room for the request. ResetAt is when the newest does, and the
 window is empty. Nothing reserves the room RetryAfter describes, so a client that
 waits exactly that long may still find it taken: the answer is a floor, not a
 promise.
+
+# TLS and clusters
+
+The connection is plaintext by default. Set cfg.TLS.Enabled to encrypt it, with
+cfg.TLS.CAFile when the server's certificate is not from a public CA; see
+config.ClientTLS. cfg.DB selects a database other than 0, which only a server that
+is not a cluster has.
+
+A cluster is inferred from more than one address. One reached through a single
+address has to be declared with cfg.Cluster, or Allow fails with MOVED for every
+key another node holds.
 */
 package redis

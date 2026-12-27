@@ -9,6 +9,11 @@ import (
 )
 
 // Config configures the Anthropic LLM provider.
+//
+// Timeout bounds each request from sending it to reading the last byte of the
+// response, so for Stream it bounds the whole stream and has to be long enough
+// for the longest one. Exceeding it matches context.DeadlineExceeded. Unset, a
+// Completion is bounded at ten minutes and a stream only by its context.
 type Config struct {
 	APIKey       config.Secret   `env:"API_KEY"       json:"apiKey,omitzero"        yaml:"apiKey,omitempty"`
 	BaseURL      string          `env:"BASE_URL"      json:"baseURL,omitempty"      yaml:"baseURL,omitempty"`
