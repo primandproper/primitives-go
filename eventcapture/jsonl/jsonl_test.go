@@ -3,13 +3,18 @@ package jsonl
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/config"
 	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test"
@@ -63,10 +68,47 @@ func readLines(t *testing.T, path string) []record {
 func rotatedSiblings(t *testing.T, path string) []string {
 	t.Helper()
 
-	rotated, err := filepath.Glob(path + ".*")
+	entries, err := os.ReadDir(filepath.Dir(path))
 	must.NoError(t, err)
 
+	var rotated []string
+	for _, entry := range entries {
+		if isRotationOf(filepath.Base(path), entry.Name()) {
+			rotated = append(rotated, filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+
 	return rotated
+}
+
+// flakyFile stands in for the live file: its next Write puts only the first
+// accept bytes on disk and fails with err. Later ones go through.
+type flakyFile struct {
+	io.WriteCloser
+	err    error
+	accept int
+}
+
+func (f *flakyFile) Write(p []byte) (int, error) {
+	if f.err == nil {
+		return f.WriteCloser.Write(p)
+	}
+
+	err := f.err
+	f.err = nil
+	n, writeErr := f.WriteCloser.Write(p[:f.accept])
+
+	return n, errors.Join(err, writeErr)
+}
+
+// skipIfRoot skips a case that makes a file operation fail by revoking
+// directory permissions, which root ignores.
+func skipIfRoot(t *testing.T) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses the directory permissions this case relies on")
+	}
 }
 
 func TestConfig_ValidateWithContext(T *testing.T) {
@@ -215,17 +257,96 @@ func TestSink_WriteAndFlush(T *testing.T) {
 		test.SliceLen(t, 0, readLines(t, path))
 	})
 
-	T.Run("a write failure surfaces once the buffer has one", func(t *testing.T) {
+	T.Run("a dead handle is reopened by the next write", func(t *testing.T) {
 		t.Parallel()
 
-		s := newTestSink(t, testCapturePath(t), DefaultMaxBytes, DefaultMaxFiles)
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, DefaultMaxFiles)
 
 		must.NoError(t, s.Write(&record{Name: "buffered", Seq: 1}))
 		must.NoError(t, s.f.Close())
-		// The failed flush leaves the buffered writer in a sticky error state.
 		test.Error(t, s.Flush())
 
-		test.Error(t, s.Write(&record{Name: "doomed", Seq: 2}))
+		must.NoError(t, s.Write(&record{Name: "after", Seq: 2}))
+		must.NoError(t, s.Flush())
+
+		// The line whose flush failed was kept, not dropped.
+		test.Eq(t, []record{{Name: "buffered", Seq: 1}, {Name: "after", Seq: 2}}, readLines(t, path))
+	})
+
+	T.Run("a write cut short mid-line is completed, not torn or repeated", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, DefaultMaxFiles)
+
+		want := []record{{Name: "first", Seq: 1}, {Name: "second", Seq: 2}, {Name: "third", Seq: 3}}
+		must.NoError(t, s.Write(&want[0]))
+		must.NoError(t, s.Write(&want[1]))
+
+		// Lands the first line and part of the second.
+		s.f = &flakyFile{WriteCloser: s.f, err: syscall.ENOSPC, accept: 30}
+		test.ErrorIs(t, s.Flush(), syscall.ENOSPC)
+
+		must.NoError(t, s.Write(&want[2]))
+		must.NoError(t, s.Flush())
+		test.Eq(t, want, readLines(t, path))
+
+		info, err := os.Stat(path)
+		must.NoError(t, err)
+		test.EqOp(t, info.Size(), s.written)
+	})
+
+	T.Run("a line cut short is written whole when the file was replaced", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, DefaultMaxFiles)
+
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		s.f = &flakyFile{WriteCloser: s.f, err: syscall.EIO, accept: 5}
+		test.Error(t, s.Flush())
+		must.NoError(t, os.Rename(path, path+".moved"))
+
+		must.NoError(t, s.Flush())
+		test.Eq(t, []record{{Name: "first", Seq: 1}}, readLines(t, path))
+	})
+
+	T.Run("the old handle is used when reopening fails", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, DefaultMaxFiles)
+
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		s.f = &flakyFile{WriteCloser: s.f, err: syscall.ENOSPC}
+		test.Error(t, s.Flush())
+
+		// A directory in the file's place cannot be opened for writing.
+		moved := path + ".moved"
+		must.NoError(t, os.Rename(path, moved))
+		must.NoError(t, os.Mkdir(path, 0o700))
+
+		must.NoError(t, s.Flush())
+		test.Eq(t, []record{{Name: "first", Seq: 1}}, readLines(t, moved))
+	})
+
+	T.Run("a full buffer that cannot be written refuses the record", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, DefaultMaxFiles)
+		big := strings.Repeat("a", bufferSize)
+
+		must.NoError(t, s.Write(&record{Name: big, Seq: 1}))
+		must.NoError(t, s.f.Close())
+		test.Error(t, s.Write(&record{Name: big, Seq: 2}))
+
+		must.NoError(t, s.Write(&record{Name: big, Seq: 3}))
+		must.NoError(t, s.Flush())
+
+		// An error means not accepted, so the refused record never appears.
+		test.Eq(t, []record{{Name: big, Seq: 1}, {Name: big, Seq: 3}}, readLines(t, path))
 	})
 
 	T.Run("Close surfaces a flush failure", func(t *testing.T) {
@@ -342,20 +463,12 @@ func TestSink_Rotation(T *testing.T) {
 func TestSink_RotationFailures(T *testing.T) {
 	T.Parallel()
 
-	T.Run("a rename failure surfaces on the write that triggered it", func(t *testing.T) {
+	T.Run("a rename failure keeps the live file, and a later rotation succeeds", func(t *testing.T) {
 		t.Parallel()
+		skipIfRoot(t)
 
-		// The only way this test makes the rename fail is by revoking write
-		// permission on the directory, and root ignores permission bits. Left
-		// unguarded the case does not merely lose its meaning, it fails: the
-		// rename succeeds and no error surfaces. Any run in a root container —
-		// the mutation gate's is one — would go red on it.
-		if os.Geteuid() == 0 {
-			t.Skip("root bypasses the directory permissions this case relies on")
-		}
-
-		dir := t.TempDir()
-		path := filepath.Join(dir, "capture.jsonl")
+		path := testCapturePath(t)
+		dir := filepath.Dir(path)
 		s := newTestSink(t, path, 40, 4)
 
 		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
@@ -365,7 +478,57 @@ func TestSink_RotationFailures(T *testing.T) {
 		must.NoError(t, os.Chmod(dir, 0o500))
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-		test.Error(t, s.Write(&record{Name: "second", Seq: 2}))
+		must.NoError(t, s.Write(&record{Name: "second", Seq: 2}))
+		must.NoError(t, s.Write(&record{Name: "third", Seq: 3}))
+		// Flush is where the failure is reported.
+		test.ErrorIs(t, s.Flush(), os.ErrPermission)
+		test.SliceLen(t, 3, readLines(t, path))
+
+		must.NoError(t, os.Chmod(dir, 0o700))
+		must.NoError(t, s.Write(&record{Name: "fourth", Seq: 4}))
+		must.NoError(t, s.Flush())
+
+		rotated := rotatedSiblings(t, path)
+		must.SliceLen(t, 1, rotated)
+		test.SliceLen(t, 3, readLines(t, rotated[0]))
+		test.Eq(t, []record{{Name: "fourth", Seq: 4}}, readLines(t, path))
+	})
+
+	T.Run("Flush retries a failed rotation without another write", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, 40, 4)
+
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		must.NoError(t, s.Flush())
+		s.rotateErr = syscall.EIO
+
+		must.NoError(t, s.Flush())
+		test.SliceLen(t, 1, rotatedSiblings(t, path))
+		test.SliceLen(t, 0, readLines(t, path))
+	})
+
+	T.Run("a rotation that renamed but could not reopen is finished later", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, 40, 4)
+
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		must.NoError(t, s.Flush())
+
+		// The state such a rotation leaves: the live file already moved, and
+		// the sink still holding its handle.
+		moved := path + "." + time.Now().UTC().Format(rotatedLayout)
+		must.NoError(t, os.Rename(path, moved))
+
+		must.NoError(t, s.Write(&record{Name: "second", Seq: 2}))
+		must.NoError(t, s.Flush())
+
+		test.Eq(t, []string{moved}, rotatedSiblings(t, path))
+		test.Eq(t, []record{{Name: "first", Seq: 1}}, readLines(t, moved))
+		test.Eq(t, []record{{Name: "second", Seq: 2}}, readLines(t, path))
 	})
 
 	T.Run("a flush failure surfaces before the rename", func(t *testing.T) {
@@ -378,16 +541,24 @@ func TestSink_RotationFailures(T *testing.T) {
 		must.NoError(t, s.f.Close())
 
 		test.Error(t, s.Write(&record{Name: "second", Seq: 2}))
+		test.SliceLen(t, 0, rotatedSiblings(t, path))
+
+		must.NoError(t, s.Write(&record{Name: "third", Seq: 3}))
+		test.SliceLen(t, 1, rotatedSiblings(t, path))
 	})
 
 	T.Run("a prune listing failure does not fail the write", func(t *testing.T) {
 		t.Parallel()
+		skipIfRoot(t)
 
-		// An unclosed bracket makes the glob pattern the pruner builds
-		// malformed, so listing rotated siblings fails. Rotation itself still
-		// has to succeed: losing old capture files beats failing a write.
-		path := filepath.Join(t.TempDir(), "capture[.jsonl")
+		path := testCapturePath(t)
+		dir := filepath.Dir(path)
 		s := newTestSink(t, path, 40, 1)
+
+		// Without read permission the directory cannot be listed, but renaming
+		// within it still works.
+		must.NoError(t, os.Chmod(dir, 0o300))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
 		must.NoError(t, s.Write(&record{Name: "second", Seq: 2}))
@@ -421,5 +592,135 @@ func TestSink_RotationFailures(T *testing.T) {
 		test.EqOp(t, 2, lines[0].Seq)
 		_, err := os.Stat(stale)
 		test.NoError(t, err)
+	})
+}
+
+func TestSink_Prune(T *testing.T) {
+	T.Parallel()
+
+	const (
+		oldest = ".20250101T000000.000000000"
+		newer  = ".20250102T000000.000000000"
+	)
+
+	T.Run("siblings that are not rotations are kept", func(t *testing.T) {
+		t.Parallel()
+
+		// The bracket would make a glob pattern malformed.
+		path := filepath.Join(t.TempDir(), "events[.jsonl")
+		kept := []string{".gz", ".bak", oldest + ".gz", ".20250101T000000,000000000", ".20250101T000000"}
+		for _, suffix := range append([]string{oldest, newer}, kept...) {
+			must.NoError(t, os.WriteFile(path+suffix, nil, 0o600))
+		}
+
+		s := newTestSink(t, path, 40, 1)
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		must.NoError(t, s.Write(&record{Name: "second", Seq: 2}))
+
+		for _, suffix := range kept {
+			_, err := os.Stat(path + suffix)
+			test.NoError(t, err)
+		}
+		// Only the rotation this sink just made is left.
+		rotated := rotatedSiblings(t, path)
+		must.SliceLen(t, 1, rotated)
+		test.NotEq(t, path+newer, rotated[0])
+	})
+
+	T.Run("a failed flush prunes", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, DefaultMaxBytes, 1)
+		must.NoError(t, os.WriteFile(path+oldest, nil, 0o600))
+		must.NoError(t, os.WriteFile(path+newer, nil, 0o600))
+
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		s.f = &flakyFile{WriteCloser: s.f, err: syscall.ENOSPC}
+		test.Error(t, s.Flush())
+
+		test.Eq(t, []string{path + newer}, rotatedSiblings(t, path))
+	})
+
+	T.Run("a failed rotation prunes", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		s := newTestSink(t, path, 40, 1)
+		must.NoError(t, s.Write(&record{Name: "first", Seq: 1}))
+		must.NoError(t, s.Flush())
+		must.NoError(t, os.WriteFile(path+oldest, nil, 0o600))
+		must.NoError(t, os.WriteFile(path+newer, nil, 0o600))
+
+		// A directory already holding the rotated name makes the rename fail.
+		stamped := time.Date(2024, time.March, 4, 5, 6, 7, 0, time.UTC)
+		s.clock = &clockmock.ClockMock{NowFunc: func() time.Time { return stamped }}
+		blocker := path + "." + stamped.Format(rotatedLayout)
+		must.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupant"), 0o700))
+
+		must.NoError(t, s.Write(&record{Name: "second", Seq: 2}))
+		must.Error(t, s.rotateErr)
+
+		test.Eq(t, []string{blocker, path + newer}, rotatedSiblings(t, path))
+	})
+}
+
+func TestSink_Lock(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a second sink on one path is refused until the first closes", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		first := newTestSink(t, path, 40, 4)
+
+		// The lock has to outlive a rotation, which replaces the live file.
+		must.NoError(t, first.Write(&record{Name: "first", Seq: 1}))
+		must.NoError(t, first.Write(&record{Name: "second", Seq: 2}))
+
+		_, err := NewSink(&Config{Path: path})
+		must.ErrorIs(t, err, ErrPathInUse)
+
+		must.NoError(t, first.Close())
+		second, err := NewSink(&Config{Path: path})
+		must.NoError(t, err)
+		must.NoError(t, second.Close())
+	})
+
+	T.Run("a sink that fails to open releases the lock", func(t *testing.T) {
+		t.Parallel()
+
+		path := testCapturePath(t)
+		must.NoError(t, os.Mkdir(path, 0o700))
+		_, err := NewSink(&Config{Path: path})
+		must.Error(t, err)
+
+		must.NoError(t, os.Remove(path))
+		s, err := NewSink(&Config{Path: path})
+		must.NoError(t, err)
+		must.NoError(t, s.Close())
+	})
+}
+
+//nolint:paralleltest // t.Setenv forbids parallel tests.
+func TestConfig_Environment(T *testing.T) {
+	type parent struct {
+		Capture Config
+	}
+
+	T.Run("the process PATH is not the sink's path", func(t *testing.T) {
+		t.Setenv("PATH", "/usr/bin:/bin")
+
+		cfg, err := config.LoadFromEnvironment[parent]()
+		must.NoError(t, err)
+		test.EqOp(t, "", cfg.Capture.Path)
+	})
+
+	T.Run("FILE_PATH is", func(t *testing.T) {
+		t.Setenv("FILE_PATH", "/var/log/capture.jsonl")
+
+		cfg, err := config.LoadFromEnvironment[parent]()
+		must.NoError(t, err)
+		test.EqOp(t, "/var/log/capture.jsonl", cfg.Capture.Path)
 	})
 }
