@@ -22,10 +22,11 @@ validation.
 
 # What a notification can carry
 
-Send takes a title, a body, and an optional badge count, and sends at high
-priority. Sound, custom data payloads, collapse IDs, thread IDs, mutable or
-content-available flags, and expiry are not exposed. A caller needing any of
-them needs a different path to APNs.
+Send carries every field of a mobile.Message and sends at high priority. Data
+entries become custom keys beside "aps" in the payload, CollapseKey the
+apns-collapse-id header, and TTL the apns-expiration header. Thread IDs and
+mutable or content-available flags are not exposed. A caller needing any of them
+needs a different path to APNs.
 
 Device tokens are checked locally first — 64 hexadecimal characters, either case
 — so a malformed token fails without a network call.

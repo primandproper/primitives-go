@@ -2,10 +2,11 @@ package apns
 
 import (
 	"context"
+	"time"
 
 	"github.com/primandproper/primitives-go/v3/charset"
 	"github.com/primandproper/primitives-go/v3/errors"
-	"github.com/primandproper/primitives-go/v3/notifications/mobile/internal/pushfeedback"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
@@ -33,6 +34,9 @@ const (
 	EnvironmentSandbox = "sandbox"
 
 	o11yName = "ios_notif_sender"
+
+	// reservedDataKey is the payload entry Apple's own fields live under.
+	reservedDataKey = "aps"
 )
 
 // Config holds APNs configuration.
@@ -72,6 +76,8 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 		validation.Field(&cfg.Environment, validation.Required, validation.In(EnvironmentProduction, EnvironmentSandbox)),
 	)
 }
+
+var _ mobile.APNsSender = (*Sender)(nil)
 
 // Sender sends push notifications to iOS devices via APNs.
 type Sender struct {
@@ -149,34 +155,29 @@ func NewSender(ctx context.Context, cfg *Config, opts ...Option) (*Sender, error
 
 // Send sends a push notification to a single device token.
 // The device token must be a 64-character hex string (APNs format).
-// badgeCount is optional; when non-nil, sets aps.badge on the app icon.
-func (s *Sender) Send(ctx context.Context, deviceToken, title, body string, badgeCount *int) error {
+func (s *Sender) Send(ctx context.Context, deviceToken string, msg *mobile.Message) error {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
+
+	if msg == nil {
+		return op.Error(errors.ErrNilInputParameter, "apns: message is required")
+	}
+
+	// The length and not the text, which is often something a user wrote.
+	op.Set(keys.NotificationTitleLengthKey, len(msg.Title))
 
 	if !apnsDeviceToken.Valid(deviceToken) {
 		// Classified as invalid rather than merely rejected: a value that is not
 		// an APNs token will never become one, so a registry holding it should
 		// drop it on the same signal it drops a token Apple has retired.
-		return op.Error(errors.Wrapf(pushfeedback.ErrTokenInvalid,
+		return op.Error(errors.Wrapf(mobile.ErrTokenInvalid,
 			"apns: invalid device token format (expected 64 hex chars, got len %d)", len(deviceToken)),
 			"validating device token")
 	}
 
-	op.Set("title", title)
-
-	p := payload.NewPayload().
-		AlertTitle(title).
-		AlertBody(body)
-	if badgeCount != nil {
-		p = p.Badge(*badgeCount)
-	}
-
-	n := &apns2.Notification{
-		DeviceToken: deviceToken,
-		Topic:       s.topic,
-		Payload:     p,
-		Priority:    apns2.PriorityHigh,
+	n, err := s.buildNotification(deviceToken, msg)
+	if err != nil {
+		return op.Error(err, "building apns notification")
 	}
 
 	res, err := s.client.PushWithContext(ctx, n)
@@ -195,7 +196,7 @@ func (s *Sender) Send(ctx context.Context, deviceToken, title, body string, badg
 
 		switch {
 		case tokenIsDead(res.Reason):
-			err = errors.Wrapf(pushfeedback.ErrTokenInvalid, "apns: %s (status %d)", res.Reason, res.StatusCode)
+			err = errors.Wrapf(mobile.ErrTokenInvalid, "apns: %s (status %d)", res.Reason, res.StatusCode)
 		case tokenIsMismatched(res.Reason):
 			s.mismatchCounter.Add(ctx, 1, metric.WithAttributes(attribute.String(keys.ReasonKey, res.Reason)))
 		}
@@ -211,6 +212,44 @@ func (s *Sender) Send(ctx context.Context, deviceToken, title, body string, badg
 
 	s.sendCounter.Add(ctx, 1)
 	return nil
+}
+
+// buildNotification translates a message into the request APNs takes.
+func (s *Sender) buildNotification(deviceToken string, msg *mobile.Message) (*apns2.Notification, error) {
+	if msg.TTL < 0 {
+		return nil, errors.Newf("apns: TTL must not be negative, got %s", msg.TTL)
+	}
+
+	p := payload.NewPayload().
+		AlertTitle(msg.Title).
+		AlertBody(msg.Body)
+	if msg.Badge != nil {
+		p = p.Badge(*msg.Badge)
+	}
+	if msg.Sound != "" {
+		p = p.Sound(msg.Sound)
+	}
+	for key, value := range msg.Data {
+		// Custom data shares the payload's top level with Apple's own dictionary,
+		// so this key would replace the alert rather than travel beside it.
+		if key == reservedDataKey {
+			return nil, errors.Newf("apns: data key %q is reserved by Apple", key)
+		}
+		p = p.Custom(key, value)
+	}
+
+	n := &apns2.Notification{
+		DeviceToken: deviceToken,
+		Topic:       s.topic,
+		Payload:     p,
+		Priority:    apns2.PriorityHigh,
+		CollapseID:  msg.CollapseKey,
+	}
+	if msg.TTL > 0 {
+		n.Expiration = time.Now().Add(msg.TTL)
+	}
+
+	return n, nil
 }
 
 // tokenIsDead reports whether an APNs rejection reason means the device token

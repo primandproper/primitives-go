@@ -156,7 +156,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
-		test.NoError(t, sender.SendPush(ctx, "android", "token", mobile.PushMessage{Title: "title", Body: "body"}))
+		test.NoError(t, sender.SendPush(ctx, "android", "token", &mobile.Message{Title: "title", Body: "body"}))
 	})
 
 	T.Run("with fcm provider returns an FCM-only sender", func(t *testing.T) {
@@ -177,7 +177,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		// The caller's config is as written, its unused APNs block included.
 		test.Eq(t, newConfig(), cfg)
 		// iOS is not configured, so it should report as unsupported.
-		err = sender.SendPush(ctx, "ios", "token", mobile.PushMessage{Title: "title", Body: "body"})
+		err = sender.SendPush(ctx, "ios", "token", &mobile.Message{Title: "title", Body: "body"})
 		test.Error(t, err)
 		test.ErrorIs(t, err, mobile.ErrPlatformNotSupported)
 	})
@@ -195,7 +195,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		must.NoError(t, err)
 		must.NotNil(t, sender)
 		// Android not configured, should return ErrPlatformNotSupported
-		err = sender.SendPush(ctx, "android", "token", mobile.PushMessage{Title: "title", Body: "body"})
+		err = sender.SendPush(ctx, "android", "token", &mobile.Message{Title: "title", Body: "body"})
 		test.Error(t, err)
 		test.ErrorIs(t, err, mobile.ErrPlatformNotSupported)
 	})

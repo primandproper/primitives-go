@@ -74,6 +74,10 @@ const (
 	SearchQueryKey = "search_query"
 	// SearchQueryLengthKey is the standard key for the length, in bytes, of a search query.
 	SearchQueryLengthKey = "search_query.length"
+	// NotificationTitleLengthKey is the standard key for the length, in bytes, of a
+	// notification's title. There is no key for the title itself, on purpose: it is
+	// often text a user wrote.
+	NotificationTitleLengthKey = "notification.title_length"
 	// SearchFilterShapeKey is the standard key for the fields and operators of a search
 	// filter, without the values it compares them with.
 	SearchFilterShapeKey = "search_filter.shape"

@@ -46,7 +46,8 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 		Key:     cfg.Key,
 		Secret:  cfg.Secret.Reveal(),
 		Cluster: cfg.Cluster,
-		Secure:  cfg.Secure,
+		// The SDK defaults to plain HTTP, so this is always set.
+		Secure: !cfg.Insecure,
 	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
