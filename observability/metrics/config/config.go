@@ -17,7 +17,6 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
-	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
 	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 	"github.com/primandproper/primitives-go/v3/observability/metrics/otelgrpc"
@@ -54,9 +53,7 @@ type (
 
 // NewMetricsProvider provides a metrics provider.
 func (c *Config) NewMetricsProvider(ctx context.Context, opts ...Option) (metrics.Provider, error) {
-	// EnsureLogger, not the raw option: the logger is optional now, and the
-	// otelgrpc provider logs what it set up.
-	logger := logging.EnsureLogger(newOptions(opts).logger)
+	logger := newOptions(opts).logger
 
 	if c == nil {
 		return nil, errors.ErrNilInputParameter
@@ -80,7 +77,7 @@ func (c *Config) NewMetricsProvider(ctx context.Context, opts ...Option) (metric
 
 	switch provider {
 	case ProviderOtel:
-		p, providerErr := otelgrpc.NewMetricsProvider(ctx, logger, c.ServiceName, c.Otel)
+		p, providerErr := otelgrpc.NewMetricsProvider(ctx, c.Otel, otelgrpc.WithLogger(logger), otelgrpc.WithServiceName(c.ServiceName))
 		if providerErr != nil {
 			return nil, providerErr
 		}

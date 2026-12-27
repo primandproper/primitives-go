@@ -12,7 +12,6 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
 	"github.com/primandproper/primitives-go/v3/errors"
-	"github.com/primandproper/primitives-go/v3/observability/logging"
 	"github.com/primandproper/primitives-go/v3/observability/profiling"
 	profilingnoop "github.com/primandproper/primitives-go/v3/observability/profiling/noop"
 	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
@@ -65,7 +64,7 @@ func (c Config) WithDefaults() Config {
 			c.Pyroscope = &pyroscopeCfg
 		}
 	case ProviderPprof:
-		// No block at all is a pprof server on the default port, which is what
+		// No block at all is a pprof server on the default address and port, which is what
 		// a deployment that named pprof and nothing else is asking for.
 		var pprofCfg pprof.Config
 		if c.Pprof != nil {
@@ -79,7 +78,8 @@ func (c Config) WithDefaults() Config {
 	return c
 }
 
-// NewProfilingProvider provides a profiling provider based on config.
+// NewProfilingProvider provides a profiling provider based on config. The
+// provider it returns is already running.
 //
 // Each provider is built into a variable and returned only once its error is
 // known to be nil. The provider constructors return their own concrete types,
@@ -91,9 +91,7 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 		return nil, errors.ErrNilInputParameter
 	}
 
-	// EnsureLogger, not the raw option: the logger is optional now, and both
-	// real providers log what they started.
-	logger := logging.EnsureLogger(newOptions(opts).logger)
+	logger := newOptions(opts).logger
 
 	p, err := cfgnorm.SelectProvider(c.Provider, providers, "profiling provider")
 	if err != nil {
@@ -113,7 +111,7 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 		// Validation requires the block for this provider, so this cannot be
 		// nil. It used to be, and the answer was a noop provider — profiling
 		// silently off for exactly the deployment that asked for it.
-		p, provErr := pyroscope.NewProfilingProvider(ctx, logger, resolved.ServiceName, resolved.Pyroscope)
+		p, provErr := pyroscope.NewProfilingProvider(ctx, resolved.Pyroscope, pyroscope.WithLogger(logger), pyroscope.WithServiceName(resolved.ServiceName))
 		if provErr != nil {
 			return nil, provErr
 		}
@@ -121,7 +119,7 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 		return p, nil
 	case ProviderPprof:
 		// WithDefaults has supplied the block if the config had none.
-		p, provErr := pprof.NewProfilingProvider(ctx, logger, resolved.Pprof)
+		p, provErr := pprof.NewProfilingProvider(ctx, resolved.Pprof, pprof.WithLogger(logger))
 		if provErr != nil {
 			return nil, provErr
 		}

@@ -7,7 +7,7 @@
 // Shutdown — which flushes, and which the DI container and
 // observability.Pillars.Shutdown both call.
 //
-// Every instrument's name is prefixed with the service name at creation, so an
+// Every instrument's name is prefixed with WithServiceName's name at creation, so an
 // instrument a package registers as "cache_hits" arrives as
 // "<service>.cache_hits" and instruments of the same name from different
 // services stay distinct.
@@ -124,10 +124,15 @@ func setupMetricsProvider(ctx context.Context, logger logging.Logger, serviceNam
 	return meterProvider, meterProvider.Shutdown, nil
 }
 
-func NewMetricsProvider(ctx context.Context, logger logging.Logger, serviceName string, cfg *Config) (*Provider, error) {
+// NewMetricsProvider builds a metrics.Provider exporting to cfg's collector, and
+// starts its periodic reader.
+func NewMetricsProvider(ctx context.Context, cfg *Config, opts ...Option) (*Provider, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
+
+	o := newOptions(opts)
+	logger, serviceName := logging.EnsureLogger(o.logger), o.serviceName
 
 	logger.WithValue("service.name", serviceName).
 		WithValue("interval", cfg.CollectionInterval.String()).
@@ -139,7 +144,7 @@ func NewMetricsProvider(ctx context.Context, logger logging.Logger, serviceName 
 	}
 
 	i := &Provider{
-		logger:        logging.EnsureLogger(logger),
+		logger:        logger,
 		serviceName:   serviceName,
 		meterProvider: meterProvider,
 		mp:            meterProvider.Meter(serviceName),
@@ -180,8 +185,8 @@ func (m *Provider) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// qualify prefixes an instrument name with the service name and records the
-// creation at Debug.
+// qualify prefixes an instrument name with the service name, if there is one, and
+// records the creation at Debug.
 //
 // Each of these was an Info line. A process registers its instruments while
 // starting up — around fifty of them across this repo's packages — so the first
@@ -192,6 +197,11 @@ func (m *Provider) qualify(name, kind string) string {
 		"instrument.name": name,
 		"instrument.kind": kind,
 	}).Debug("creating instrument")
+
+	// A leading dot is not a valid instrument name.
+	if m.serviceName == "" {
+		return name
+	}
 
 	return fmt.Sprintf("%s.%s", m.serviceName, name)
 }

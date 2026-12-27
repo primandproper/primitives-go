@@ -16,13 +16,16 @@ const DefaultUploadRate = 15 * time.Second
 
 // Config holds Pyroscope-specific profiling configuration. An unset
 // UploadRate is DefaultUploadRate.
+//
+// InsecureSkipVerify keeps TLS and skips verifying the server's certificate. It
+// is not the OTLP configs' Insecure, which sends plaintext.
 type Config struct {
 	Tags               map[string]string `env:"-"                    json:"tags,omitempty"               yaml:"tags,omitempty"`
 	ServerAddress      string            `env:"SERVER_ADDRESS"       json:"serverAddress,omitempty"      yaml:"serverAddress,omitempty"`
 	BasicAuthUser      string            `env:"BASIC_AUTH_USER"      json:"basicAuthUser,omitempty"      yaml:"basicAuthUser,omitempty"`
 	BasicAuthPassword  secret.Secret     `env:"BASIC_AUTH_PASSWORD"  json:"basicAuthPassword,omitzero"   yaml:"basicAuthPassword,omitempty"`
 	UploadRate         duration.Duration `env:"UPLOAD_RATE"          json:"uploadRate,omitempty"         yaml:"uploadRate,omitempty"`
-	Insecure           bool              `env:"INSECURE"             json:"insecure,omitempty"           yaml:"insecure,omitempty"`
+	InsecureSkipVerify bool              `env:"INSECURE_SKIP_VERIFY" json:"insecureSkipVerify,omitempty" yaml:"insecureSkipVerify,omitempty"`
 	EnableMutexProfile bool              `env:"ENABLE_MUTEX_PROFILE" json:"enableMutexProfile,omitempty" yaml:"enableMutexProfile,omitempty"`
 	EnableBlockProfile bool              `env:"ENABLE_BLOCK_PROFILE" json:"enableBlockProfile,omitempty" yaml:"enableBlockProfile,omitempty"`
 }

@@ -79,7 +79,8 @@ func InvokePillars(i do.Injector) (*Pillars, error) {
 // registrations (loggingcfg.RegisterLogger, tracingcfg.RegisterTracerProvider,
 // and so on) are for a container that wants pillars individually; they install
 // no globals, and InvokePillars prefers this bundle to them. Resolving a pillar
-// both ways builds it twice.
+// both ways builds it twice, which for the pprof profiler is an error: the
+// second finds the port taken.
 func RegisterPillars(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (*Pillars, error) {
 		pillars, err := do.MustInvoke[*Config](i).NewPillars(do.MustInvoke[context.Context](i))
