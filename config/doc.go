@@ -46,7 +46,9 @@ field left to its default is never what fails.
 
 	config.RenderYAMLFiles(ctx, []config.Environment[AppConfig]{
 		{Name: "production", Path: "config/production.yaml", Config: prod},
-		{Name: "staging", Path: "config/staging.yaml", Config: staging},
+		{Name: "localdev", Path: "config/localdev.yaml", Config: localdev, Options: []config.RenderOption{
+			config.WithSecretsRevealed(),
+		}},
 	})
 
 The same three formats go the other way. A service whose per-environment files
@@ -59,7 +61,11 @@ the LoadFrom* side reads.
 
 A file that is checked in must not hold credentials, so every [Secret] is left
 out of it, key and all, and is expected to arrive from the environment.
-WithSecretsRevealed writes them, for a file bound for a secret store instead.
+WithSecretsRevealed writes them, for a file bound for a secret store instead. An
+option given to the call applies to every file in it, and one in an
+[Environment]'s Options to that file alone, so the call above writes localdev's
+secrets and leaves production's out.
+
 Each file is replaced rather than written into — a temporary file in the same
 directory, synced, then renamed over the path — so a reader never sees half of
 one, and the requested mode holds on every render, not only the first.

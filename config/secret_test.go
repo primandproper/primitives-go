@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,6 +190,38 @@ func TestRender_Secrets(T *testing.T) {
 			loaded, err := r.load(t, path)
 			must.NoError(t, err)
 			test.Eq(t, sampleSecretConfig(), loaded)
+		})
+	}
+}
+
+func TestRender_SecretsRevealedForOneEnvironment(T *testing.T) {
+	T.Parallel()
+
+	for name, render := range map[string]func(context.Context, []Environment[secretConfig], ...RenderOption) error{
+		"JSON": RenderJSONFiles[secretConfig],
+		"TOML": RenderTOMLFiles[secretConfig],
+		"YAML": RenderYAMLFiles[secretConfig],
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			localdev := filepath.Join(dir, "localdev")
+			production := filepath.Join(dir, "production")
+
+			// The revealing environment comes first, so an option that leaked into
+			// the ones after it would show.
+			must.NoError(t, render(t.Context(), []Environment[secretConfig]{
+				{Config: sampleSecretConfig(), Name: "localdev", Path: localdev, Options: []RenderOption{WithSecretsRevealed()}},
+				{Config: sampleSecretConfig(), Name: "production", Path: production},
+			}))
+
+			test.FileContains(t, localdev, secretValue)
+
+			contents, err := os.ReadFile(production)
+			must.NoError(t, err)
+			test.StrContains(t, string(contents), "db.example.com")
+			test.StrNotContains(t, string(contents), secretValue)
 		})
 	}
 }

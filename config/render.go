@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/primandproper/primitives-go/v3/encoding"
 	"github.com/primandproper/primitives-go/v3/errors"
@@ -47,9 +48,17 @@ type Environment[T any] struct {
 	// created as needed. It must not be empty, and no two environments in one
 	// call may resolve to the same path.
 	Path string
+
+	// Options apply to this environment's file alone, after the ones given to
+	// the render function, so they win where the two disagree. A nil option is
+	// ignored.
+	Options []RenderOption
 }
 
-// RenderOption configures how the render functions write their files.
+// RenderOption configures how the render functions write their files. Given to
+// a render function it applies to every file in the call; given in an
+// Environment's Options it applies to that environment's file alone, and wins
+// over the call's.
 //
 // It is deliberately not Option. Option configures the environment-variable
 // overlay the loaders apply on the way in, and neither WithPrefix nor WithOnSet
@@ -76,6 +85,10 @@ func WithFileMode(mode fs.FileMode) RenderOption {
 // option rather than a default because the default output is a file the
 // package doc expects to be checked in.
 //
+// Given to a render function, it reveals the secrets of every environment in
+// the call. To reveal only some, put it in the Options of those environments
+// instead: there is no option that turns revealing off again.
+//
 // Nothing else changes: a revealed Secret is written under the same key, and
 // read back by the same LoadFrom* function, as an unrevealed one would be.
 func WithSecretsRevealed() RenderOption {
@@ -83,7 +96,9 @@ func WithSecretsRevealed() RenderOption {
 }
 
 // WithDirMode sets the mode parent directories are created with, overriding the
-// owner-and-group default.
+// owner-and-group default. A directory that already exists keeps its mode, so
+// where two environments in one call share a directory neither has created yet,
+// the first one's mode is the one it gets.
 func WithDirMode(mode fs.FileMode) RenderOption {
 	return func(o *renderOptions) { o.dirMode = mode }
 }
@@ -164,8 +179,6 @@ func render[T any](ctx context.Context, envs []Environment[T], ct encoding.Conte
 		return errors.Wrap(errors.ErrEmptyInputProvided, "no environments to render")
 	}
 
-	o := newRenderOptions(opts...)
-
 	namesByPath := make(map[string]string, len(envs))
 	for i := range envs {
 		env := &envs[i]
@@ -189,15 +202,17 @@ func render[T any](ctx context.Context, envs []Environment[T], ct encoding.Conte
 
 	encoder := encoding.NewClientEncoder(ct)
 
+	resolved := make([]*renderOptions, len(envs))
 	rendered := make([][]byte, len(envs))
 	for i := range envs {
 		env := &envs[i]
+		resolved[i] = newRenderOptions(slices.Concat(opts, env.Options)...)
 
 		if err := Validate(ctx, env.Config); err != nil {
 			return errors.Wrapf(err, "environment %q", env.Name)
 		}
 
-		value, err := secretsHandled(env.Config, o.revealSecrets)
+		value, err := secretsHandled(env.Config, resolved[i].revealSecrets)
 		if err != nil {
 			return errors.Wrapf(err, "rendering %s config", env.Name)
 		}
@@ -228,11 +243,11 @@ func render[T any](ctx context.Context, envs []Environment[T], ct encoding.Conte
 	for i := range envs {
 		env := &envs[i]
 
-		if err := os.MkdirAll(filepath.Dir(env.Path), o.dirMode); err != nil {
+		if err := os.MkdirAll(filepath.Dir(env.Path), resolved[i].dirMode); err != nil {
 			return errors.Wrapf(err, "creating directory for %s config", env.Name)
 		}
 
-		if err := replaceFile(env.Path, rendered[i], o.fileMode); err != nil {
+		if err := replaceFile(env.Path, rendered[i], resolved[i].fileMode); err != nil {
 			return errors.Wrapf(err, "writing %s config", env.Name)
 		}
 	}
