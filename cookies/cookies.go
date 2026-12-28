@@ -35,6 +35,13 @@ const (
 // would still decode.
 var valueEncoding = base64.RawURLEncoding.Strict()
 
+// Encryptor is the key ring cookies are encrypted with. It is a type of its own
+// so that a container can hold it beside the encryption.EncryptorDecryptor that
+// everything else uses.
+type Encryptor interface {
+	encryption.EncryptorDecryptor
+}
+
 type Manager interface {
 	Encode(ctx context.Context, name string, value any) (string, error)
 	Decode(ctx context.Context, name, value string, dst any) error
