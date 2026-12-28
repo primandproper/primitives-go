@@ -4,6 +4,7 @@ package config
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	stderrors "errors"
 	"io"
 	"strings"
@@ -24,6 +25,11 @@ type (
 	// jsonKeyRange decodes itself through encoding/json, so what it returns for a
 	// mismatch is positioned relative to its own value.
 	jsonKeyRange struct {
+		Min int
+	}
+
+	// jsonKeyV2Range is jsonKeyRange, decoding through encoding/json/v2.
+	jsonKeyV2Range struct {
 		Min int
 	}
 
@@ -60,6 +66,20 @@ func (r *jsonKeyRange) UnmarshalJSON(data []byte) error {
 	}
 
 	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	r.Min = raw.Min
+
+	return nil
+}
+
+func (r *jsonKeyV2Range) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Min int `json:"min"`
+	}
+
+	if err := jsonv2.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 
@@ -165,5 +185,70 @@ func TestLoadFromJSONFile_NamesTheKey(T *testing.T) {
 			must.Error(t, err)
 			test.StrNotContains(t, err.Error(), "271828")
 		}
+	})
+
+	T.Run("in full, for a mismatch a type's own method found", func(t *testing.T) {
+		t.Parallel()
+
+		type config struct {
+			Range jsonKeyV2Range `json:"range"`
+		}
+
+		_, err := LoadFromJSONFile[config](t.Context(), writeConfigFile(t, "c.json", `{"range": {"min": "x"}}`))
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), `key "range.min": `)
+	})
+}
+
+// encoding/json/v2 refuses some values encoding/json decodes. Here it is a key
+// that matches two fields only when case is ignored. The position of such a value
+// must not be put on the error for another.
+func TestLoadFromJSONFile_DoesNotNameAnotherKey(T *testing.T) {
+	T.Parallel()
+
+	type config struct {
+		Lower string      `json:"host"`
+		Upper string      `json:"HOST"`
+		DB    jsonKeyWait `json:"db"`
+	}
+
+	load := func(t *testing.T, contents string) error {
+		t.Helper()
+
+		_, err := LoadFromJSONFile[config](t.Context(), writeConfigFile(t, "c.json", contents))
+
+		return err
+	}
+
+	T.Run("the file is otherwise valid", func(t *testing.T) {
+		t.Parallel()
+
+		test.NoError(t, load(t, `{"Host": "h", "db": {"wait": "5s"}}`))
+	})
+
+	for name, tc := range map[string]struct {
+		contents string
+		reason   string
+	}{
+		"for a later bad value": {`{"Host": "h", "db": {"wait": 5}}`, "duration 5 is a JSON number"},
+		"for a later mismatch":  {`{"Host": "h", "db": 5}`, "cannot unmarshal number"},
+		"for trailing data":     {`{"Host": "h", "db": {"wait": "5s"}} {`, "after the JSON value"},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := load(t, tc.contents)
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), tc.reason)
+			test.StrNotContains(t, err.Error(), `key "`)
+		})
+	}
+
+	T.Run("and still names a bad value that comes first", func(t *testing.T) {
+		t.Parallel()
+
+		err := load(t, `{"db": {"wait": 5}, "Host": "h"}`)
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), `key "db.wait": `)
 	})
 }

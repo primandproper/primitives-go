@@ -23,6 +23,11 @@ import (
 // such errors. Only the position is taken from that second decode, so err stays
 // what the caller matches and reads. An error with no key to name, such as a
 // syntax error, and one that names its path already are returned as they are.
+//
+// That option also makes the second decode refuse things the first one allows,
+// such as a struct with a json tag on an unexported field. Its position is used
+// only when both decodes failed for the same reason, because a wrong key is worse
+// than none.
 func nameJSONKey(err error, contents []byte, scratch any) error {
 	// The first decode checks the syntax of the whole value before it reads any
 	// of it. This one would not, and could blame a key for a file that is
@@ -39,7 +44,9 @@ func nameJSONKey(err error, contents []byte, scratch any) error {
 		return err
 	}
 
-	path := strings.Join(slices.Collect(located.JSONPointer.Tokens()), ".")
+	if !sameJSONFailure(err, located) {
+		return err
+	}
 
 	// encoding/json reports a plain type mismatch with its path. One that came out
 	// of a type's own method has a path relative to that value, and is not it.
@@ -50,7 +57,24 @@ func nameJSONKey(err error, contents []byte, scratch any) error {
 		return err
 	}
 
+	path := strings.Join(slices.Collect(located.JSONPointer.Tokens()), ".")
+
 	return errors.Wrapf(err, "key %q", path)
+}
+
+// sameJSONFailure reports whether located, from the second decode, is the failure
+// the first decode returned as err. The two decodes build their errors separately,
+// so a cause is compared by its text.
+func sameJSONFailure(err error, located *jsonv2.SemanticError) bool {
+	if located.Err != nil {
+		return strings.HasSuffix(err.Error(), located.Err.Error())
+	}
+
+	// With no cause, the JSON value did not fit the Go type.
+	mismatch, ok := stderrors.AsType[*json.UnmarshalTypeError](err)
+
+	return ok && mismatch.Type == located.GoType &&
+		strings.HasSuffix(stdlibFieldPath(string(located.JSONPointer)), mismatch.Field)
 }
 
 // stdlibFieldPath spells a JSON pointer as json.UnmarshalTypeError.Field does,
