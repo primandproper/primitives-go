@@ -124,6 +124,43 @@ func TestWithStrict_Files(T *testing.T) {
 		})
 	}
 
+	T.Run("a YAML file with more than one document", func(t *testing.T) {
+		t.Parallel()
+
+		for name, contents := range map[string]string{
+			"with settings in the second": "name: a\n---\ndisableSSL: hunter2\ntokens: {issuer: hunter2}\n",
+			"with an empty first":         "---\n# nothing\n---\nname: hunter2\n",
+			"with an empty second":        "name: a\n---\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				path := writeStrictFile(t, contents)
+
+				cfg, err := LoadFromYAMLFile[strictConfig](t.Context(), path, WithStrict())
+				must.Error(t, err)
+				test.Nil(t, cfg)
+				test.StrContains(t, err.Error(), "more than one YAML document")
+				test.StrNotContains(t, err.Error(), unknownValue)
+
+				_, err = LoadFromYAMLFile[strictConfig](t.Context(), path)
+				test.NoError(t, err)
+			})
+		}
+
+		// The first document decodes, so nothing else would mention this.
+		_, err := LoadFromYAMLFile[strictConfig](t.Context(), writeStrictFile(t, "name: a\n---\n{"), WithStrict())
+		test.Error(t, err)
+	})
+
+	T.Run("a YAML file with one document and its markers", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := LoadFromYAMLFile[strictConfig](t.Context(), writeStrictFile(t, "# config\n---\nname: a\n...\n# end\n"), WithStrict())
+		must.NoError(t, err)
+		test.EqOp(t, "a", cfg.Name)
+	})
+
 	T.Run("a file that does not decode is reported as that", func(t *testing.T) {
 		t.Parallel()
 

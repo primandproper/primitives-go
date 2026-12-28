@@ -30,6 +30,21 @@ import (
 // loader would reach that element: FOO_1_BAR is not read when nothing sets element
 // 0. What a type that decodes itself does with the keys it is given is its own
 // business, and they are not checked.
+//
+// A YAML file with more than one document is refused too, because only the first
+// is read. JSON and TOML have no such thing.
+//
+// Some settings that are there on purpose are refused as well:
+//
+//   - A variable used only inside the value of another, which a field tagged
+//     `,expand` reads: APP_HOST, in APP_BASE=http://${APP_HOST}. Name it in allowed.
+//   - A variable Kubernetes adds to a pod for each Service in its namespace. A
+//     Service called app gets APP_SERVICE_HOST, APP_PORT and others, which the
+//     prefix APP_ covers. Set enableServiceLinks: false on the pod, or name them in
+//     allowed.
+//   - A YAML key that exists only to hold an anchor, such as x-common: &common.
+//     allowed is for variables only, so put the anchor on the first value that uses
+//     it.
 func WithStrict(allowed ...string) Option {
 	return func(o *options) {
 		o.strict = true

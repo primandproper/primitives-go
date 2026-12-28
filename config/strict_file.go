@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"reflect"
 	"slices"
 	"strconv"
@@ -91,7 +92,10 @@ func unknownKeys(ctx context.Context, contents []byte, ct encoding.ContentType, 
 		format, root = &tomlFormat, tomlValue{value: table}
 	case encoding.ContentTypeYAML:
 		var node yaml.Node
-		err = decoder.Unmarshal(ctx, contents, &node)
+		if err = decoder.Unmarshal(ctx, contents, &node); err == nil {
+			err = checkOneYAMLDocument(contents)
+		}
+
 		format, root = &yamlFormat, yamlValue{node: &node}
 	default:
 		return nil, errors.Newf("no strict check for %s config files", ct)
@@ -102,6 +106,25 @@ func unknownKeys(ctx context.Context, contents []byte, ct encoding.ContentType, 
 	}
 
 	return format.unknown(t, root, nil), nil
+}
+
+// checkOneYAMLDocument returns an error if contents hold anything after the first
+// YAML document, which is the only one a config is decoded from. An empty document
+// counts, because it may be the first one that is empty.
+func checkOneYAMLDocument(contents []byte) error {
+	dec := yaml.NewDecoder(bytes.NewReader(contents))
+
+	for range 2 {
+		var node yaml.Node
+
+		if err := dec.Decode(&node); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+
+	return errors.New("the file has more than one YAML document, and only the first is read")
 }
 
 // unknown returns the paths of the keys under value, itself at path, that decoding
