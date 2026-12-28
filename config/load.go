@@ -33,6 +33,11 @@ func LoadFromEnvironment[T any](opts ...Option) (*T, error) {
 //
 // WithOnSet reports from the first of those steps, so a default the file then
 // replaces is still reported as applied.
+//
+// The error for a value that could not be read names its key by the full path,
+// "db.wait" or "servers.0.wait", including when a type's own UnmarshalJSON or
+// UnmarshalText refused it. It names the first such value in the file. A build
+// with GOEXPERIMENT=nojsonv2 names only the ones encoding/json itself refuses.
 func LoadFromJSONFile[T any](ctx context.Context, path string, opts ...Option) (*T, error) {
 	return loadFile[T](ctx, path, encoding.ContentTypeJSON, opts...)
 }
@@ -77,6 +82,11 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	}
 
 	if err = encoding.NewClientEncoder(ct).Unmarshal(ctx, contents, cfg); err != nil {
+		// YAML and TOML say where in the file they were.
+		if ct == encoding.ContentTypeJSON {
+			err = nameJSONKey(err, contents, new(T))
+		}
+
 		return nil, errors.Wrapf(err, "decoding %s config file %q", ct, path)
 	}
 
