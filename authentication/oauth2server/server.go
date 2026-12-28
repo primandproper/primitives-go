@@ -306,8 +306,9 @@ func (s *Server) MetadataHandler() http.Handler {
 // deliberately ships no introspection endpoint for it to call instead: RFC 7662
 // introspection is an authenticated endpoint with its own client credentials
 // and its own caching questions, and adding one on the way past would be
-// shipping a second protocol nobody asked for. Either share the Store, or hold
-// the resource server in the same process.
+// shipping a second protocol nobody asked for. Either give that process a
+// Server of its own over the same database, and call this on it, or hold the
+// resource server in the same process.
 func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken, error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
