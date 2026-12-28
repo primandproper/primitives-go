@@ -237,9 +237,11 @@ func (s *Store) RedeemAuthorizationCode(
 }
 
 // GetAccessToken reads an access token.
-func (s *Store) GetAccessToken(ctx context.Context, hash string) (*oauth2server.AccessToken, error) {
+func (s *Store) GetAccessToken(ctx context.Context, lookup oauth2server.AccessTokenLookup) (*oauth2server.AccessToken, error) {
 	_, op := s.o11y.Begin(ctx)
 	defer op.End()
+
+	hash := lookup.Hash()
 
 	if hash == "" {
 		return nil, oauth2server.ErrEmptyIdentifier
@@ -256,12 +258,6 @@ func (s *Store) GetAccessToken(ctx context.Context, hash string) (*oauth2server.
 	now := s.now()
 
 	if !token.Active(now) || s.familyRevoked(token.FamilyID, now) {
-		return nil, oauth2server.ErrExpired
-	}
-
-	// The registration has to still be there. A token outliving its client is
-	// a session held by something nobody can authenticate as any more.
-	if client, registered := s.clients[token.ClientID]; !registered || lapsed(client, now) {
 		return nil, oauth2server.ErrExpired
 	}
 
