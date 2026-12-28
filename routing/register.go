@@ -3,6 +3,7 @@ package routing
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -61,7 +62,18 @@ func register[In, Out any](r *Router, method, pattern string, h Handler[In, Out]
 	// Zero or less is no bound.
 	plan.maxBody = max(rc.maxRequestBody, 0)
 
-	r.recordOperation(method, plain, rc, new(In), responseStructure[Out](rc.envelope), plan.rawBody != nil)
+	respStructure := responseStructure[Out](rc.envelope)
+	if respStructure != nil {
+		checkSelfEmbedding("output", reflect.TypeFor[Out](), reflect.TypeOf(respStructure))
+	}
+
+	for i := range rc.additionalResponses {
+		if t := reflect.TypeOf(rc.additionalResponses[i].body); t != nil {
+			checkSelfEmbedding("additional response", t, t)
+		}
+	}
+
+	r.recordOperation(method, plain, rc, new(In), respStructure, plan.rawBody != nil)
 
 	handler := applyMiddleware(buildHTTPHandler(r, plan, rc, h), rc.middleware)
 	r.backend.Handle(method, plain, handler)
