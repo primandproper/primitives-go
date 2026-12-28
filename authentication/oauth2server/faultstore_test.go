@@ -170,12 +170,12 @@ func (f *faultStore) RedeemAuthorizationCode(
 		})
 }
 
-func (f *faultStore) GetAccessToken(ctx context.Context, hash string) (*oauth2server.AccessToken, error) {
+func (f *faultStore) GetAccessToken(ctx context.Context, lookup oauth2server.AccessTokenLookup) (*oauth2server.AccessToken, error) {
 	if err := f.fault(methodGetAccessToken); err != nil {
 		return nil, err
 	}
 
-	return f.Store.GetAccessToken(ctx, hash)
+	return f.Store.GetAccessToken(ctx, lookup)
 }
 
 func (f *faultStore) RevokeAccessToken(ctx context.Context, hash string) error {

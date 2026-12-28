@@ -210,8 +210,8 @@ the lookup.
 
 The cost is stated plainly rather than hidden: a resource server in a different
 process cannot call Authenticate, and this package ships no RFC 7662
-introspection endpoint for it to call instead. Share the Store, or hold the
-resource server in the same process.
+introspection endpoint for it to call instead. Give that process a Server of its
+own over the same database, or hold the resource server in the same process.
 
 # The access token lifetime
 

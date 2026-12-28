@@ -195,7 +195,7 @@ func TestRenderJSONFiles_ValidatesEverythingFirst(t *testing.T) {
 	invalidPath := filepath.Join(dir, "invalid.json")
 
 	err := RenderJSONFiles(t.Context(), []Environment[validatableConfig]{
-		{Config: &validatableConfig{Name: "ok"}, Name: "localdev", Path: validPath},
+		{Config: &validatableConfig{Name: "ok"}, Name: "localdev", Path: validPath, Options: []RenderOption{WithSecretsRevealed()}},
 		{Config: &validatableConfig{}, Name: "production", Path: invalidPath},
 	})
 	must.Error(t, err)
@@ -323,6 +323,33 @@ func TestRenderJSONFiles_Modes(t *testing.T) {
 
 		test.FileMode(t, path, 0o644)
 		test.DirMode(t, filepath.Dir(path), os.ModeDir|0o755)
+	})
+
+	t.Run("an environment's own modes win over the call's, for its file alone", func(t *testing.T) {
+		t.Parallel()
+
+		dev, prod := sampleRenderConfigs()
+		dir := t.TempDir()
+		devPath := filepath.Join(dir, "localdev", "config.json")
+		prodPath := filepath.Join(dir, "production", "config.json")
+
+		must.NoError(t, RenderJSONFiles(t.Context(),
+			[]Environment[renderConfig]{
+				{Config: dev, Name: "localdev", Path: devPath, Options: []RenderOption{
+					WithFileMode(0o600),
+					nil, // ignored here as it is for the call
+					WithDirMode(0o700),
+				}},
+				{Config: prod, Name: "production", Path: prodPath},
+			},
+			WithFileMode(0o644),
+			WithDirMode(0o755),
+		))
+
+		test.FileMode(t, devPath, 0o600)
+		test.DirMode(t, filepath.Dir(devPath), os.ModeDir|0o700)
+		test.FileMode(t, prodPath, 0o644)
+		test.DirMode(t, filepath.Dir(prodPath), os.ModeDir|0o755)
 	})
 }
 

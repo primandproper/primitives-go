@@ -10,12 +10,21 @@ import (
 	"github.com/samber/do/v2"
 )
 
+// RegisterKeyset registers the tokens.Keyset built from the container's
+// *KeysConfig, which is what RegisterTokenIssuer resolves. An application that
+// builds its keyset from a secret store registers that one instead.
+func RegisterKeyset(i do.Injector) {
+	do.Provide(i, func(i do.Injector) (tokens.Keyset, error) {
+		return do.MustInvoke[*KeysConfig](i).Keyset()
+	})
+}
+
 // RegisterTokenIssuer registers a tokens.IssuerVerifier with the injector.
 //
 // Consumers must provide a tokens.Keyset into the container (e.g. via
-// do.ProvideValue(i, tokens.Keyset{"k1": material})). Every key that outstanding
-// tokens may name belongs in it, not just the current one: a token naming a key
-// that is missing is rejected.
+// RegisterKeyset or do.ProvideValue(i, tokens.Keyset{"k1": material})). Every key
+// that outstanding tokens may name belongs in it, not just the current one: a token
+// naming a key that is missing is rejected.
 func RegisterTokenIssuer(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (tokens.IssuerVerifier, error) {
 		pillars, err := observability.InvokePillars(i)

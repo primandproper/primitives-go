@@ -66,10 +66,13 @@ type bindPlan struct {
 // newBindPlan reflects the input type In, builds its binding plan, and
 // cross-checks the route's typed path parameters against the input's `path`
 // fields. It panics on a static mismatch (a path param with no matching field, an
-// incompatible declared type, or a parameter field no request could populate) — a
-// programmer error caught at boot.
+// incompatible declared type, or a parameter field no request could populate) or
+// an input type that embeds itself — a programmer error caught at boot.
 func newBindPlan[In any](pathParams []ParamSpec, method string) *bindPlan {
 	plan := &bindPlan{allowBody: methodAllowsBody(method)}
+
+	// Before anything follows the type's embedded fields.
+	checkSelfEmbedding("input", reflect.TypeFor[In](), reflect.TypeFor[In]())
 
 	t := derefType(reflect.TypeFor[In]())
 	if t.Kind() == reflect.Struct {

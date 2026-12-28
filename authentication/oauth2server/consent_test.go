@@ -13,6 +13,7 @@ import (
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/oauth2servertest"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
@@ -407,7 +408,7 @@ func TestClientTrust(T *testing.T) {
 		tokens := h.redeem(reg, code)
 		must.EqOp(t, http.StatusOK, tokens.status)
 
-		access, err := h.store.GetAccessToken(t.Context(), oauth2server.Hash(tokens.AccessToken))
+		access, err := h.store.GetAccessToken(t.Context(), oauth2servertest.AccessTokenLookup(oauth2server.Hash(tokens.AccessToken)))
 		must.NoError(t, err)
 		test.Eq(t, testSubject(), access.Subject)
 		test.Eq(t, []string{"read"}, access.Scopes)

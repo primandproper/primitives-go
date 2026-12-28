@@ -22,6 +22,21 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 	// config would also fail, and would not exercise this branch.
 	errBuild := errors.New("building the metrics provider")
 
+	T.Run("RegisterEncryptor", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterEncryptor(i)
+
+		_, err := do.Invoke[cookies.Encryptor](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
+
 	T.Run("RegisterCookieManager", func(t *testing.T) {
 		t.Parallel()
 

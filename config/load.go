@@ -33,6 +33,13 @@ func LoadFromEnvironment[T any](opts ...Option) (*T, error) {
 //
 // WithOnSet reports from the first of those steps, so a default the file then
 // replaces is still reported as applied.
+//
+// The error for a value that could not be read names its key by the full path,
+// "db.wait" or "servers.0.wait", including when a type's own UnmarshalJSON or
+// UnmarshalText refused it. It names the first such value in the file. Two cases
+// name only the values encoding/json itself refuses: a build with
+// GOEXPERIMENT=nojsonv2, and a file with something before the bad value that only
+// encoding/json/v2 rejects, such as a struct with a json tag on an unexported field.
 func LoadFromJSONFile[T any](ctx context.Context, path string, opts ...Option) (*T, error) {
 	return loadFile[T](ctx, path, encoding.ContentTypeJSON, opts...)
 }
@@ -71,12 +78,16 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	o := newOptions(opts...)
 	environment := env.ToMap(os.Environ())
 
+	if err = checkFile[T](ctx, o, contents, ct, environment); err != nil {
+		return nil, errors.Wrapf(err, "loading %s config file %q", ct, path)
+	}
+
 	cfg := new(T)
 	if err = applyEnvironment(cfg, o, environment); err != nil {
 		return nil, err
 	}
 
-	if err = encoding.NewClientEncoder(ct).Unmarshal(ctx, contents, cfg); err != nil {
+	if err = decodeFile(ctx, contents, ct, cfg); err != nil {
 		return nil, errors.Wrapf(err, "decoding %s config file %q", ct, path)
 	}
 
@@ -85,6 +96,18 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	}
 
 	return cfg, nil
+}
+
+// decodeFile decodes contents into cfg.
+func decodeFile[T any](ctx context.Context, contents []byte, ct encoding.ContentType, cfg *T) error {
+	err := encoding.NewClientEncoder(ct).Unmarshal(ctx, contents, cfg)
+
+	// YAML and TOML say where in the file they were.
+	if err != nil && ct == encoding.ContentTypeJSON {
+		err = nameJSONKey(err, contents, new(T))
+	}
+
+	return err
 }
 
 // LoadFromDotEnvFile builds a *T from the .env file at path and the process
@@ -101,8 +124,14 @@ func LoadFromDotEnvFile[T any](path string, opts ...Option) (*T, error) {
 
 	maps.Copy(environment, env.ToMap(os.Environ()))
 
+	o := newOptions(opts...)
 	cfg := new(T)
-	if err = applyEnvironment(cfg, newOptions(opts...), environment); err != nil {
+
+	if err = checkEnvironment(cfg, o, environment); err != nil {
+		return nil, errors.Wrapf(err, "loading .env file %q", path)
+	}
+
+	if err = applyEnvironment(cfg, o, environment); err != nil {
 		return nil, err
 	}
 

@@ -19,6 +19,7 @@ import (
 	circuitbreakingpartitionedconfigpkg "github.com/primandproper/primitives-go/v3/circuitbreaking/partitioned/config"
 	"github.com/primandproper/primitives-go/v3/config"
 	cookiespkg "github.com/primandproper/primitives-go/v3/cookies"
+	cookiesconfigpkg "github.com/primandproper/primitives-go/v3/cookies/config"
 	cryptographyencryptionconfigpkg "github.com/primandproper/primitives-go/v3/cryptography/encryption/config"
 	cryptographyencryptionkmsawspkg "github.com/primandproper/primitives-go/v3/cryptography/encryption/kms/aws"
 	cryptographyencryptionkmsgcppkg "github.com/primandproper/primitives-go/v3/cryptography/encryption/kms/gcp"
@@ -118,6 +119,7 @@ var configTypes = []conformanceCase{
 	{zero: authenticationargon2pkg.Config{}},
 	{zero: authenticationoauth2serverconfigpkg.Config{}},
 	{zero: authenticationtokensconfigpkg.Config{}, operatorRequired: "the current key ID, issuer and audience are the deployment's own"},
+	{zero: authenticationtokensconfigpkg.KeysConfig{}, operatorRequired: "the keys are credentials"},
 	{zero: authenticationtokensconfigpkg.VerifierConfig{}, operatorRequired: "the provider, issuer and audience are the ones the deployment's issuer uses"},
 	{zero: authenticationwebauthnpkg.Config{}, operatorRequired: "the relying party is the deployment's own domain"},
 	{zero: authenticationwebauthnconfigpkg.Config{}, operatorRequired: "the relying party and the session cache provider are the deployment's own"},
@@ -131,7 +133,9 @@ var configTypes = []conformanceCase{
 	{zero: circuitbreakingpartitionedconfigpkg.Config{}},
 	{zero: config.ClientTLS{}},
 	{zero: cookiespkg.Config{}, operatorRequired: "how long a cookie lasts is the deployment's own choice"},
+	{zero: cookiesconfigpkg.EncryptorConfig{}, operatorRequired: "the provider and keys are the deployment's own"},
 	{zero: cryptographyencryptionconfigpkg.Config{}, operatorRequired: "the provider and key are the deployment's own"},
+	{zero: cryptographyencryptionconfigpkg.KeysConfig{}, operatorRequired: "the keys are credentials"},
 	{zero: cryptographyencryptionkmsawspkg.Config{}, operatorRequired: "the key and region are the deployment's own"},
 	{zero: cryptographyencryptionkmsgcppkg.Config{}, operatorRequired: "the key is the deployment's own"},
 	{zero: databaseconfigpkg.Config{}, operatorRequired: "the connection details are the deployment's own"},

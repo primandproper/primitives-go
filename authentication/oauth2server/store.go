@@ -3,6 +3,8 @@ package oauth2server
 import (
 	"context"
 	"time"
+
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 )
 
 // Store is where an authorization server's five kinds of state live:
@@ -79,6 +81,10 @@ import (
 // records is Sweeper, and releasing what the store holds is io.Closer. The
 // server never closes the store it was given; whatever built the store does.
 //
+// A store that wraps another by embedding a Store therefore offers neither,
+// whatever it wraps: a type assertion to Sweeper or io.Closer fails, and nothing
+// is swept or released. Such a wrapper forwards Sweep and Close itself.
+//
 // # Conformance
 //
 // authentication/oauth2server/oauth2servertest holds the behavior every
@@ -93,6 +99,10 @@ type Store interface {
 
 	// GetClient reads a registration. A registration past its ExpiresAt is
 	// ErrExpired, not a value the caller has to check.
+	//
+	// It runs on every Server.Authenticate as well as at the endpoints, and
+	// is what stops a lapsed or withdrawn client's tokens there before a sweep
+	// has reached them.
 	GetClient(ctx context.Context, clientID string) (*Client, error)
 
 	// DeleteClient removes a registration and revokes every token family it
@@ -140,15 +150,20 @@ type Store interface {
 		issue func(*AuthorizationCode) (*AccessToken, *RefreshToken, error),
 	) (*AuthorizationCode, error)
 
-	// GetAccessToken reads an access token. Expired, revoked, in a revoked
-	// family, or issued to a client whose registration is gone or lapsed is
-	// ErrExpired — a resource server asking about a token it holds wants a
-	// straight answer, and those are all the same answer to it.
+	// GetAccessToken reads an access token. Expired, revoked, or in a revoked
+	// family is ErrExpired — a resource server asking about a token it holds
+	// wants a straight answer, and those are all the same answer to it.
 	//
-	// The registration check is what keeps a deleted or lapsed client's
-	// tokens from authenticating in the window before anything else has
-	// reached them, so it belongs in the read rather than in a sweep.
-	GetAccessToken(ctx context.Context, hash string) (*AccessToken, error)
+	// It takes an AccessTokenLookup, which only this package can fill in, so
+	// that a request is authenticated by Server.Authenticate and never by this
+	// read alone. A lookup whose Hash is empty is ErrEmptyIdentifier.
+	//
+	// It does not look at the registration the token was issued under.
+	// Server.Authenticate does, through GetClient, so that a store wrapping
+	// another to keep registrations somewhere else has one place to say so. An
+	// implementation that checked its own clients here would refuse every token
+	// such a wrapper issued.
+	GetAccessToken(ctx context.Context, lookup AccessTokenLookup) (*AccessToken, error)
 
 	// RevokeAccessToken marks one access token revoked. A token that is absent
 	// or already revoked is not an error: RFC 7009 §2.2 requires the
@@ -203,6 +218,18 @@ type Store interface {
 	// whose tokens have all expired legitimately revokes nothing.
 	RevokeFamily(ctx context.Context, familyID string, until time.Time) (int64, error)
 }
+
+// AccessTokenLookup names the access token a Server is asking its Store about.
+// Its Hash method returns the digest the token is stored under.
+//
+// Store.GetAccessToken answers for the token and not for the client it was
+// issued to, so a caller treating it as authentication would accept a token
+// whose client has been withdrawn. An implementation can name this type and read
+// it, and a wrapper can pass it on, but only this package can build one that
+// carries a hash. The zero value carries none, and every Store refuses it.
+//
+// A test of a Store gets one from oauth2servertest.AccessTokenLookup.
+type AccessTokenLookup = lookup.AccessToken
 
 // Sweeper is a store that can remove the records nothing will read again.
 //

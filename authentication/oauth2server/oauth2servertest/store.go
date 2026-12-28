@@ -323,7 +323,7 @@ func runClientEndCases(t *testing.T, newStore wallFactory) {
 
 		must.NoError(t, store.DeleteClient(ctx, issued.client.ID))
 
-		_, err := store.GetAccessToken(ctx, issued.access.Hash)
+		_, err := store.GetAccessToken(ctx, AccessTokenLookup(issued.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 
 		// Refused, and not as a replay: the session ended, nobody reused it.
@@ -349,7 +349,7 @@ func runClientEndCases(t *testing.T, newStore wallFactory) {
 
 		must.NoError(t, store.DeleteClient(ctx, doomed.client.ID))
 
-		got, err := store.GetAccessToken(ctx, spared.access.Hash)
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(spared.access.Hash))
 		must.NoError(t, err)
 		test.EqOp(t, spared.client.ID, got.ClientID)
 
@@ -357,18 +357,25 @@ func runClientEndCases(t *testing.T, newStore wallFactory) {
 		test.NoError(t, err)
 	})
 
-	t.Run("a lapsed registration's access tokens stop authenticating", func(t *testing.T) {
+	// The server asks GetClient about the registration. A store that also asked
+	// its own table here would break any wrapper that keeps registrations
+	// elsewhere, on the first authenticated request rather than at issuance.
+	t.Run("a token is answered for when this store never held its client", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
 
-		// Lapsed from the start, so nothing but the read itself stands between
-		// the token and a resource server: no sweep has run, and none will.
-		issued := issueSessionFor(t, store, newClient(past), future, future)
+		code := newCode(future, unique("elsewhere"))
+		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
-		got, err := store.GetAccessToken(ctx, issued.access.Hash)
-		test.ErrorIs(t, err, oauth2server.ErrExpired)
-		test.Nil(t, got)
+		access := newAccessToken(future, code.ClientID, code.FamilyID)
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash,
+			issuing(access, newRefreshToken(future, code.ClientID, code.FamilyID)).forCode)
+		must.NoError(t, err)
+
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(access.Hash))
+		must.NoError(t, err)
+		test.EqOp(t, code.ClientID, got.ClientID)
 	})
 }
 
@@ -414,7 +421,7 @@ func runAuthorizationCodeCases(t *testing.T, newStore wallFactory) {
 			test.Eq(t, code.Resources, redeemed.Resources)
 		}
 
-		storedAccess, err := store.GetAccessToken(ctx, access.Hash)
+		storedAccess, err := store.GetAccessToken(ctx, AccessTokenLookup(access.Hash))
 		must.NoError(t, err)
 		test.EqOp(t, code.FamilyID, storedAccess.FamilyID)
 
@@ -777,7 +784,7 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		issued := issueSession(t, store, future, future)
 		token := issued.access
 
-		got, err := store.GetAccessToken(ctx, token.Hash)
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(token.Hash))
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
@@ -795,7 +802,7 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 	t.Run("an absent access token is ErrNotFound", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := newStore(t).GetAccessToken(t.Context(), oauth2server.Hash(unique("nothing")))
+		got, err := newStore(t).GetAccessToken(t.Context(), AccessTokenLookup(oauth2server.Hash(unique("nothing"))))
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 		test.Nil(t, got)
 	})
@@ -806,7 +813,7 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 		ctx, store := t.Context(), newStore(t)
 		issued := issueSession(t, store, past, future)
 
-		got, err := store.GetAccessToken(ctx, issued.access.Hash)
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(issued.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, got)
 	})
@@ -819,7 +826,7 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 
 		must.NoError(t, store.RevokeAccessToken(ctx, issued.access.Hash))
 
-		got, err := store.GetAccessToken(ctx, issued.access.Hash)
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(issued.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.Nil(t, got)
 	})
@@ -843,7 +850,7 @@ func runAccessTokenCases(t *testing.T, newStore wallFactory) {
 
 		ctx, store := t.Context(), newStore(t)
 
-		_, err := store.GetAccessToken(ctx, "")
+		_, err := store.GetAccessToken(ctx, oauth2server.AccessTokenLookup{})
 		test.ErrorIs(t, err, oauth2server.ErrEmptyIdentifier)
 		test.ErrorIs(t, store.RevokeAccessToken(ctx, ""), oauth2server.ErrEmptyIdentifier)
 	})
@@ -885,7 +892,7 @@ func runRefreshTokenCases(t *testing.T, newStore wallFactory) {
 			test.True(t, token.FamilyIssuedAt.Equal(rotated.FamilyIssuedAt))
 		}
 
-		_, err = store.GetAccessToken(ctx, access.Hash)
+		_, err = store.GetAccessToken(ctx, AccessTokenLookup(access.Hash))
 		test.NoError(t, err)
 
 		stored, err := store.GetRefreshToken(ctx, refresh.Hash)
@@ -1112,7 +1119,7 @@ func runRotationAtomicityCases(t *testing.T, newStore wallFactory) {
 
 		// The access token written before the failed refresh token would be a
 		// session nobody can extend; the composite writes neither.
-		_, err = store.GetAccessToken(ctx, access.Hash)
+		_, err = store.GetAccessToken(ctx, AccessTokenLookup(access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 
 		_, err = store.RotateRefreshToken(ctx, issued.refresh.Hash, issuing(issued.successors()).forRefresh)
@@ -1203,7 +1210,7 @@ func runRotationAtomicityCases(t *testing.T, newStore wallFactory) {
 
 		must.NotNil(t, winner.Load())
 
-		_, err := store.GetAccessToken(ctx, access.Load().Hash)
+		_, err := store.GetAccessToken(ctx, AccessTokenLookup(access.Load().Hash))
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 
 		rotated, err := store.RotateRefreshToken(ctx, winner.Load().Hash, issuing(issued.successors()).forRefresh)
@@ -1225,7 +1232,7 @@ func runFamilyCases(t *testing.T, newStore wallFactory) {
 		must.NoError(t, err)
 		test.EqOp(t, int64(2), revoked)
 
-		_, err = store.GetAccessToken(ctx, doomed.access.Hash)
+		_, err = store.GetAccessToken(ctx, AccessTokenLookup(doomed.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 
 		_, err = store.RotateRefreshToken(ctx, doomed.refresh.Hash, issuing(doomed.successors()).forRefresh)
@@ -1234,7 +1241,7 @@ func runFamilyCases(t *testing.T, newStore wallFactory) {
 		// A reuse in one family is not evidence about another, and a store
 		// that revoked by subject rather than by family would sign the user
 		// out of every device over one stolen token.
-		got, err := store.GetAccessToken(ctx, spared.access.Hash)
+		got, err := store.GetAccessToken(ctx, AccessTokenLookup(spared.access.Hash))
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
@@ -1354,11 +1361,11 @@ func runSweepCases(t *testing.T, build Factory) {
 		must.NoError(t, err)
 		must.NotNil(t, got)
 
-		_, err = store.GetAccessToken(ctx, dead.access.Hash)
+		_, err = store.GetAccessToken(ctx, AccessTokenLookup(dead.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 		test.False(t, stderrors.Is(err, oauth2server.ErrExpired))
 
-		kept, err := store.GetAccessToken(ctx, live.access.Hash)
+		kept, err := store.GetAccessToken(ctx, AccessTokenLookup(live.access.Hash))
 		must.NoError(t, err)
 		must.NotNil(t, kept)
 
@@ -1380,7 +1387,14 @@ func runSweepCases(t *testing.T, build Factory) {
 		// expired. Rotation does not read the registration — /token
 		// authenticates the client before it gets here — so until the sweep
 		// reaches it, the store would rotate it.
-		issued := issueSessionFor(t, store, newClient(longPast), future, future)
+		//
+		// The registration is written last. On a shared database another
+		// case's sweep can take it the moment it exists, which revokes the
+		// family: before the session was issued, that would fail issuing it,
+		// and after, it is what this case asserts.
+		lapsed := newClient(longPast)
+		issued := issueUnregisteredSession(t, store, lapsed, future, future)
+		must.NoError(t, store.CreateClient(ctx, lapsed))
 
 		_, err := store.Sweep(ctx)
 		must.NoError(t, err)
@@ -1406,7 +1420,7 @@ func runSweepCases(t *testing.T, build Factory) {
 		// Deleting it would turn "you signed out" into "no such token", which
 		// is the difference between a log line an operator can act on and one
 		// that looks like a client bug.
-		_, err = store.GetAccessToken(ctx, issued.access.Hash)
+		_, err = store.GetAccessToken(ctx, AccessTokenLookup(issued.access.Hash))
 		test.ErrorIs(t, err, oauth2server.ErrExpired)
 		test.ErrorIs(t, err, oauth2server.ErrNotFound)
 	})

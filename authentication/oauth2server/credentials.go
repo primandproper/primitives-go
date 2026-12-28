@@ -49,9 +49,10 @@ func mintCredential(ctx context.Context) (value, digest string, err error) {
 // Passwords are the opposite case in every one of those respects, and go
 // through authentication/argon2.
 //
-// It is exported because a resource server holding an opaque token has to
-// reach the same digest to look it up, and re-deriving "hex of sha256" at that
-// call site is exactly the kind of second copy that can drift.
+// It is exported because a client registry kept outside this package has to
+// store the same digest for a secret, and re-deriving "hex of sha256" there is
+// exactly the kind of second copy that can drift. It is not a way to check a
+// token: that is Server.Authenticate.
 func Hash(credential string) string {
 	sum := sha256.Sum256([]byte(credential))
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -305,8 +306,9 @@ func (s *Server) MetadataHandler() http.Handler {
 // deliberately ships no introspection endpoint for it to call instead: RFC 7662
 // introspection is an authenticated endpoint with its own client credentials
 // and its own caching questions, and adding one on the way past would be
-// shipping a second protocol nobody asked for. Either share the Store, or hold
-// the resource server in the same process.
+// shipping a second protocol nobody asked for. Either give that process a
+// Server of its own over the same database, and call this on it, or hold the
+// resource server in the same process.
 func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken, error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
@@ -315,7 +317,7 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		return nil, ErrEmptyIdentifier
 	}
 
-	token, err := s.store.GetAccessToken(ctx, Hash(bearer))
+	token, err := s.store.GetAccessToken(ctx, lookup.NewAccessToken(Hash(bearer)))
 	if err != nil {
 		// An unusable token is the ordinary case at a resource server — every
 		// expired session produces one — so it is not recorded as a fault. A
@@ -325,6 +327,17 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		}
 
 		return nil, op.Error(err, "reading access token")
+	}
+
+	// The registration has to still be there. A token outliving its client is a
+	// session held by something nobody can authenticate as any more, and until a
+	// sweep reaches a registration that lapsed, this read is all that stops it.
+	if _, err = s.store.GetClient(ctx, token.ClientID); err != nil {
+		if stderrors.Is(err, ErrNotFound) {
+			return nil, platformerrors.Wrap(ErrExpired, "the client this access token was issued to is not registered")
+		}
+
+		return nil, op.Error(err, "reading the client an access token was issued to")
 	}
 
 	return token, nil

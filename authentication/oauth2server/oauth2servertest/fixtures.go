@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 	"github.com/primandproper/primitives-go/v3/clock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
@@ -25,6 +26,16 @@ var errIssueFailed = platformerrors.New("the issue function could not mint a pai
 // the concurrent cases have to count replays without failing on them.
 func isReplay(err error) bool {
 	return stderrors.Is(err, oauth2server.ErrAlreadyRedeemed)
+}
+
+// AccessTokenLookup names the access token stored under hash, for a test that
+// reads one back out of a Store.
+//
+// It is here because nothing outside oauth2server can build one: outside a test,
+// a token is read by Server.Authenticate, which also asks whether its client is
+// still registered.
+func AccessTokenLookup(hash string) oauth2server.AccessTokenLookup {
+	return lookup.NewAccessToken(hash)
 }
 
 // sweepAt is the instant the sweep cases sweep at: far enough back to reach
@@ -141,13 +152,16 @@ func newAccessToken(offset time.Duration, clientID, family string) *oauth2server
 
 // newRefreshToken builds a refresh token for clientID in family whose deadline
 // is offset from now.
+//
+// FamilyIssuedAt is a whole second because the suite compares it for equality,
+// and a store that keeps times to the second honors the contract.
 func newRefreshToken(offset time.Duration, clientID, family string) *oauth2server.RefreshToken {
 	now := stamp()
 
 	return &oauth2server.RefreshToken{
 		IssuedAt:       now,
 		ExpiresAt:      now.Add(offset),
-		FamilyIssuedAt: now.Add(-time.Second),
+		FamilyIssuedAt: now.Add(-time.Second).Truncate(time.Second),
 		Hash:           oauth2server.Hash(unique("refresh")),
 		ClientID:       clientID,
 		FamilyID:       family,
@@ -220,8 +234,7 @@ type session struct {
 //
 // It is the only way a token reaches a store, because the composites are the
 // only creates the interface has — which is the point of them. A token
-// fixture therefore costs a registration and a code, and carries a real client
-// for GetAccessToken's registration check to find.
+// fixture therefore costs a registration and a code.
 func issueSession(tb testing.TB, store oauth2server.Store, accessOffset, refreshOffset time.Duration) *session {
 	tb.Helper()
 
@@ -237,9 +250,22 @@ func issueSessionFor(
 ) *session {
 	tb.Helper()
 
-	ctx := tb.Context()
+	must.NoError(tb, store.CreateClient(tb.Context(), client))
 
-	must.NoError(tb, store.CreateClient(ctx, client))
+	return issueUnregisteredSession(tb, store, client, accessOffset, refreshOffset)
+}
+
+// issueUnregisteredSession is issueSessionFor without creating the
+// registration, for a case that has to write it later or not at all.
+func issueUnregisteredSession(
+	tb testing.TB,
+	store oauth2server.Store,
+	client *oauth2server.Client,
+	accessOffset, refreshOffset time.Duration,
+) *session {
+	tb.Helper()
+
+	ctx := tb.Context()
 
 	code := newCode(future, client.ID)
 	must.NoError(tb, store.CreateAuthorizationCode(ctx, code))
