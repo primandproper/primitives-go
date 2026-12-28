@@ -164,6 +164,11 @@ empty ones: "?tag=a&tag=b" binds []string{"a", "b"}. A parameter field of a type
 that cannot be bound — a map, a struct that does not parse itself from text, a
 slice anywhere but the query — panics at registration, as []byte does.
 
+An input, output, or additional response type that embeds itself, directly or
+through other embedded types, also panics at registration, and so does one with a
+documented field of such a type. A type that refers to itself through a named
+field, such as Children []*Node, is fine.
+
 A path parameter may carry reserved characters. "{name}" is a single segment, so
 a value containing a slash goes on the wire percent-escaped — "a/b" as "a%2Fb" —
 or the URL addresses something else. Every Backend matches on the escaped path,
