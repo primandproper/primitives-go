@@ -61,19 +61,5 @@ and the expiry from config. SameSite defaults to Lax, and configuring None is
 rejected unless SecureOnly is also set, because browsers silently drop a
 SameSite=None cookie that is not Secure — a validation error at startup is the
 only place that failure is visible.
-
-# Upgrading from v2
-
-Every outstanding v2 cookie fails to decode, so each browser session is asked to
-sign in once. v2 cookies were written by gorilla/securecookie in a different
-format, and there is no transitional reader. Treat a Decode error as the absence
-of a cookie, not as a server error, and the upgrade needs nothing further.
-
-NewCookieManager is now NewManager and takes the encryptor as its second argument,
-and SecureCookieManager is CookieManager. Config.Base64EncodedHashKey and
-Config.Base64EncodedBlockKey are gone, with their HASH_KEY and BLOCK_KEY
-environment variables, and Config.Lifetime must be set. Values are JSON rather
-than gob, so unexported and json:"-" fields do not survive, and a value decoded
-into an any comes back as JSON's types.
 */
 package cookies

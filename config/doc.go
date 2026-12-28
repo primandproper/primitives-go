@@ -90,14 +90,5 @@ are a closed, derivable set, and nothing at runtime knows it — a variable one
 underscore off its tag is not read, the file value stands, and the process comes
 up healthy and wrong. That package derives the set and emits it as Go constants,
 so a deployment manifest is built from identifiers a compiler checks.
-
-# Upgrading from v2
-
-LoadFromDotEnvFile no longer writes the file's contents into the process
-environment. Code that read one of those variables with os.Getenv after the call
-must read it from the loaded config instead. The same goes for anything else that
-relied on the side effect: a later LoadFrom* call, a child process, or a library
-that reads its own variables, as the AWS and OpenTelemetry SDKs do. A variable one
-of those needs has to be set in the real environment.
 */
 package config

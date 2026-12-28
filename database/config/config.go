@@ -28,14 +28,6 @@
 // whose certificate the system's CA pool does not vouch for. As in libpq,
 // setting it turns require into verify-ca, and the value "system" means the
 // system's pool and implies verify-full.
-//
-// # Upgrading from v2
-//
-// DisableSSL is gone. DisableSSL: true (DISABLE_SSL=true) becomes SSLMode:
-// disable (SSL_MODE=disable). DisableSSL: false meant prefer for Postgres and
-// plaintext for MySQL, and leaving SSLMode unset now means verify-full for both:
-// a server whose certificate does not verify needs SSLRootCert, and one without
-// TLS needs SSLMode: disable said explicitly.
 package databasecfg
 
 import (

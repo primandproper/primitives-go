@@ -63,17 +63,5 @@ is (false, nil), and err is populated only when the stored hash is malformed or
 out of bounds, or the comparison could not be performed. A caller that treats any
 error as a failed sign-in is correct; one that treats a failed sign-in as an
 error is not.
-
-# Upgrading from v2
-
-Argon2Authenticator is now Authenticator, and NewArgon2Authenticator() is now
-NewAuthenticator(&Config{}), which also returns an error.
-
-Existing hashes keep verifying. v2 minted at one iteration, with parallelism
-taken from the host, so they report NeedsRehash until they are re-minted. Until
-then they also verify faster than a new hash does. A sign-in that compares
-against a decoy hash for an unknown handle, as the authentication package
-advises, spends the new cost on the decoy, and the difference in response time
-can tell an unknown handle from an account whose hash is still old.
 */
 package argon2

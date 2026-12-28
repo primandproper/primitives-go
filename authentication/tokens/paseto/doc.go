@@ -79,19 +79,5 @@ than treated as eternal.
 Minted tokens are backdated one minute in nbf for clock skew, and a non-positive
 expiry becomes ten minutes. Both match the jwt sibling, which is what lets a
 deployment swap one for the other.
-
-# Upgrading from v2
-
-Before v3 of this module, this package minted v2.local tokens, a protocol version
-the PASETO specification has since deprecated. An Issuer no longer parses them: a
-v2.local token fails with a parse error like any other malformed input, and there
-is no option to accept both.
-
-The key material does not change, being 32 bytes in either version, but it now
-needs an ID and is supplied as a tokens.Keyset. Tokens outstanding at the moment
-of the upgrade stop working, so their holders have to authenticate again. At the default ten-minute lifetime that
-is brief; a deployment holding long-lived tokens has to re-issue them. During a
-rolling deploy, instances on either side of the upgrade reject each other's
-tokens.
 */
 package paseto
