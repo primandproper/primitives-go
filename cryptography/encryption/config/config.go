@@ -11,6 +11,11 @@
 // CurrentKeyID names the key new ciphertexts are written under and is required:
 // rotation works by changing it, so inferring a default would make the choice
 // invisible at the moment it matters most.
+//
+// Config holds no keys, and the keyset is preferably built from a secret store. A
+// deployment that injects its keys through the environment instead can load them
+// into a KeysConfig, whose Keyset method builds one. A rendered config leaves those
+// keys out, unless config.WithSecretsRevealed asks for them.
 package encryptioncfg
 
 import (

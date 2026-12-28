@@ -110,7 +110,7 @@ func TestConfigConformance_Secrets(T *testing.T) {
 					switch {
 					case field.Type == secretType:
 					case holdsSecretElements(field.Type):
-						// A slice's IsZero is its own, not its elements', so
+						// A slice's or map's IsZero is its own, not its elements', so
 						// omitempty leaves out the empty one and that is all
 						// either option can do.
 						jsonOption = "omitempty"
@@ -210,7 +210,12 @@ func TestConfigConformance_Secrets(T *testing.T) {
 }
 
 func holdsSecretElements(typ reflect.Type) bool {
-	return (typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array) && typ.Elem() == secretType
+	switch typ.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return typ.Elem() == secretType
+	default:
+		return false
+	}
 }
 
 // walkFields calls visit for every exported field reachable from typ through
@@ -239,8 +244,8 @@ func walkFieldsDepth(typ reflect.Type, visit func(owner reflect.Type, field *ref
 }
 
 // secretKeys returns the key every Secret field reachable from typ is written
-// under in format, by its tag. A slice of them is not among them: its elements
-// are written empty, and only an empty slice is left out.
+// under in format, by its tag. A slice or map of them is not among them: its
+// elements are written empty, and only an empty one is left out.
 func secretKeys(typ reflect.Type, format string) []string {
 	var keys []string
 
@@ -280,6 +285,9 @@ func setSecrets(v reflect.Value, depth int) int {
 			set++
 		case holdsSecretElements(field.Type) && field.Type.Kind() == reflect.Slice:
 			value.Set(reflect.ValueOf([]config.Secret{secretSentinel}).Convert(field.Type))
+			set++
+		case holdsSecretElements(field.Type) && field.Type.Kind() == reflect.Map:
+			value.Set(reflect.ValueOf(map[string]config.Secret{"k1": secretSentinel}).Convert(field.Type))
 			set++
 		case value.Kind() == reflect.Struct:
 			set += setSecrets(value, depth+1)
