@@ -78,17 +78,16 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	o := newOptions(opts...)
 	environment := env.ToMap(os.Environ())
 
+	if err = checkFile[T](ctx, o, contents, ct, environment); err != nil {
+		return nil, errors.Wrapf(err, "loading %s config file %q", ct, path)
+	}
+
 	cfg := new(T)
 	if err = applyEnvironment(cfg, o, environment); err != nil {
 		return nil, err
 	}
 
-	if err = encoding.NewClientEncoder(ct).Unmarshal(ctx, contents, cfg); err != nil {
-		// YAML and TOML say where in the file they were.
-		if ct == encoding.ContentTypeJSON {
-			err = nameJSONKey(err, contents, new(T))
-		}
-
+	if err = decodeFile(ctx, contents, ct, cfg); err != nil {
 		return nil, errors.Wrapf(err, "decoding %s config file %q", ct, path)
 	}
 
@@ -97,6 +96,18 @@ func loadFile[T any](ctx context.Context, path string, ct encoding.ContentType, 
 	}
 
 	return cfg, nil
+}
+
+// decodeFile decodes contents into cfg.
+func decodeFile[T any](ctx context.Context, contents []byte, ct encoding.ContentType, cfg *T) error {
+	err := encoding.NewClientEncoder(ct).Unmarshal(ctx, contents, cfg)
+
+	// YAML and TOML say where in the file they were.
+	if err != nil && ct == encoding.ContentTypeJSON {
+		err = nameJSONKey(err, contents, new(T))
+	}
+
+	return err
 }
 
 // LoadFromDotEnvFile builds a *T from the .env file at path and the process
@@ -113,8 +124,14 @@ func LoadFromDotEnvFile[T any](path string, opts ...Option) (*T, error) {
 
 	maps.Copy(environment, env.ToMap(os.Environ()))
 
+	o := newOptions(opts...)
 	cfg := new(T)
-	if err = applyEnvironment(cfg, newOptions(opts...), environment); err != nil {
+
+	if err = checkEnvironment(cfg, o, environment); err != nil {
+		return nil, errors.Wrapf(err, "loading .env file %q", path)
+	}
+
+	if err = applyEnvironment(cfg, o, environment); err != nil {
 		return nil, err
 	}
 

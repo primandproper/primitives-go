@@ -5,10 +5,11 @@
 // environment variables onto it through caarlos0/env's struct tags. That makes
 // the set of variables a process actually reads a real, finite, derivable
 // thing: it is every `env:` tag reachable from a loadable configuration struct,
-// with the `envPrefix:` tags along the way concatenated in front of it. Nothing
-// at runtime knows that set. A variable whose name is one underscore off the
-// tag is not read, the file value stands, and the service comes up healthy with
-// the wrong configuration — there is no layer at which the typo is an error.
+// with the `envPrefix:` tags along the way concatenated in front of it. Unless
+// the loader is given config.WithStrict, nothing at runtime checks that set. A
+// variable whose name is one underscore off the tag is not read, the file value
+// stands, and the service comes up healthy with the wrong configuration — there
+// is no layer at which the typo is an error.
 //
 // This package answers what the set is. Collect returns it as data; Generate
 // writes a constant per variable, so a deployment manifest can be built from
