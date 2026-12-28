@@ -3,6 +3,8 @@ package oauth2server
 import (
 	"context"
 	"time"
+
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 )
 
 // Store is where an authorization server's five kinds of state live:
@@ -148,12 +150,16 @@ type Store interface {
 	// family is ErrExpired — a resource server asking about a token it holds
 	// wants a straight answer, and those are all the same answer to it.
 	//
+	// It takes an AccessTokenLookup, which only this package can fill in, so
+	// that a request is authenticated by Server.Authenticate and never by this
+	// read alone. A lookup whose Hash is empty is ErrEmptyIdentifier.
+	//
 	// It does not look at the registration the token was issued under.
 	// Server.Authenticate does, through GetClient, so that a store wrapping
 	// another to keep registrations somewhere else has one place to say so. An
 	// implementation that checked its own clients here would refuse every token
 	// such a wrapper issued.
-	GetAccessToken(ctx context.Context, hash string) (*AccessToken, error)
+	GetAccessToken(ctx context.Context, lookup AccessTokenLookup) (*AccessToken, error)
 
 	// RevokeAccessToken marks one access token revoked. A token that is absent
 	// or already revoked is not an error: RFC 7009 §2.2 requires the
@@ -208,6 +214,18 @@ type Store interface {
 	// whose tokens have all expired legitimately revokes nothing.
 	RevokeFamily(ctx context.Context, familyID string, until time.Time) (int64, error)
 }
+
+// AccessTokenLookup names the access token a Server is asking its Store about.
+// Its Hash method returns the digest the token is stored under.
+//
+// Store.GetAccessToken answers for the token and not for the client it was
+// issued to, so a caller treating it as authentication would accept a token
+// whose client has been withdrawn. An implementation can name this type and read
+// it, and a wrapper can pass it on, but only this package can build one that
+// carries a hash. The zero value carries none, and every Store refuses it.
+//
+// A test of a Store gets one from oauth2servertest.AccessTokenLookup.
+type AccessTokenLookup = lookup.AccessToken
 
 // Sweeper is a store that can remove the records nothing will read again.
 //

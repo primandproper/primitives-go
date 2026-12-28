@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/observability"
@@ -315,7 +316,7 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		return nil, ErrEmptyIdentifier
 	}
 
-	token, err := s.store.GetAccessToken(ctx, Hash(bearer))
+	token, err := s.store.GetAccessToken(ctx, lookup.NewAccessToken(Hash(bearer)))
 	if err != nil {
 		// An unusable token is the ordinary case at a resource server — every
 		// expired session produces one — so it is not recorded as a fault. A

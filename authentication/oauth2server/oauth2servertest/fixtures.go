@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 	"github.com/primandproper/primitives-go/v3/clock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/identifiers"
@@ -25,6 +26,16 @@ var errIssueFailed = platformerrors.New("the issue function could not mint a pai
 // the concurrent cases have to count replays without failing on them.
 func isReplay(err error) bool {
 	return stderrors.Is(err, oauth2server.ErrAlreadyRedeemed)
+}
+
+// AccessTokenLookup names the access token stored under hash, for a test that
+// reads one back out of a Store.
+//
+// It is here because nothing outside oauth2server can build one: outside a test,
+// a token is read by Server.Authenticate, which also asks whether its client is
+// still registered.
+func AccessTokenLookup(hash string) oauth2server.AccessTokenLookup {
+	return lookup.NewAccessToken(hash)
 }
 
 // sweepAt is the instant the sweep cases sweep at: far enough back to reach

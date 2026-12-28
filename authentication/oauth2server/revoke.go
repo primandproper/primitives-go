@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/observability"
 
@@ -181,7 +182,7 @@ func (s *Server) revokeOne(
 		return true, written
 	}
 
-	token, err := s.store.GetAccessToken(ctx, digest)
+	token, err := s.store.GetAccessToken(ctx, lookup.NewAccessToken(digest))
 	if err != nil {
 		return false, acknowledgeRevokeFailure(op, err, "reading access token for revocation")
 	}
