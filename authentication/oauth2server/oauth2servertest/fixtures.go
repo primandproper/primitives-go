@@ -141,13 +141,16 @@ func newAccessToken(offset time.Duration, clientID, family string) *oauth2server
 
 // newRefreshToken builds a refresh token for clientID in family whose deadline
 // is offset from now.
+//
+// FamilyIssuedAt is a whole second because the suite compares it for equality,
+// and a store that keeps times to the second honors the contract.
 func newRefreshToken(offset time.Duration, clientID, family string) *oauth2server.RefreshToken {
 	now := stamp()
 
 	return &oauth2server.RefreshToken{
 		IssuedAt:       now,
 		ExpiresAt:      now.Add(offset),
-		FamilyIssuedAt: now.Add(-time.Second),
+		FamilyIssuedAt: now.Add(-time.Second).Truncate(time.Second),
 		Hash:           oauth2server.Hash(unique("refresh")),
 		ClientID:       clientID,
 		FamilyID:       family,
@@ -237,9 +240,22 @@ func issueSessionFor(
 ) *session {
 	tb.Helper()
 
-	ctx := tb.Context()
+	must.NoError(tb, store.CreateClient(tb.Context(), client))
 
-	must.NoError(tb, store.CreateClient(ctx, client))
+	return issueUnregisteredSession(tb, store, client, accessOffset, refreshOffset)
+}
+
+// issueUnregisteredSession is issueSessionFor without creating the
+// registration, for a case that has to write it later or not at all.
+func issueUnregisteredSession(
+	tb testing.TB,
+	store oauth2server.Store,
+	client *oauth2server.Client,
+	accessOffset, refreshOffset time.Duration,
+) *session {
+	tb.Helper()
+
+	ctx := tb.Context()
 
 	code := newCode(future, client.ID)
 	must.NoError(tb, store.CreateAuthorizationCode(ctx, code))

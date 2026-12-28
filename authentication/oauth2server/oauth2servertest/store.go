@@ -1380,7 +1380,14 @@ func runSweepCases(t *testing.T, build Factory) {
 		// expired. Rotation does not read the registration — /token
 		// authenticates the client before it gets here — so until the sweep
 		// reaches it, the store would rotate it.
-		issued := issueSessionFor(t, store, newClient(longPast), future, future)
+		//
+		// The registration is written last. On a shared database another
+		// case's sweep can take it the moment it exists, which revokes the
+		// family: before the session was issued, that would fail issuing it,
+		// and after, it is what this case asserts.
+		lapsed := newClient(longPast)
+		issued := issueUnregisteredSession(t, store, lapsed, future, future)
+		must.NoError(t, store.CreateClient(ctx, lapsed))
 
 		_, err := store.Sweep(ctx)
 		must.NoError(t, err)
