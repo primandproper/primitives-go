@@ -523,7 +523,10 @@ func fill(v reflect.Value, envPrefix string, environment map[string]string, dept
 		// A config.Duration unmarshals itself from text, which makes it a leaf,
 		// but it is one setSample has a sample of: the environment and the file
 		// both write it as a duration string, and that they agree is the point.
-		if envName == "" || options["file"] || (isLeaf(field.Type) && !isDuration(field.Type)) {
+		// A map of Secrets that unmarshals itself is the same: it is still
+		// spelled as any other map is.
+		sampled := isDuration(field.Type) || holdsSecretElements(field.Type)
+		if envName == "" || options["file"] || (isLeaf(field.Type) && !sampled) {
 			continue
 		}
 

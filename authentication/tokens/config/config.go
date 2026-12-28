@@ -8,10 +8,14 @@
 // built from Config by NewTokenIssuer, and the rest from VerifierConfig by
 // NewTokenVerifier, with no key that can mint.
 //
-// CurrentKeyID names the key new tokens are minted under. The keys themselves are
-// not configuration: they are passed to NewTokenIssuer as a tokens.Keyset, so
-// they come from a secret store rather than a config file. Rotating a key means
-// adding one to the keyset and then changing CurrentKeyID; see the tokens package.
+// CurrentKeyID names the key new tokens are minted under. Config holds no keys:
+// they are passed to NewTokenIssuer as a tokens.Keyset, preferably one built from a
+// secret store. A deployment that injects its keys through the environment instead
+// can load them into a KeysConfig, whose Keyset method builds one. A rendered config
+// leaves those keys out, unless config.WithSecretsRevealed asks for them.
+//
+// Rotating a key means adding one to the keyset and then changing CurrentKeyID; see
+// the tokens package.
 //
 // Moving from a symmetric provider to an asymmetric one takes new keys, under new
 // IDs. The two kinds differ in length, so the old ones are refused.
