@@ -93,6 +93,10 @@ type Store interface {
 
 	// GetClient reads a registration. A registration past its ExpiresAt is
 	// ErrExpired, not a value the caller has to check.
+	//
+	// It runs on every Server.Authenticate as well as at the endpoints, and
+	// is what stops a lapsed or withdrawn client's tokens there before a sweep
+	// has reached them.
 	GetClient(ctx context.Context, clientID string) (*Client, error)
 
 	// DeleteClient removes a registration and revokes every token family it
@@ -140,14 +144,15 @@ type Store interface {
 		issue func(*AuthorizationCode) (*AccessToken, *RefreshToken, error),
 	) (*AuthorizationCode, error)
 
-	// GetAccessToken reads an access token. Expired, revoked, in a revoked
-	// family, or issued to a client whose registration is gone or lapsed is
-	// ErrExpired — a resource server asking about a token it holds wants a
-	// straight answer, and those are all the same answer to it.
+	// GetAccessToken reads an access token. Expired, revoked, or in a revoked
+	// family is ErrExpired — a resource server asking about a token it holds
+	// wants a straight answer, and those are all the same answer to it.
 	//
-	// The registration check is what keeps a deleted or lapsed client's
-	// tokens from authenticating in the window before anything else has
-	// reached them, so it belongs in the read rather than in a sweep.
+	// It does not look at the registration the token was issued under.
+	// Server.Authenticate does, through GetClient, so that a store wrapping
+	// another to keep registrations somewhere else has one place to say so. An
+	// implementation that checked its own clients here would refuse every token
+	// such a wrapper issued.
 	GetAccessToken(ctx context.Context, hash string) (*AccessToken, error)
 
 	// RevokeAccessToken marks one access token revoked. A token that is absent

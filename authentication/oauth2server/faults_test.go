@@ -249,6 +249,21 @@ func TestServer_StoreFailures(T *testing.T) {
 		// a live session back through a login it does not need.
 		test.False(t, stderrors.Is(err, oauth2server.ErrNotFound))
 	})
+
+	T.Run("Authenticate reports a registration it could not read rather than an unknown token", func(t *testing.T) {
+		t.Parallel()
+
+		faults := newFaultStore()
+		h := newStoreHarness(t, faults)
+		tokens := h.exchange(h.registerConfidential())
+
+		faults.breaks(methodGetClient, errStoreDown)
+
+		got, err := h.server.Authenticate(t.Context(), tokens.AccessToken)
+		test.Nil(t, got)
+		test.ErrorIs(t, err, errStoreDown)
+		test.False(t, stderrors.Is(err, oauth2server.ErrNotFound))
+	})
 }
 
 // A store that fails once, between the consume and the create. Before the

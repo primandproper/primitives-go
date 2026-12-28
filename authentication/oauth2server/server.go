@@ -327,6 +327,17 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		return nil, op.Error(err, "reading access token")
 	}
 
+	// The registration has to still be there. A token outliving its client is a
+	// session held by something nobody can authenticate as any more, and until a
+	// sweep reaches a registration that lapsed, this read is all that stops it.
+	if _, err = s.store.GetClient(ctx, token.ClientID); err != nil {
+		if stderrors.Is(err, ErrNotFound) {
+			return nil, platformerrors.Wrap(ErrExpired, "the client this access token was issued to is not registered")
+		}
+
+		return nil, op.Error(err, "reading the client an access token was issued to")
+	}
+
 	return token, nil
 }
 

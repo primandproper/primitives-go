@@ -357,18 +357,25 @@ func runClientEndCases(t *testing.T, newStore wallFactory) {
 		test.NoError(t, err)
 	})
 
-	t.Run("a lapsed registration's access tokens stop authenticating", func(t *testing.T) {
+	// The server asks GetClient about the registration. A store that also asked
+	// its own table here would break any wrapper that keeps registrations
+	// elsewhere, on the first authenticated request rather than at issuance.
+	t.Run("a token is answered for when this store never held its client", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, store := t.Context(), newStore(t)
 
-		// Lapsed from the start, so nothing but the read itself stands between
-		// the token and a resource server: no sweep has run, and none will.
-		issued := issueSessionFor(t, store, newClient(past), future, future)
+		code := newCode(future, unique("elsewhere"))
+		must.NoError(t, store.CreateAuthorizationCode(ctx, code))
 
-		got, err := store.GetAccessToken(ctx, issued.access.Hash)
-		test.ErrorIs(t, err, oauth2server.ErrExpired)
-		test.Nil(t, got)
+		access := newAccessToken(future, code.ClientID, code.FamilyID)
+		_, err := store.RedeemAuthorizationCode(ctx, code.Hash,
+			issuing(access, newRefreshToken(future, code.ClientID, code.FamilyID)).forCode)
+		must.NoError(t, err)
+
+		got, err := store.GetAccessToken(ctx, access.Hash)
+		must.NoError(t, err)
+		test.EqOp(t, code.ClientID, got.ClientID)
 	})
 }
 

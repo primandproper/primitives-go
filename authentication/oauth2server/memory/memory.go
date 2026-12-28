@@ -259,12 +259,6 @@ func (s *Store) GetAccessToken(ctx context.Context, hash string) (*oauth2server.
 		return nil, oauth2server.ErrExpired
 	}
 
-	// The registration has to still be there. A token outliving its client is
-	// a session held by something nobody can authenticate as any more.
-	if client, registered := s.clients[token.ClientID]; !registered || lapsed(client, now) {
-		return nil, oauth2server.ErrExpired
-	}
-
 	return token.Clone(), nil
 }
 

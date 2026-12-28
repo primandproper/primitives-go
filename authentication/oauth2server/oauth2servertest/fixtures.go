@@ -220,8 +220,7 @@ type session struct {
 //
 // It is the only way a token reaches a store, because the composites are the
 // only creates the interface has — which is the point of them. A token
-// fixture therefore costs a registration and a code, and carries a real client
-// for GetAccessToken's registration check to find.
+// fixture therefore costs a registration and a code.
 func issueSession(tb testing.TB, store oauth2server.Store, accessOffset, refreshOffset time.Duration) *session {
 	tb.Helper()
 
