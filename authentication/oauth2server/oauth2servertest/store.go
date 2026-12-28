@@ -1386,7 +1386,7 @@ func runSweepCases(t *testing.T, build Factory) {
 		// family: before the session was issued, that would fail issuing it,
 		// and after, it is what this case asserts.
 		lapsed := newClient(longPast)
-		issued := issueSessionFor(t, store, lapsed, future, future)
+		issued := issueUnregisteredSession(t, store, lapsed, future, future)
 		must.NoError(t, store.CreateClient(ctx, lapsed))
 
 		_, err := store.Sweep(ctx)

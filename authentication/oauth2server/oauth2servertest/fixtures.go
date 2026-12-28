@@ -228,15 +228,26 @@ type session struct {
 func issueSession(tb testing.TB, store oauth2server.Store, accessOffset, refreshOffset time.Duration) *session {
 	tb.Helper()
 
-	client := newClient(future)
-	must.NoError(tb, store.CreateClient(tb.Context(), client))
-
-	return issueSessionFor(tb, store, client, accessOffset, refreshOffset)
+	return issueSessionFor(tb, store, newClient(future), accessOffset, refreshOffset)
 }
 
-// issueSessionFor is issueSession for a registration the caller built, and
-// leaves creating it to the caller.
+// issueSessionFor is issueSession for a registration the caller built.
 func issueSessionFor(
+	tb testing.TB,
+	store oauth2server.Store,
+	client *oauth2server.Client,
+	accessOffset, refreshOffset time.Duration,
+) *session {
+	tb.Helper()
+
+	must.NoError(tb, store.CreateClient(tb.Context(), client))
+
+	return issueUnregisteredSession(tb, store, client, accessOffset, refreshOffset)
+}
+
+// issueUnregisteredSession is issueSessionFor without creating the
+// registration, for a case that has to write it later or not at all.
+func issueUnregisteredSession(
 	tb testing.TB,
 	store oauth2server.Store,
 	client *oauth2server.Client,
