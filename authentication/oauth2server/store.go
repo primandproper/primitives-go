@@ -81,6 +81,10 @@ import (
 // records is Sweeper, and releasing what the store holds is io.Closer. The
 // server never closes the store it was given; whatever built the store does.
 //
+// A store that wraps another by embedding a Store therefore offers neither,
+// whatever it wraps: a type assertion to Sweeper or io.Closer fails, and nothing
+// is swept or released. Such a wrapper forwards Sweep and Close itself.
+//
 // # Conformance
 //
 // authentication/oauth2server/oauth2servertest holds the behavior every
