@@ -1,27 +1,40 @@
-// Package cookiescfg registers a cookies.Manager with a do injector.
-//
-// Unlike its sibling config subpackages it declares no Config and no Option of
-// its own: there is one cookie manager rather than a provider to select, and
-// cookies.Config lives beside it in the cookies package. What remains here is
-// the wiring — resolving the pillars an injector may or may not hold — which is
-// the only part a leaf package cannot do for itself.
-//
-// The key ring is the consumer's to register, as a cookies.Encryptor:
-//
-//	do.ProvideValue[cookies.Encryptor](i, ring)
 package cookiescfg
 
 import (
+	"context"
+
 	"github.com/primandproper/primitives-go/v3/cookies"
 	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/samber/do/v2"
 )
 
+// RegisterEncryptor registers the cookies.Encryptor built from the container's
+// *EncryptorConfig, which is what RegisterCookieManager resolves.
+//
+// It neither registers nor reads an encryption.Keyset or an
+// encryption.EncryptorDecryptor: those belong to whatever else the container
+// encrypts.
+func RegisterEncryptor(i do.Injector) {
+	do.Provide(i, func(i do.Injector) (cookies.Encryptor, error) {
+		pillars, err := observability.InvokePillars(i)
+		if err != nil {
+			return nil, err
+		}
+
+		return NewEncryptor(
+			do.MustInvoke[context.Context](i),
+			do.MustInvoke[*EncryptorConfig](i),
+			WithPillars(pillars),
+		)
+	})
+}
+
 // RegisterCookieManager registers a cookies.Manager with the injector.
 //
 // Consumers must provide a *cookies.Config and a cookies.Encryptor, the key ring
-// cookies are encrypted with:
+// cookies are encrypted with. RegisterEncryptor supplies the ring from
+// configuration, and an application that builds its own registers that instead:
 //
 //	do.ProvideValue[cookies.Encryptor](i, ring)
 //

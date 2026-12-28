@@ -31,16 +31,19 @@ more than that is ErrValueTooLong rather than a cookie that never arrives.
 
 The manager holds no key material and Config has no field for any. Keys belong to
 the ring, ordinarily an encryption.Keyring built by encryptioncfg from material
-that came out of secrets.
+that came out of secrets, or by cookiescfg.NewEncryptor from configuration.
 
 In a do container the cookie ring is registered as an Encryptor, which is what
-cookiescfg.RegisterCookieManager resolves:
+cookiescfg.RegisterCookieManager resolves. cookiescfg.RegisterEncryptor registers
+the one a cookiescfg.EncryptorConfig describes, and an application that builds its
+own registers it directly:
 
 	do.ProvideValue[cookies.Encryptor](i, ring)
 
-The type argument is what keeps it apart from the encryption.EncryptorDecryptor
-the rest of the container encrypts with, so cookie keys can be rotated on the
-schedule below without regard to anything stored under the other ring.
+Being a type of its own is what keeps it apart from the
+encryption.EncryptorDecryptor the rest of the container encrypts with, so cookie
+keys can be rotated on the schedule below without regard to anything stored under
+the other ring.
 
 Every cookie names the key that encrypted it, so rotating is not a mass sign-out:
 
@@ -50,6 +53,9 @@ Every cookie names the key that encrypted it, so rotating is not a mass sign-out
     under the old key.
  3. Once Lifetime has elapsed since the last instance stopped writing under the
     old key, every cookie it encrypted has expired. Remove it.
+
+With an EncryptorConfig each step is a change to configuration alone: the first and
+last edit its keys, and the second its current key ID.
 
 Removing a key sooner fails every cookie still encrypted under it, which is also
 how to invalidate them on purpose when a key leaks.
