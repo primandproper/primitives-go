@@ -87,16 +87,119 @@ func TestKeys_UnmarshalText(T *testing.T) {
 		test.MapEmpty(t, keys)
 	})
 
-	T.Run("a key with no ID is not shown", func(t *testing.T) {
+	T.Run("drops space around IDs and keys", func(t *testing.T) {
 		t.Parallel()
 
 		var keys Keys
+		must.NoError(t, keys.UnmarshalText([]byte(" k2 : AAAA ,\n\tk1:AQID\n")))
+		test.MapEq(t, Keys{"k1": "AQID", "k2": "AAAA"}, keys)
+	})
 
-		err := keys.UnmarshalText([]byte("k1:AQID,hunter2hunter2"))
-		must.ErrorContains(t, err, "key 2 of the list")
-		test.StrNotContains(t, err.Error(), "hunter2")
-		test.StrNotContains(t, err.Error(), "AQID")
-		test.Nil(t, keys)
+	for name, list := range map[string]string{
+		"no ID":            "k1:AQID,hunter2hunter2",
+		"an empty ID":      "k1:AQID,:hunter2hunter2",
+		"only space as ID": "k1:AQID, :hunter2hunter2",
+	} {
+		T.Run("a key is not shown when it has "+name, func(t *testing.T) {
+			t.Parallel()
+
+			var keys Keys
+
+			err := keys.UnmarshalText([]byte(list))
+			must.ErrorContains(t, err, "key 2 of the list")
+			test.StrNotContains(t, err.Error(), "hunter2")
+			test.StrNotContains(t, err.Error(), "AQID")
+			test.Nil(t, keys)
+		})
+	}
+}
+
+// Every format has to refuse a repeated ID, because whichever key it dropped would
+// be missed only when something needed it.
+func TestKeys_RepeatedID(T *testing.T) {
+	T.Parallel()
+
+	for name, unmarshal := range map[string]func(*Keys) error{
+		"text": func(k *Keys) error { return k.UnmarshalText([]byte("k1:hunter2a,k1:hunter2b")) },
+		"text with space": func(k *Keys) error {
+			return k.UnmarshalText([]byte("k1:hunter2a, k1:hunter2b"))
+		},
+		"json": func(k *Keys) error { return json.Unmarshal([]byte(`{"k1":"hunter2a","k1":"hunter2b"}`), k) },
+		"yaml": func(k *Keys) error { return yaml.Unmarshal([]byte("k1: hunter2a\nk1: hunter2b\n"), k) },
+		"toml": func(k *Keys) error {
+			var into struct{ Keys Keys }
+
+			err := toml.Unmarshal([]byte("[keys]\nk1 = \"hunter2a\"\nk1 = \"hunter2b\"\n"), &into)
+			*k = into.Keys
+
+			return err
+		},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var keys Keys
+
+			err := unmarshal(&keys)
+			must.ErrorContains(t, err, "k1")
+			test.StrNotContains(t, err.Error(), "hunter2")
+		})
+	}
+}
+
+func TestKeys_UnmarshalJSON(T *testing.T) {
+	T.Parallel()
+
+	T.Run("adds to what was there, and null clears it", func(t *testing.T) {
+		t.Parallel()
+
+		var keys Keys
+		must.NoError(t, json.Unmarshal([]byte(`{"k1":"AQID"}`), &keys))
+		must.NoError(t, json.Unmarshal([]byte(`{"k2":"AAAA"}`), &keys))
+		test.MapEq(t, Keys{"k1": "AQID", "k2": "AAAA"}, keys)
+
+		must.NoError(t, json.Unmarshal([]byte(`null`), &keys))
+		test.MapEmpty(t, keys)
+	})
+
+	for name, contents := range map[string]string{
+		"empty":         "",
+		"cut off":       `{"k1":"AQID",`,
+		"without an ID": `{1:"AQID"}`,
+	} {
+		T.Run("refuses an object that is "+name, func(t *testing.T) {
+			t.Parallel()
+
+			var keys Keys
+			test.Error(t, keys.UnmarshalJSON([]byte(contents)))
+			test.Nil(t, keys)
+		})
+	}
+}
+
+func TestKeys_UnmarshalYAML(T *testing.T) {
+	T.Parallel()
+
+	for name, contents := range map[string]string{
+		"a string tag":     "k1: !!str AQID\n",
+		"an alias":         "k0: &key AQID\nk1: *key\n",
+		"a merge":          "<<: {k0: AAAA}\nk1: AQID\n",
+		"untagged scalars": "k1: AQID\n2: 12345678\n",
+	} {
+		T.Run("reads "+name, func(t *testing.T) {
+			t.Parallel()
+
+			var keys Keys
+			must.NoError(t, yaml.Unmarshal([]byte(contents), &keys))
+			test.EqOp(t, "AQID", keys["k1"].Reveal())
+		})
+	}
+
+	T.Run("refuses a mapping that contains itself", func(t *testing.T) {
+		t.Parallel()
+
+		var keys Keys
+		test.Error(t, yaml.Unmarshal([]byte("&all\nk1: *all\n"), &keys))
 	})
 }
 
@@ -117,6 +220,12 @@ func TestKeys_WrongShapeIsNotShown(T *testing.T) {
 		"YAML string":      {format: "yaml", contents: "keys: hunter2hunter2\n"},
 		"YAML list":        {format: "yaml", contents: "keys: [hunter2hunter2]\n"},
 		"YAML nested list": {format: "yaml", contents: "keys: {k1: [hunter2hunter2]}\n"},
+		"JSON number":      {format: "json", contents: `{"keys":{"k1":867530986753098675309}}`},
+		"YAML wrong tag":   {format: "yaml", contents: "keys: {k1: !!int hunter2hunter2}\n"},
+		"YAML unknown tag": {format: "yaml", contents: "keys: {k1: !key hunter2hunter2}\n"},
+		"YAML tagged ID":   {format: "yaml", contents: "keys: {!!int hunter2hunter2: k1}\n"},
+		"YAML merged tag":  {format: "yaml", contents: "base: &b {k1: !!int hunter2hunter2}\nkeys: {<<: *b}\n"},
+		"YAML aliased tag": {format: "yaml", contents: "base: &b !!int hunter2hunter2\nkeys: {k1: *b}\n"},
 		"TOML string":      {format: "toml", contents: `keys = "hunter2hunter2"`},
 		"TOML nested list": {format: "toml", contents: `keys = {k1 = ["hunter2hunter2"]}`},
 	} {
@@ -130,6 +239,7 @@ func TestKeys_WrongShapeIsNotShown(T *testing.T) {
 			err := decoders[tc.format](tc.contents, &into)
 			must.Error(t, err)
 			test.StrNotContains(t, err.Error(), "hunter")
+			test.StrNotContains(t, err.Error(), "8675309")
 		})
 	}
 }

@@ -20,8 +20,10 @@ type KeysConfig struct {
 	//
 	// In a file it is a map, {"k1": "<base64>", "k2": "<base64>"}. In the
 	// environment it is spelled "k1:<base64>,k2:<base64>", so a key ID containing
-	// a colon or a comma can only be used from a file or in code. A variable that
-	// is set replaces the file's keys rather than adding to them.
+	// a colon or a comma can only be used from a file or in code, and so can one with
+	// space at either end, which the environment form drops. A variable that is set
+	// replaces the file's keys rather than adding to them. A repeated key ID is an
+	// error in either form.
 	//
 	// What the bytes of a key are depends on the provider; see NewTokenIssuer.
 	Keys keymaterial.Keys `env:"KEYS" json:"keys,omitempty" yaml:"keys,omitempty"`
