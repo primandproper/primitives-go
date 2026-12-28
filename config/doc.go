@@ -35,6 +35,24 @@ each assignment as it happens along with whether the value came from the
 environment or from an envDefault — the difference between a setting a
 deployment chose and one it inherited, which the loaded struct cannot show.
 
+# Refusing what nothing reads
+
+	cfg, err := config.LoadFromYAMLFile[AppConfig](ctx, path,
+		config.WithPrefix("APP_"),
+		config.WithStrict("APP_CONFIG_FILEPATH"),
+	)
+
+By default a setting that matches no field is ignored: a misspelled key, or one a
+newer version of the application no longer has, and the process starts without
+it. WithStrict makes it an error instead, one that names every such key in the
+file and every such variable that carries the prefix, and shows none of their
+values. The variables it is given share the prefix and are not settings.
+
+An application should use it, with a prefix. It is not the default because a file
+may be shared with something else that reads the rest of it.
+
+# Validating
+
 Validate is separate, and deliberately not called by the LoadFrom* functions. It
 runs the ozzo ValidatableWithContext a config implements, if it implements one,
 and it is a caller's line rather than a step — a config assembled from several
@@ -92,10 +110,11 @@ error that says to write the string, rather than three hundred nanoseconds.
 
 [github.com/primandproper/primitives-go/v3/config/envvars] answers what the
 overlay can actually read. The `env:` tags reachable from a configuration struct
-are a closed, derivable set, and nothing at runtime knows it — a variable one
-underscore off its tag is not read, the file value stands, and the process comes
-up healthy and wrong. That package derives the set and emits it as Go constants,
-so a deployment manifest is built from identifiers a compiler checks.
+are a closed, derivable set, and without WithStrict nothing at runtime checks it —
+a variable one underscore off its tag is not read, the file value stands, and the
+process comes up healthy and wrong. That package derives the set and emits it as
+Go constants, so a deployment manifest is built from identifiers a compiler
+checks.
 
 # Upgrading from v2
 

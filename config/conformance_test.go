@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/primandproper/primitives-go/v3/config"
+	encodingpkg "github.com/primandproper/primitives-go/v3/encoding"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/shoenig/test"
@@ -252,6 +253,34 @@ func TestConfigConformance(T *testing.T) {
 
 				test.True(t, reflect.DeepEqual(envInitialized(typ).Interface(), parsed.Elem().Interface()),
 					test.Sprintf("parsing an empty environment set fields; a default may be hiding in a tag:\n%+v", parsed.Elem().Interface()))
+			})
+
+			t.Run("WithStrict knows every setting", func(t *testing.T) {
+				t.Parallel()
+
+				const prefix = "STRICT_"
+
+				// Every nil pointer is allocated in what the settings are written
+				// from, and in none of what they are checked against.
+				hand := populated(typ)
+				environment := map[string]string{}
+				fill(hand, prefix, environment, 0)
+
+				test.SliceEmpty(t, config.UnknownVariablesForTest(reflect.New(typ).Interface(), prefix, environment))
+
+				revealed, err := config.RevealSecretsForTest(hand.Addr().Interface())
+				must.NoError(t, err)
+
+				for _, ct := range []encodingpkg.ContentType{
+					encodingpkg.ContentTypeJSON, encodingpkg.ContentTypeTOML, encodingpkg.ContentTypeYAML,
+				} {
+					contents, encodeErr := encodingpkg.Encode(revealed, ct)
+					must.NoError(t, encodeErr)
+
+					unknown, keysErr := config.UnknownKeysForTest(t.Context(), contents, ct, typ)
+					must.NoError(t, keysErr)
+					test.SliceEmpty(t, unknown, test.Sprintf("%s:\n%s", ct, contents))
+				}
 			})
 
 			t.Run("environment, file and hand-built agree", func(t *testing.T) {
