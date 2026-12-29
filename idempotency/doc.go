@@ -253,25 +253,5 @@ This package knows nothing about HTTP or gRPC. idempotency/http and
 idempotency/grpc adapt it to each, and each ships both halves — the server
 middleware or interceptor, and the client transport or interceptor that stamps
 the key — so the header name and metadata key are defined once.
-
-# Upgrading from v2
-
-The key layout changed: v2 stored a record under prefix + key, without the
-principal. A v3 Manager does not find v2's records, NoPrincipal included, so a
-request completed under v2 and retried under v3 runs its work again. The old
-records expire on their own TTL, 24 hours by default, and nothing needs
-migrating. During a rolling deploy, instances on either side of the upgrade see
-neither each other's records nor each other's locks. Where a duplicate effect is
-unacceptable, stop accepting keyed requests on v2 and let clients' retry window
-pass before serving them from v3.
-
-WithPrincipalExtractor is gone from idempotency/http and idempotency/grpc. Pass
-the same function as the second argument of NewMiddleware or
-NewUnaryServerInterceptor, or NoPrincipal if there was none. A function given to
-idempotency/http's WithFingerprint now takes the principal between the request
-and the body.
-
-A different principal sending a key already in use was refused as a mismatch
-under the default fingerprint. It now runs its own work.
 */
 package idempotency
