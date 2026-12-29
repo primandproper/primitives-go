@@ -75,10 +75,11 @@ func (l *Locker) leave(ctx context.Context) {
 	}
 }
 
-// withConnWait bounds ctx by the configured connection wait, if there is one.
-func (l *Locker) withConnWait(ctx context.Context) (context.Context, context.CancelFunc) {
+// withConnWait bounds ctx by the configured connection wait, if there is one, less
+// the part of it already spent.
+func (l *Locker) withConnWait(ctx context.Context, spent time.Duration) (context.Context, context.CancelFunc) {
 	if l.connWaitTimeout > 0 {
-		return context.WithTimeout(ctx, l.connWaitTimeout)
+		return context.WithTimeout(ctx, l.connWaitTimeout-spent)
 	}
 
 	return ctx, func() {}
@@ -94,10 +95,11 @@ func (l *Locker) connWaitErr(ctx context.Context, err error) error {
 	return platformerrors.Wrap(err, "reserving postgres conn")
 }
 
-// connect reserves a connection for a new session. The caller has the turn, and
-// there is no current session.
-func (l *Locker) connect(ctx context.Context) error {
-	waitCtx, cancel := l.withConnWait(ctx)
+// connect reserves a connection for a new session. waited is how much of the
+// connection wait the caller spent getting the turn, which it has. There is no
+// current session.
+func (l *Locker) connect(ctx context.Context, waited time.Duration) error {
+	waitCtx, cancel := l.withConnWait(ctx, waited)
 	defer cancel()
 
 	conn, err := l.writeDB.Conn(waitCtx)
@@ -111,15 +113,18 @@ func (l *Locker) connect(ctx context.Context) error {
 }
 
 // tryLock takes lockID on the session, connecting first if there is none, and
-// returns the fencing token. The caller has the turn.
+// returns the fencing token. The caller has the turn, and waited is how long it
+// waited for it. The time statements take is not passed on to connect: a stalled
+// one would leave no wait for the connection that replaces it, and the failure
+// would look like contention.
 //
 // A session that turns out to be dead is replaced once: the locks it held are
 // already gone, and this acquisition does not depend on them.
-func (l *Locker) tryLock(ctx context.Context, lockID int64) (uint64, error) {
+func (l *Locker) tryLock(ctx context.Context, waited time.Duration, lockID int64) (uint64, error) {
 	for {
 		reused := l.session != nil
 		if !reused {
-			if err := l.connect(ctx); err != nil {
+			if err := l.connect(ctx, waited); err != nil {
 				return 0, err
 			}
 		}

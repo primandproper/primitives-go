@@ -109,6 +109,11 @@ func TestNewBindPlan_ParamKinds(T *testing.T) {
 			unexportedScalar `header:"V"`
 		}](nil, http.MethodGet)
 	}, true)
+	register("host header", func() {
+		newBindPlan[struct {
+			V string `header:"host"`
+		}](nil, http.MethodGet)
+	}, true)
 
 	register("behind an unexported embedded struct", func() {
 		newBindPlan[struct{ unexportedParams }](nil, http.MethodGet)
@@ -121,6 +126,11 @@ func TestNewBindPlan_ParamKinds(T *testing.T) {
 	register("self-parsing slice in a header", func() {
 		newBindPlan[struct {
 			V net.IP `header:"V"`
+		}](nil, http.MethodGet)
+	}, false)
+	register("query parameter named Host", func() {
+		newBindPlan[struct {
+			V string `query:"Host"`
 		}](nil, http.MethodGet)
 	}, false)
 	register("pointer to a slice", func() {

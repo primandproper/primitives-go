@@ -19,6 +19,7 @@ import (
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
 	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/panicking"
 )
 
 const serviceName = "postgres_distributed_lock"
@@ -169,17 +170,18 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 	lockID := hashLockID(l.namespace, key)
 	op.Set(keys.LockIDKey, lockID)
 
-	// Whoever has the turn may be waiting on a saturated pool, so this wait has the
-	// same bound as that one.
-	waitCtx, cancel := l.withConnWait(ctx)
+	// Whoever has the turn may be waiting on a saturated pool, so the wait for it and
+	// the wait for a connection share one bound.
+	waitCtx, cancel := l.withConnWait(ctx, 0)
 	defer cancel()
 
+	start := time.Now()
 	if err := l.enter(waitCtx); err != nil {
 		return nil, fail(l.connWaitErr(ctx, err))
 	}
 	defer l.leave(ctx)
 
-	fence, err := l.tryLock(ctx, lockID)
+	fence, err := l.tryLock(ctx, time.Since(start), lockID)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -332,10 +334,10 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 		circuitbreaking.Report(l.circuitBreaker, err)
 		return op.Error(err, "waiting for the postgres lock session")
 	}
-	defer l.leave(ctx)
 
 	// The session may have been lost while this waited.
 	if !l.holds(h) {
+		l.leave(ctx)
 		l.circuitBreaker.Succeeded()
 		return distributedlock.ErrLockNotHeld
 	}
@@ -345,6 +347,7 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 	// assuming continued ownership.
 	if h.expired() {
 		_, err := l.unlock(ctx, h)
+		l.leave(ctx)
 		circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
 		if err != nil {
 			op.Acknowledge(err, "releasing expired postgres advisory lock during refresh")
@@ -352,10 +355,28 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 		return distributedlock.ErrLockNotHeld
 	}
 
-	if err := l.checkAlive(ctx); err != nil {
+	// The check runs to its own deadline, because interrupting it would close the
+	// connection. A caller whose context ends first is let go, and the check keeps the
+	// turn until it finishes.
+	checked := make(chan error, 1)
+	go func() {
+		checked <- panicking.Contain(func() error {
+			defer l.leave(ctx)
+			return l.checkAlive(ctx)
+		})
+	}()
+
+	select {
+	case err := <-checked:
+		if err != nil {
+			l.errCounter.Add(ctx, 1)
+			circuitbreaking.Report(l.circuitBreaker, err)
+			return distributedlock.ErrLockNotHeld
+		}
+	case <-ctx.Done():
 		l.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(l.circuitBreaker, err)
-		return distributedlock.ErrLockNotHeld
+		circuitbreaking.Report(l.circuitBreaker, ctx.Err())
+		return op.Error(ctx.Err(), "checking the postgres lock session")
 	}
 
 	l.refreshCounter.Add(ctx, 1)

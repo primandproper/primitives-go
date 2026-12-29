@@ -173,7 +173,8 @@ that must not be empty says so in its ValidateWithContext method.
 A slice-typed query field takes every occurrence of its key, in order, skipping
 empty ones: "?tag=a&tag=b" binds []string{"a", "b"}. A parameter field of a type
 that cannot be bound — a map, a struct that does not parse itself from text, a
-slice anywhere but the query — panics at registration, as []byte does.
+slice anywhere but the query — panics at registration, as []byte does. So does a
+header field named Host, which net/http moves out of the request's headers.
 
 An input, output, or additional response type that embeds itself, directly or
 through other embedded types, also panics at registration, and so does one with a
