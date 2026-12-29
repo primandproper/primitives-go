@@ -200,6 +200,20 @@ func TestNewHTTPServer(T *testing.T) {
 		test.NotNil(t, x)
 		test.NoError(t, err)
 	})
+
+	T.Run("refuses half a certificate pair", func(t *testing.T) {
+		t.Parallel()
+
+		x, err := NewHTTPServer(t.Context(), &Config{SSLCertificateFile: "/some/cert.pem"}, testRouter(t))
+		test.Nil(t, x)
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "sslCertificateKey:")
+
+		x, err = NewHTTPServer(t.Context(), &Config{SSLCertificateKeyFile: "/some/key.pem"}, testRouter(t))
+		test.Nil(t, x)
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "sslCertificate:")
+	})
 }
 
 func TestServer_Router(T *testing.T) {
