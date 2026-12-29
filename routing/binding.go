@@ -113,12 +113,20 @@ func newBindPlan[In any](pathParams []ParamSpec, method string) *bindPlan {
 }
 
 // checkParamField rejects a parameter field that binding could never set. Left
-// to the request, it would fail every one that carried the parameter.
+// to the request, it would fail every one that carried the parameter, or be
+// silently ignored.
 func checkParamField(pf *paramField, t reflect.Type) {
 	if !settableIndex(t, pf.index) {
 		panic(fmt.Sprintf(
 			"routing: %s parameter %q on input type %s is, or is reached through, an unexported embedded type that cannot be set",
 			pf.in, pf.name, t,
+		))
+	}
+
+	if pf.in == inHeader && strings.EqualFold(pf.name, "Host") {
+		panic(fmt.Sprintf(
+			"routing: header parameter %q on input type %s can never be bound: net/http moves that header to Request.Host",
+			pf.name, t,
 		))
 	}
 
