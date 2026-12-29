@@ -9,8 +9,8 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
-// DefaultConnWaitTimeout bounds how long Acquire waits to reserve a write-pool
-// connection before giving up. See Config.ConnWaitTimeout.
+// DefaultConnWaitTimeout bounds how long Acquire waits for a connection before
+// giving up. See Config.ConnWaitTimeout.
 const DefaultConnWaitTimeout = 5 * time.Second
 
 // Config configures a Postgres-backed distributed locker. Namespace is mixed into
@@ -21,11 +21,11 @@ type Config struct {
 	// Postgres cluster do not collide on the same advisory-lock id space.
 	Namespace int32 `env:"NAMESPACE" json:"namespace,omitempty" yaml:"namespace,omitempty"`
 
-	// ConnWaitTimeout bounds how long Acquire will wait to reserve a connection
-	// from the write pool. Each held lock pins one write connection for its whole
-	// lifetime, so a saturated pool would otherwise make Acquire block indefinitely
-	// in database/sql's Conn(). When the wait is exceeded, Acquire returns
-	// distributedlock.ErrLockNotAcquired instead of blocking. Zero uses
+	// ConnWaitTimeout bounds how long Acquire will wait for a connection: for its
+	// turn on the one this Locker already holds, and for one from the write pool
+	// when it holds none. A saturated pool would otherwise make Acquire block
+	// indefinitely in database/sql's Conn(). When the wait is exceeded, Acquire
+	// returns distributedlock.ErrLockNotAcquired instead of blocking. Zero uses
 	// DefaultConnWaitTimeout; a negative value disables the bound (wait forever).
 	ConnWaitTimeout config.Duration `env:"CONN_WAIT_TIMEOUT" json:"connWaitTimeout,omitempty" yaml:"connWaitTimeout,omitempty"`
 }

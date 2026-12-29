@@ -658,8 +658,8 @@ func (j *Job) window(t time.Time) time.Duration {
 // enough that no replica can reach the slot after the claim has lapsed, and never
 // less than the Scheduler's DefaultLeaseTTL.
 //
-// It is kept as short as that allows because a claim is not free. On the postgres
-// locker each outstanding one occupies a connection.
+// It is kept as short as that allows because a claim is not free: the backend
+// holds a lock for each outstanding one.
 func (s *Scheduler) leaseTTL(job *Job, sl slot) time.Duration {
 	if job.LeaseTTL > 0 {
 		return job.LeaseTTL
@@ -756,14 +756,14 @@ func (s *Scheduler) tick(ctx context.Context, job *Job, sl slot) {
 //
 // A backend that expires keys itself has nothing left to release by then and
 // says ErrLockNotHeld. The postgres locker's TTL is advisory, though: without
-// this its lock, and the pooled connection pinned under it, would be kept until
-// the Locker closed.
+// this its lock, and the pooled connection that all the locker's locks share, would
+// be kept until the Locker closed.
 //
 // This is a runtime timer rather than one of s.clock's tickers because it
 // follows the lock backend's expiry, which an injected clock does not move.
 func (s *Scheduler) releaseWhenLapsed(lock distributedlock.Lock, ttl time.Duration, job *Job, attrs metric.MeasurementOption) {
 	time.AfterFunc(ttl, func() {
-		// Not runCtx, which Close cancels: the connection has to come back anyway.
+		// Not runCtx, which Close cancels: the lock has to be released anyway.
 		ctx, op := s.o11y.BeginCustom(context.Background(), "release_lapsed_claim")
 		defer op.End()
 

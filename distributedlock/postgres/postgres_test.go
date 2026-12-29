@@ -454,7 +454,7 @@ func TestLocker_Release_Unit(T *testing.T) {
 		must.ErrorIs(t, h.Release(t.Context()), distributedlock.ErrLockNotHeld)
 	})
 
-	T.Run("releaseLocked deferred conn close error tolerated", func(t *testing.T) {
+	T.Run("a session closed underneath the lock reports ErrLockNotHeld", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
@@ -466,18 +466,12 @@ func TestLocker_Release_Unit(T *testing.T) {
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
+		must.NoError(t, l.(*Locker).session.conn.Close())
 
-		// Force the deferred conn.Close inside releaseLocked to fail by closing
-		// the conn here first. The QueryRowContext on the already-closed conn
-		// will also fail (covered by the SQL failure subtest below); the value
-		// of this case is exercising the deferred Close error branch.
-		inner := h.(*lock)
-		must.NoError(t, inner.conn.Close())
-
-		must.Error(t, h.Release(t.Context()))
+		must.ErrorIs(t, h.Release(t.Context()), distributedlock.ErrLockNotHeld)
 	})
 
-	T.Run("releaseLocked SQL failure trips breaker", func(t *testing.T) {
+	T.Run("unlock SQL failure trips breaker", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
@@ -502,7 +496,7 @@ func TestLocker_Release_Unit(T *testing.T) {
 		must.SliceLen(t, 1, cb.FailedCalls())
 	})
 
-	T.Run("release with canceled ctx fails and discards the conn", func(t *testing.T) {
+	T.Run("a canceled ctx does not stop a release", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
@@ -511,18 +505,18 @@ func TestLocker_Release_Unit(T *testing.T) {
 		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
 
-		// An already-canceled ctx makes database/sql return before the unlock touches the
-		// wire — the exact case (C-14) where the session could keep holding the advisory
-		// lock. Release must surface the error; the conn is force-discarded so the lock
-		// isn't leaked back into the pool.
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		must.Error(t, h.Release(ctx))
+		must.NoError(t, h.Release(ctx))
+		must.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 
@@ -779,29 +773,31 @@ func TestLocker_Acquire_PoolSaturation_Unit(T *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
-		// Only one write connection exists; the first held lock pins it for its
-		// whole lifetime, leaving none for the second Acquire.
+		// Only one write connection exists, and the application is using it.
 		client.WriteDB().SetMaxOpenConns(1)
+		busy, err := client.WriteDB().Conn(t.Context())
+		must.NoError(t, err)
 
 		l, err := NewPostgresLocker(&Config{ConnWaitTimeout: config.Duration(50 * time.Millisecond)}, client, cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 
-		mock.ExpectQuery(`pg_try_advisory_lock`).
-			WithArgs(hashLockID(0, "a")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
-
-		first, err := l.Acquire(t.Context(), "a", time.Minute)
-		must.NoError(t, err)
-		// first pins the pool's single conn; leave it held for the duration.
-		t.Cleanup(func() { _ = first.Release(context.Background()) })
-
-		// The second acquire cannot reserve a conn. It must fail fast with
-		// ErrLockNotAcquired rather than block indefinitely in Conn().
+		// Acquire cannot reserve a conn. It must fail fast with ErrLockNotAcquired
+		// rather than block indefinitely in Conn().
 		start := time.Now()
-		_, err = l.Acquire(t.Context(), "b", time.Minute)
+		_, err = l.Acquire(t.Context(), "a", time.Minute)
 		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
 		elapsed := time.Since(start)
 		test.True(t, elapsed < 2*time.Second, test.Sprintf("expected fast failure, took %s", elapsed))
+
+		// Once there is one, every lock fits on it.
+		must.NoError(t, busy.Close())
+		for _, key := range []string{"a", "b"} {
+			mock.ExpectQuery(`pg_try_advisory_lock`).
+				WithArgs(hashLockID(0, key)).
+				WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+			_, err = l.Acquire(t.Context(), key, time.Minute)
+			must.NoError(t, err)
+		}
 	})
 }
 
@@ -872,7 +868,7 @@ func TestPostgresLocker_Container(T *testing.T) {
 
 			h, err := l.Acquire(ctx, key, time.Minute)
 			must.NoError(t, err)
-			held := h.(*lock).conn
+			held := l.(*Locker).session.conn
 
 			// Another session is refused while the lock is held.
 			other := newTestLocker(t, client)
