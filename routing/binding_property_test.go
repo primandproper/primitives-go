@@ -73,7 +73,7 @@ func (in *propertyJSONNamedInput) params() *PropertyParams {
 }
 
 // propertyParamsGen draws parameters, zero values included. A request leaves out
-// a zero one, since an empty value counts as absent.
+// a zero one, since an empty value binds as an absent one does.
 func propertyParamsGen() *rapid.Generator[PropertyParams] {
 	return rapid.Custom(func(t *rapid.T) PropertyParams {
 		return PropertyParams{
