@@ -84,14 +84,24 @@ func (cfg Config) WithDefaults() Config {
 // The timeouts are checked for sign instead: a negative one is always a
 // mistake, and net/http reads it as "no timeout" rather than rejecting it.
 //
+// The certificate pair is checked together because Serve uses TLS only when both
+// files are named. Supplying one of them looks like TLS was configured and
+// serves plaintext, which is the failure worth refusing at startup.
+//
 // AllowTLS12 and RequirePostQuantumKeyExchange are refused together: the hybrid
 // key exchanges are TLS 1.3 only, so no TLS 1.2 client could ever connect.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	bothOrNeither := func(other string) validation.Rule {
+		return validation.When(other != "", validation.Required)
+	}
+
 	resolved := cfg.WithDefaults()
 
 	return validation.ValidateStructWithContext(
 		ctx,
 		&resolved,
+		validation.Field(&resolved.SSLCertificateFile, bothOrNeither(resolved.SSLCertificateKeyFile)),
+		validation.Field(&resolved.SSLCertificateKeyFile, bothOrNeither(resolved.SSLCertificateFile)),
 		validation.Field(&resolved.StartupDeadline, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.ReadTimeout, validation.Min(time.Duration(0))),
 		validation.Field(&resolved.WriteTimeout, validation.Min(time.Duration(0))),
