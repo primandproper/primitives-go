@@ -34,10 +34,11 @@ type textUnmarshaler interface {
 // paramField describes one non-body input field bound from the request: a path,
 // query, header, or cookie parameter.
 type paramField struct {
-	typ      reflect.Type
-	in       string
-	name     string
-	index    []int
+	typ   reflect.Type
+	in    string
+	name  string
+	index []int
+	// required refuses a request that does not carry the parameter.
 	required bool
 	// repeated is set for a slice-typed query parameter, which takes every
 	// occurrence of its key rather than the first.
@@ -268,7 +269,7 @@ func collectFields(t reflect.Type, index []int, plan *bindPlan) {
 				in:       in,
 				name:     name,
 				typ:      f.Type,
-				required: in == inPath,
+				required: in == inPath || taggedRequired(f.Tag),
 				repeated: in == inQuery && isRepeatedType(f.Type),
 			})
 
@@ -303,6 +304,16 @@ func paramLocation(tag reflect.StructTag) (in, name string, ok bool) {
 	}
 
 	return "", "", false
+}
+
+// taggedRequired reports whether a parameter field's required tag is true. It
+// reads the tag as the OpenAPI reflector does, so that the binder enforces what
+// the document says. The reflector reports a tag that is not a bool through
+// Router.Err.
+func taggedRequired(tag reflect.StructTag) bool {
+	required, err := strconv.ParseBool(tag.Get("required"))
+
+	return err == nil && required
 }
 
 // isBodyField reports whether a non-param field contributes to the request body.
@@ -347,7 +358,7 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 	for i := range p.params {
 		pf := &p.params[i]
 
-		bound, err := bindParam(r.backend, req, pf, dest)
+		present, err := bindParam(r.backend, req, pf, dest)
 		if err != nil {
 			return &bindError{
 				code: httpx.ErrValidatingRequestInput,
@@ -356,7 +367,7 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 			}
 		}
 
-		if !bound && pf.required {
+		if !present && pf.required {
 			return &bindError{
 				code: httpx.ErrValidatingRequestInput,
 				msg:  fmt.Sprintf("missing required %s parameter %q", pf.in, pf.name),
@@ -425,12 +436,16 @@ func fieldAt(v reflect.Value, index []int, alloc bool) (reflect.Value, bool) {
 }
 
 // bindParam sets one parameter's field from the request, and reports whether the
-// request carried it. An empty value counts as absent.
+// request carried it. An empty value leaves the field zero, but the request did
+// carry it, so it satisfies a required parameter.
 func bindParam(backend Backend, req *http.Request, pf *paramField, dest reflect.Value) (bool, error) {
 	if pf.repeated {
-		values := slices.DeleteFunc(req.URL.Query()[pf.name], func(v string) bool { return v == "" })
+		all := req.URL.Query()[pf.name]
+		present := len(all) > 0
+
+		values := slices.DeleteFunc(all, func(v string) bool { return v == "" })
 		if len(values) == 0 {
-			return false, nil
+			return present, nil
 		}
 
 		fv, _ := fieldAt(dest, pf.index, true)
@@ -440,7 +455,7 @@ func bindParam(backend Backend, req *http.Request, pf *paramField, dest reflect.
 
 	raw, present := rawParam(backend, req, pf)
 	if !present || raw == "" {
-		return false, nil
+		return present, nil
 	}
 
 	fv, _ := fieldAt(dest, pf.index, true)
@@ -507,8 +522,10 @@ func tooLargeMessage(limit int64) string {
 	return fmt.Sprintf("request body exceeds the %d byte limit", limit)
 }
 
-// rawParam reads the raw string value of a parameter from the request. Path
-// values come from the backend's PathValue; the rest from the standard request.
+// rawParam reads the raw string value of a parameter from the request, and
+// reports whether the request carried it, empty or not. Path values come from the
+// backend's PathValue, which does not tell an empty value from an absent one; the
+// rest come from the standard request.
 func rawParam(backend Backend, req *http.Request, pf *paramField) (string, bool) {
 	switch pf.in {
 	case inPath:
@@ -523,9 +540,12 @@ func rawParam(backend Backend, req *http.Request, pf *paramField) (string, bool)
 
 		return q.Get(pf.name), true
 	case inHeader:
-		v := req.Header.Get(pf.name)
+		values := req.Header.Values(pf.name)
+		if len(values) == 0 {
+			return "", false
+		}
 
-		return v, v != ""
+		return values[0], true
 	case inCookie:
 		c, err := req.Cookie(pf.name)
 		if err != nil {

@@ -130,6 +130,42 @@ func TestNewBindPlan_ParamKinds(T *testing.T) {
 	}, false)
 }
 
+func TestNewBindPlan_RequiredTag(T *testing.T) {
+	T.Parallel()
+
+	plan := newBindPlan[struct {
+		ID        string `path:"id"         required:"false"`
+		Untagged  string `query:"untagged"`
+		True      string `query:"true"      required:"true"`
+		One       string `header:"One"      required:"1"`
+		False     string `cookie:"false"    required:"false"`
+		Malformed string `query:"malformed" required:"yes"`
+	}](nil, http.MethodGet)
+
+	for name, want := range map[string]bool{
+		"id":        true,
+		"untagged":  false,
+		"true":      true,
+		"One":       true,
+		"false":     false,
+		"malformed": false,
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for i := range plan.params {
+				if plan.params[i].name == name {
+					test.EqOp(t, want, plan.params[i].required)
+
+					return
+				}
+			}
+
+			t.Errorf("no parameter %q in the plan", name)
+		})
+	}
+}
+
 // Registration accepts a type on isScalarType's word, and the request is parsed
 // by setScalar. A type only one of them accepts either fails every request or is
 // refused for nothing.

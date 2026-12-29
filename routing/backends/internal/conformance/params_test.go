@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,6 +159,141 @@ func TestRouter_RepeatedQueryParameters(T *testing.T) {
 				code, seen := serveParams(t, impl, "/things/s?id=1&id=x", `{"name":"n"}`, nil)
 				test.Nil(t, seen)
 				test.EqOp(t, http.StatusBadRequest, code)
+			})
+		})
+	}
+}
+
+// RequiredPaging puts a required parameter behind an embedded pointer.
+type RequiredPaging struct {
+	Cursor string `query:"cursor" required:"true"`
+}
+
+type requiredInput struct {
+	*RequiredPaging
+	Tenant  string `query:"tenant"  required:"true"`
+	Role    string `header:"X-Role" required:"true"`
+	Session string `cookie:"sid"    required:"true"`
+	// Optional parameters stay optional beside required ones.
+	Untagged string `query:"untagged"`
+	False    string `header:"X-False" required:"false"`
+	IDs      []int  `query:"id"       required:"true"`
+	Limit    int    `query:"limit"    required:"true"`
+}
+
+func TestRouter_RequiredParameters(T *testing.T) {
+	T.Parallel()
+
+	const complete = "/things?tenant=t&id=1&limit=5&cursor=c"
+
+	withRole := func(req *http.Request) { req.Header.Set("X-Role", "reader") }
+	withSession := func(req *http.Request) { req.AddCookie(&http.Cookie{Name: "sid", Value: "abc"}) }
+
+	for _, impl := range implementations {
+		T.Run(impl.name, func(t *testing.T) {
+			t.Parallel()
+
+			serve := func(t *testing.T, target string, prepare ...func(*http.Request)) (*httptest.ResponseRecorder, *requiredInput) {
+				t.Helper()
+
+				r := routing.New(impl.newBackend(t.Name()), encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON))
+
+				var seen *requiredInput
+
+				routing.Get(r, "/things", func(_ context.Context, in requiredInput) (routing.Empty, error) {
+					seen = &in
+
+					return routing.Empty{}, nil
+				})
+				must.NoError(t, r.Err())
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
+				for _, p := range prepare {
+					p(req)
+				}
+
+				rec := httptest.NewRecorder()
+				r.Handler().ServeHTTP(rec, req)
+
+				return rec, seen
+			}
+
+			for _, tc := range []struct {
+				name    string
+				target  string
+				want    string
+				prepare []func(*http.Request)
+			}{
+				{
+					name:    "query",
+					target:  "/things?id=1&limit=5&cursor=c",
+					prepare: []func(*http.Request){withRole, withSession},
+					want:    `missing required query parameter "tenant"`,
+				},
+				{
+					name:    "repeated query",
+					target:  "/things?tenant=t&limit=5&cursor=c",
+					prepare: []func(*http.Request){withRole, withSession},
+					want:    `missing required query parameter "id"`,
+				},
+				{
+					name:    "query behind an embedded pointer",
+					target:  "/things?tenant=t&id=1&limit=5",
+					prepare: []func(*http.Request){withRole, withSession},
+					want:    `missing required query parameter "cursor"`,
+				},
+				{
+					name:    "header",
+					target:  complete,
+					prepare: []func(*http.Request){withSession},
+					want:    `missing required header parameter "X-Role"`,
+				},
+				{
+					name:    "cookie",
+					target:  complete,
+					prepare: []func(*http.Request){withRole},
+					want:    `missing required cookie parameter "sid"`,
+				},
+			} {
+				t.Run("absent "+tc.name+" is a 400 naming it", func(t *testing.T) {
+					t.Parallel()
+
+					rec, seen := serve(t, tc.target, tc.prepare...)
+					test.Nil(t, seen)
+					test.EqOp(t, http.StatusBadRequest, rec.Code)
+
+					var body struct {
+						Error struct {
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					must.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+					test.StrContains(t, body.Error.Message, tc.want)
+				})
+			}
+
+			t.Run("present binds", func(t *testing.T) {
+				t.Parallel()
+
+				_, seen := serve(t, complete, withRole, withSession)
+				must.NotNil(t, seen)
+
+				test.Eq(t, &requiredInput{
+					RequiredPaging: &RequiredPaging{Cursor: "c"},
+					Tenant:         "t", Role: "reader", Session: "abc", IDs: []int{1}, Limit: 5,
+				}, seen)
+			})
+
+			t.Run("present but empty is served, and zero", func(t *testing.T) {
+				t.Parallel()
+
+				_, seen := serve(t, "/things?tenant=&id=&limit=&cursor", func(req *http.Request) {
+					req.Header.Set("X-Role", "")
+					req.Header.Set("Cookie", "sid=")
+				})
+				must.NotNil(t, seen)
+
+				test.Eq(t, &requiredInput{}, seen)
 			})
 		})
 	}
