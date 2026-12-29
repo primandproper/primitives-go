@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/binary"
 	stderrors "errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"github.com/primandproper/primitives-go/v3/database"
 	"github.com/primandproper/primitives-go/v3/distributedlock"
 	platformerrors "github.com/primandproper/primitives-go/v3/errors"
-	"github.com/primandproper/primitives-go/v3/identifiers"
 	"github.com/primandproper/primitives-go/v3/internal/teardown"
 	"github.com/primandproper/primitives-go/v3/observability"
 	"github.com/primandproper/primitives-go/v3/observability/keys"
@@ -40,18 +38,28 @@ func isUnlockNotHeld(err error) bool {
 	return stderrors.Is(err, errUnlockNotHeld)
 }
 
+// Locker implements distributedlock.Locker with session-scoped advisory locks, all
+// of them held on one connection.
 type Locker struct {
-	o11y            observability.Observer
-	circuitBreaker  circuitbreaking.CircuitBreaker
-	acquireCounter  metrics.Int64Counter
-	releaseCounter  metrics.Int64Counter
-	refreshCounter  metrics.Int64Counter
-	contendCounter  metrics.Int64Counter
-	errCounter      metrics.Int64Counter
-	latencyHist     metrics.Float64Histogram
-	readDB          *sql.DB
-	writeDB         *sql.DB
-	outstanding     map[string]*lock
+	o11y           observability.Observer
+	circuitBreaker circuitbreaking.CircuitBreaker
+	acquireCounter metrics.Int64Counter
+	releaseCounter metrics.Int64Counter
+	refreshCounter metrics.Int64Counter
+	contendCounter metrics.Int64Counter
+	errCounter     metrics.Int64Counter
+	latencyHist    metrics.Float64Histogram
+	readDB         *sql.DB
+	writeDB        *sql.DB
+	// turn is the right to use the session, held by whoever has sent to it. Only
+	// that holder writes session or outstanding, and it does so under mu as well,
+	// so it may read them without.
+	turn chan struct{}
+	// session is nil while no lock is held.
+	session *session
+	// outstanding is keyed by lock ID rather than by key, because the ID is what
+	// postgres would grant the session a second time.
+	outstanding     map[int64]*lock
 	closing         teardown.Once
 	connWaitTimeout time.Duration
 	mu              sync.Mutex
@@ -121,7 +129,8 @@ func NewPostgresLocker(
 		errCounter:      errCounter,
 		latencyHist:     latencyHist,
 		namespace:       resolved.Namespace,
-		outstanding:     make(map[string]*lock),
+		turn:            make(chan struct{}, 1),
+		outstanding:     make(map[int64]*lock),
 		connWaitTimeout: resolved.ConnWaitTimeout.Duration(),
 	}, nil
 }
@@ -146,69 +155,46 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 
-	// Each held lock pins its own write-pool connection for its entire lifetime
-	// (the advisory lock lives on that session). If every connection in the write
-	// pool is pinned by a held lock, Conn() would otherwise block indefinitely.
-	// Bound the wait so a saturated pool surfaces as contention instead of a hang.
-	connCtx := ctx
-	if l.connWaitTimeout > 0 {
-		var cancel context.CancelFunc
-		connCtx, cancel = context.WithTimeout(ctx, l.connWaitTimeout)
-		defer cancel()
-	}
-
-	conn, err := l.writeDB.Conn(connCtx)
-	if err != nil {
-		// If our own bounding timeout fired while the caller's context is still
-		// live, the write pool is saturated by other held locks. Report that as
-		// contention rather than an opaque error or an unbounded block.
-		if l.connWaitTimeout > 0 && stderrors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+	fail := func(err error) error {
+		if stderrors.Is(err, distributedlock.ErrLockNotAcquired) {
 			l.contendCounter.Add(ctx, 1)
 			l.circuitBreaker.Succeeded()
-			return nil, distributedlock.ErrLockNotAcquired
+			return distributedlock.ErrLockNotAcquired
 		}
 		l.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(l.circuitBreaker, err)
-		return nil, op.Error(err, "reserving postgres conn")
+		return op.Error(err, "acquiring postgres advisory lock")
 	}
 
 	lockID := hashLockID(l.namespace, key)
 	op.Set(keys.LockIDKey, lockID)
-	var fence sql.Null[uint64]
-	if scanErr := conn.QueryRowContext(ctx, queryAcquireSession, lockID).Scan(&fence); scanErr != nil {
-		// The lock may have been granted before the statement failed, and a session
-		// lock survives its statement's rollback, so the conn cannot be reused.
-		if discardErr := discardConn(conn); discardErr != nil {
-			op.Acknowledge(discardErr, "discarding postgres conn after failed advisory lock")
-		}
-		l.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(l.circuitBreaker, scanErr)
-		return nil, op.Error(scanErr, "calling pg_try_advisory_lock")
+
+	// Whoever has the turn may be waiting on a saturated pool, so this wait has the
+	// same bound as that one.
+	waitCtx, cancel := l.withConnWait(ctx)
+	defer cancel()
+
+	if err := l.enter(waitCtx); err != nil {
+		return nil, fail(l.connWaitErr(ctx, err))
+	}
+	defer l.leave(ctx)
+
+	fence, err := l.tryLock(ctx, lockID)
+	if err != nil {
+		return nil, fail(err)
 	}
 
-	if !fence.Valid {
-		if closeErr := conn.Close(); closeErr != nil {
-			op.Acknowledge(closeErr, "returning postgres conn to pool after contention")
-		}
-		l.contendCounter.Add(ctx, 1)
-		l.circuitBreaker.Succeeded()
-		return nil, distributedlock.ErrLockNotAcquired
-	}
-
-	token := identifiers.New()
 	h := &lock{
 		locker:    l,
-		conn:      conn,
 		key:       key,
-		token:     token,
-		fence:     fence.V,
+		fence:     fence,
 		lockID:    lockID,
 		ttl:       ttl,
 		expiresAt: time.Now().Add(ttl),
 	}
 
 	l.mu.Lock()
-	l.outstanding[token] = h
+	l.outstanding[lockID] = h
 	l.mu.Unlock()
 
 	l.acquireCounter.Add(ctx, 1)
@@ -225,17 +211,32 @@ func (l *Locker) Ping(ctx context.Context) error {
 // Lock handles will see ErrLockNotHeld on Release/Refresh.
 func (l *Locker) Close() error {
 	l.mu.Lock()
-	outstanding := l.outstanding
-	l.outstanding = make(map[string]*lock)
+	idle := l.session == nil
 	l.mu.Unlock()
 
-	var firstErr error
-	for _, h := range outstanding {
-		if err := h.releaseLocked(context.Background()); err != nil && firstErr == nil {
-			firstErr = err
+	// An Acquire waiting for a connection has the turn, and nothing to release.
+	if idle {
+		return nil
+	}
+
+	ctx := context.Background()
+	if err := l.enter(ctx); err != nil {
+		return err
+	}
+	defer l.leave(ctx)
+
+	for _, h := range l.outstanding {
+		if lost, err := l.unlock(ctx, h); err != nil {
+			// Everything on this connection is being released, so ending its session
+			// does the rest.
+			if !lost {
+				l.dropSession(err)
+			}
+			return err
 		}
 	}
-	return firstErr
+
+	return nil
 }
 
 // Shutdown is Close under the name a do container calls, and it
@@ -244,13 +245,13 @@ func (l *Locker) Shutdown(ctx context.Context) error {
 	return l.closing.Do(ctx, l.Close)
 }
 
-// release runs the unlock SQL on the dedicated conn and returns it to the pool.
-// It removes the handle from the Locker's outstanding map.
+// release runs the unlock SQL on the session and removes the handle from the
+// Locker's outstanding map.
 //
-// It reports its outcome to the circuit breaker but never asks it for permission.
-// An advisory lock has no server-side expiry, so a release refused by an open
-// breaker would pin the lock and its pooled conn until Close. An unlock that fails
-// discards the conn, which frees both.
+// It reports its outcome to the circuit breaker but never asks it for permission,
+// and it does not give up when ctx is done. An advisory lock has no server-side
+// expiry, so a release that was refused or abandoned would leave the lock held
+// until Close.
 func (l *Locker) release(ctx context.Context, h *lock) error {
 	ctx, op := l.o11y.Begin(ctx,
 		observability.WithValue(keys.LockKeyKey, h.key),
@@ -260,39 +261,45 @@ func (l *Locker) release(ctx context.Context, h *lock) error {
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 
-	l.mu.Lock()
-	if _, ok := l.outstanding[h.token]; !ok {
-		l.mu.Unlock()
+	if !l.holds(h) {
 		return distributedlock.ErrLockNotHeld
 	}
-	delete(l.outstanding, h.token)
-	l.mu.Unlock()
+
+	if err := l.enter(context.WithoutCancel(ctx)); err != nil {
+		return op.Error(err, "waiting for the postgres lock session")
+	}
+	defer l.leave(ctx)
+
+	// The session may have been lost while this waited.
+	if !l.holds(h) {
+		return distributedlock.ErrLockNotHeld
+	}
 
 	// If the TTL has already elapsed the caller no longer owns the lock, but the
-	// underlying advisory lock/conn is still pinned — free it so it isn't leaked,
-	// then report the lock as no longer held per the Lock contract.
-	if h.expired() {
-		if err := h.releaseLocked(ctx); err != nil {
-			l.errCounter.Add(ctx, 1)
-			circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
-			return op.Error(err, "releasing expired postgres advisory lock")
-		}
-		l.circuitBreaker.Succeeded()
-		return distributedlock.ErrLockNotHeld
-	}
+	// underlying advisory lock is still held: free it, then report the lock as no
+	// longer held per the Lock contract.
+	expired := h.expired()
 
-	if err := h.releaseLocked(ctx); err != nil {
+	lost, err := l.unlock(ctx, h)
+	circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
+	if err != nil {
 		l.errCounter.Add(ctx, 1)
-		circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
+		if lost {
+			op.Acknowledge(err, "releasing postgres advisory lock on a lost session")
+			return distributedlock.ErrLockNotHeld
+		}
 		return op.Error(err, "releasing postgres advisory lock")
 	}
 
+	if expired {
+		return distributedlock.ErrLockNotHeld
+	}
+
 	l.releaseCounter.Add(ctx, 1)
-	l.circuitBreaker.Succeeded()
 	return nil
 }
 
-// refresh validates that the underlying conn is still alive. Postgres advisory
+// refresh validates that the session is still alive. Postgres advisory
 // locks have no native TTL; refreshing is purely a liveness check that lets the
 // caller bump their local TTL bookkeeping.
 func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error {
@@ -312,33 +319,40 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 
 	defer op.Time(ctx, nil, l.latencyHist)()
 
-	l.mu.Lock()
-	_, stillHeld := l.outstanding[h.token]
-	l.mu.Unlock()
-	if !stillHeld {
+	if !l.holds(h) {
 		// Hands the call back: postgres was never asked.
 		l.circuitBreaker.Succeeded()
 		return distributedlock.ErrLockNotHeld
 	}
 
-	// A lock whose TTL has elapsed can no longer be refreshed. Drop it from the
-	// outstanding set and free the pinned advisory lock/conn, then report it as no
-	// longer held so the caller reacquires rather than assuming continued ownership.
+	// A caller that gives up waiting has not lost its lock, so this is not
+	// ErrLockNotHeld.
+	if err := l.enter(ctx); err != nil {
+		l.errCounter.Add(ctx, 1)
+		circuitbreaking.Report(l.circuitBreaker, err)
+		return op.Error(err, "waiting for the postgres lock session")
+	}
+	defer l.leave(ctx)
+
+	// The session may have been lost while this waited.
+	if !l.holds(h) {
+		l.circuitBreaker.Succeeded()
+		return distributedlock.ErrLockNotHeld
+	}
+
+	// A lock whose TTL has elapsed can no longer be refreshed. Free the advisory
+	// lock, then report it as no longer held so the caller reacquires rather than
+	// assuming continued ownership.
 	if h.expired() {
-		l.mu.Lock()
-		delete(l.outstanding, h.token)
-		l.mu.Unlock()
-		err := h.releaseLocked(ctx)
+		_, err := l.unlock(ctx, h)
 		circuitbreaking.Report(l.circuitBreaker, err, isUnlockNotHeld)
 		if err != nil {
-			observability.AcknowledgeError(err, l.o11y.Logger(), nil, "releasing expired postgres advisory lock during refresh")
+			op.Acknowledge(err, "releasing expired postgres advisory lock during refresh")
 		}
 		return distributedlock.ErrLockNotHeld
 	}
 
-	// SELECT 1 verifies the conn is alive without altering server state.
-	var one int
-	if err := h.conn.QueryRowContext(ctx, queryPing).Scan(&one); err != nil {
+	if err := l.checkAlive(ctx); err != nil {
 		l.errCounter.Add(ctx, 1)
 		circuitbreaking.Report(l.circuitBreaker, err)
 		return distributedlock.ErrLockNotHeld
@@ -349,13 +363,12 @@ func (l *Locker) refresh(ctx context.Context, h *lock, ttl time.Duration) error 
 	return nil
 }
 
-// lock is the postgres-backed Lock handle. Each handle owns a dedicated *sql.Conn.
+// lock is the postgres-backed Lock handle. The lock itself is on its Locker's
+// session, which every other handle from that Locker shares.
 type lock struct {
 	locker    *Locker
-	conn      *sql.Conn
 	expiresAt time.Time
 	key       string
-	token     string
 	fence     uint64
 	lockID    int64
 	ttl       time.Duration
@@ -390,55 +403,6 @@ func (l *lock) Refresh(ctx context.Context, ttl time.Duration) error {
 	}
 	l.ttl = ttl
 	l.expiresAt = time.Now().Add(ttl)
-	return nil
-}
-
-// releaseLocked runs the unlock SQL and returns the conn to the pool. It does not
-// touch the Locker's outstanding map — the caller must do that under the Locker
-// mutex before calling this method.
-func (l *lock) releaseLocked(ctx context.Context) (err error) {
-	defer func() {
-		if err != nil {
-			// The unlock did not complete (e.g. an already-canceled ctx makes database/sql
-			// return without touching the wire), so this session may still hold the advisory
-			// lock. Returning the conn healthy to the pool would leak the lock until the conn
-			// ages out. Force the driver to discard the connection instead: closing the
-			// physical connection ends the Postgres session and releases all locks it held.
-			if discardErr := discardConn(l.conn); discardErr != nil {
-				observability.AcknowledgeError(discardErr, l.locker.o11y.Logger(), nil, "discarding postgres conn after failed unlock")
-			}
-			return
-		}
-
-		if closeErr := l.conn.Close(); closeErr != nil {
-			observability.AcknowledgeError(closeErr, l.locker.o11y.Logger(), nil, "returning postgres conn to pool")
-		}
-	}()
-
-	var unlocked bool
-	if err = l.conn.QueryRowContext(ctx, queryReleaseSession, l.lockID).Scan(&unlocked); err != nil {
-		return platformerrors.Wrap(err, "calling pg_advisory_unlock")
-	}
-
-	if !unlocked {
-		// pg_advisory_unlock returns false when the current session did not hold the
-		// advisory lock. We believed we held it (it was in the outstanding set), so this
-		// is a real inconsistency — surface it rather than reporting a clean release. The
-		// deferred handler will discard the suspect connection.
-		err = errUnlockNotHeld
-		return err
-	}
-
-	return nil
-}
-
-// discardConn closes conn's physical connection rather than returning it to the
-// pool, which ends its session and frees every lock the session holds.
-func discardConn(conn *sql.Conn) error {
-	if err := conn.Raw(func(any) error { return driver.ErrBadConn }); err != nil && !stderrors.Is(err, driver.ErrBadConn) {
-		return err
-	}
-
 	return nil
 }
 

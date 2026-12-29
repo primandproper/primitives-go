@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,13 +105,59 @@ func TestScheduler_Postgres_Container(T *testing.T) {
 
 		runTwice(T, locker)
 
-		// The claims outlive the scheduler, and give their connections back
+		// The claims outlive the scheduler on one connection, and give it back
 		// without the locker being closed.
-		test.Positive(T, pg.DB.Stats().InUse)
+		test.EqOp(T, 1, pg.DB.Stats().InUse)
 		must.Wait(T, wait.InitialSuccess(
 			wait.BoolFunc(func() bool { return pg.DB.Stats().InUse == 0 }),
 			wait.Timeout(waitFor),
 			wait.Gap(50*time.Millisecond),
 		))
 	}, pgtest.WithMaxOpenConns(16))
+}
+
+// TestScheduler_Postgres_SharedPool_Container runs a job whose outstanding claims
+// far outnumber the pool that the locker shares with the application.
+func TestScheduler_Postgres_SharedPool_Container(T *testing.T) {
+	T.Parallel()
+
+	const (
+		poolSize = 7
+		interval = 250 * time.Millisecond
+		runFor   = 5 * time.Second
+	)
+
+	pgtest.Run(T, func(ctx context.Context, pg *pgtest.Instance) {
+		locker, err := pglock.NewPostgresLocker(&pglock.Config{}, &rawClient{db: pg.DB}, cbnoop.NewCircuitBreaker())
+		must.NoError(T, err)
+		T.Cleanup(func() { _ = locker.Close() })
+
+		scheduler, err := jobs.NewScheduler(ctx, &jobs.SchedulerConfig{}, locker)
+		must.NoError(T, err)
+
+		var runs atomic.Int64
+		must.NoError(T, scheduler.Register(jobs.Job{
+			Name:     "frequent",
+			Interval: interval,
+			Run: func(context.Context) error {
+				runs.Add(1)
+
+				return nil
+			},
+		}))
+
+		go scheduler.Run()
+
+		for started := time.Now(); time.Since(started) < runFor; time.Sleep(50 * time.Millisecond) {
+			queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, err = pg.DB.ExecContext(queryCtx, "SELECT 1")
+			cancel()
+			must.NoError(T, err)
+		}
+
+		// No claim has lapsed yet: the default lease is a minute.
+		test.Greater(T, int64(poolSize), runs.Load())
+		test.EqOp(T, 1, pg.DB.Stats().InUse)
+		must.NoError(T, scheduler.Close(context.Background()))
+	}, pgtest.WithMaxOpenConns(poolSize))
 }

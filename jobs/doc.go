@@ -305,25 +305,17 @@ RunOnStart run that outlasts the claim as well is counted in
 jobs_scheduler_leases_expired and logged at error level, because by then a
 replica that was late to the slot could have started the same job.
 
-Claims are not free on the postgres locker. Each pins one pooled connection until
-it lapses, on the replica that made it:
+On the postgres locker all of a replica's claims share one pooled connection,
+however many there are, so the locker can use the application's own database
+client. The connection is taken for the first claim and given back when the last
+one lapses. It is still one of the pool's: if the application keeps every
+connection busy, the locker waits for one, five seconds by default, and then
+reports the lock as contended, so the tick is counted in jobs_scheduler_skipped
+although no replica may have run the slot.
 
-  - An interval job holds at least one in steady state, and two while its claims
-    overlap by the margin. A frequent one holds about LeaseTTL divided by the
-    interval, rounded up: a ten-second job on the default lease holds six or
-    seven, which is the whole of a default-sized pool.
-  - A calendar job holds one for about a minute after each fire time it wins. With
-    RunOnStart it also holds one from startup until the next fire time.
-
-A full pool does not look like a failure. The locker waits for a connection, five
-seconds by default, and then reports the lock as contended, so the tick is counted
-in jobs_scheduler_skipped although no replica may have run the slot. The sign of it
-is skips that keep coming while the fleet's jobs_scheduler_runs falls short of one
-per slot. Give the locker a database client of its own, sized for this, and set
-LeaseTTL on jobs more frequent than a minute.
-
-The postgres locker's claims also end with the process, or when its Locker closes,
-so a slot can be run again by another replica after a restart.
+The postgres locker's claims also end with the process, when its Locker closes, or
+if that connection is lost, which ends all of the replica's claims at once. A slot
+can then be run again by another replica that has yet to reach it.
 
 Ticks are not queued. A job that overruns fires again as soon as it finishes
 rather than accumulating a backlog it can never work off; the overrun is
