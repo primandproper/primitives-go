@@ -18,8 +18,6 @@ import (
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type mockGCPClient struct {
@@ -41,10 +39,10 @@ func (m *mockSSMClient) GetParameter(_ context.Context, _ string) (string, error
 }
 
 type mockKubernetesClient struct {
-	secret *corev1.Secret
+	secret map[string][]byte
 }
 
-func (m *mockKubernetesClient) Get(_ context.Context, _ string, _ metav1.GetOptions) (*corev1.Secret, error) {
+func (m *mockKubernetesClient) GetSecret(_ context.Context, _ string) (map[string][]byte, error) {
 	return m.secret, nil
 }
 
@@ -217,10 +215,8 @@ func TestConfig_NewSecretSource(T *testing.T) {
 			Provider:   ProviderKubernetes,
 			Kubernetes: &kubernetes.Config{Namespace: "default"},
 			KubernetesClient: &mockKubernetesClient{
-				secret: &corev1.Secret{
-					Data: map[string][]byte{
-						"password": []byte("k8s-secret-value"),
-					},
+				secret: map[string][]byte{
+					"password": []byte("k8s-secret-value"),
 				},
 			},
 		}
@@ -361,7 +357,7 @@ func TestConfig_NewSecretSource(T *testing.T) {
 		cfg := &Config{
 			Provider:         ProviderKubernetes,
 			Kubernetes:       &kubernetes.Config{Namespace: "default"},
-			KubernetesClient: &mockKubernetesClient{secret: &corev1.Secret{}},
+			KubernetesClient: &mockKubernetesClient{secret: map[string][]byte{}},
 		}
 		source, err := NewSecretSource(context.Background(), cfg, WithMetricsProvider(mp))
 		must.Error(t, err)
