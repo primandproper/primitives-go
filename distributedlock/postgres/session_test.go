@@ -194,6 +194,86 @@ func TestLocker_Session_Unit(T *testing.T) {
 		})
 	})
 
+	T.Run("a stalled statement does not use up the wait for a new connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, mock := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			l := newTestLocker(t, client)
+
+			// sqlmock refuses to reconnect once its last connection has closed.
+			spare, err := client.db.Conn(t.Context())
+			must.NoError(t, err)
+			defer func() { _ = spare.Close() }()
+
+			expectAcquire(mock, "k")
+			expectPing(mock).WillDelayFor(time.Hour)
+			expectAcquire(mock, "k")
+
+			mustAcquire(t, l, "k")
+
+			start := time.Now()
+			mustAcquire(t, l, "k")
+			test.EqOp(t, statementTimeout, time.Since(start))
+			must.NoError(t, mock.ExpectationsWereMet())
+		})
+	})
+
+	T.Run("a stalled check after a failed statement does not use up the wait either", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, mock := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			l := newTestLocker(t, client)
+
+			// sqlmock refuses to reconnect once its last connection has closed.
+			spare, err := client.db.Conn(t.Context())
+			must.NoError(t, err)
+			defer func() { _ = spare.Close() }()
+
+			expectAcquire(mock, "held")
+			expectAcquire(mock, "k").WillReturnError(errors.New("connection reset"))
+			expectPing(mock).WillDelayFor(time.Hour)
+			expectAcquire(mock, "k")
+
+			mustAcquire(t, l, "held")
+
+			start := time.Now()
+			mustAcquire(t, l, "k")
+			test.EqOp(t, statementTimeout, time.Since(start))
+			must.NoError(t, mock.ExpectationsWereMet())
+		})
+	})
+
+	T.Run("time spent waiting for a turn still counts after a stalled statement", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, mock := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			l, err := NewPostgresLocker(&Config{}, client, cbnoop.NewCircuitBreaker())
+			must.NoError(t, err)
+
+			expectAcquire(mock, "k")
+			expectPing(mock).WillDelayFor(time.Hour)
+
+			mustAcquire(t, l, "k")
+
+			// The pool has no room for a replacement once the locker's connection dies.
+			busy, err := client.db.Conn(t.Context())
+			must.NoError(t, err)
+			defer func() { _ = busy.Close() }()
+			client.db.SetMaxOpenConns(1)
+
+			must.NoError(t, l.enter(t.Context()))
+			time.AfterFunc(3*time.Second, func() { l.leave(t.Context()) })
+
+			start := time.Now()
+			_, err = l.Acquire(t.Context(), "k", time.Minute)
+			must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+			test.EqOp(t, DefaultConnWaitTimeout+statementTimeout, time.Since(start))
+		})
+	})
+
 	T.Run("a refresh returns when its context ends, and the lock is kept", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {

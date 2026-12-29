@@ -172,15 +172,16 @@ func (l *Locker) Acquire(ctx context.Context, key string, ttl time.Duration) (di
 
 	// Whoever has the turn may be waiting on a saturated pool, so the wait for it and
 	// the wait for a connection share one bound.
-	waitCtx, cancel := l.withConnWait(ctx)
+	waitCtx, cancel := l.withConnWait(ctx, 0)
 	defer cancel()
 
+	start := time.Now()
 	if err := l.enter(waitCtx); err != nil {
 		return nil, fail(l.connWaitErr(ctx, err))
 	}
 	defer l.leave(ctx)
 
-	fence, err := l.tryLock(ctx, waitCtx, lockID)
+	fence, err := l.tryLock(ctx, time.Since(start), lockID)
 	if err != nil {
 		return nil, fail(err)
 	}
