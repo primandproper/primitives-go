@@ -21,8 +21,8 @@ type Config struct {
 	// Postgres cluster do not collide on the same advisory-lock id space.
 	Namespace int32 `env:"NAMESPACE" json:"namespace,omitempty" yaml:"namespace,omitempty"`
 
-	// ConnWaitTimeout bounds how long Acquire will wait for a connection: for its
-	// turn on the one this Locker already holds, and for one from the write pool
+	// ConnWaitTimeout bounds how long in all Acquire will wait for a connection: for
+	// its turn on the one this Locker already holds, and for one from the write pool
 	// when it holds none. A saturated pool would otherwise make Acquire block
 	// indefinitely in database/sql's Conn(). When the wait is exceeded, Acquire
 	// returns distributedlock.ErrLockNotAcquired instead of blocking. Zero uses

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
@@ -168,6 +169,81 @@ func TestLocker_Session_Unit(T *testing.T) {
 
 		l.leave(t.Context())
 		must.NoError(t, h.Refresh(t.Context(), time.Minute))
+	})
+
+	T.Run("both waits for a connection share one bound", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, _ := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			client.db.SetMaxOpenConns(1)
+			l, err := NewPostgresLocker(&Config{ConnWaitTimeout: config.Duration(5 * time.Second)}, client, cbnoop.NewCircuitBreaker())
+			must.NoError(t, err)
+
+			busy, err := client.db.Conn(t.Context())
+			must.NoError(t, err)
+			defer func() { _ = busy.Close() }()
+
+			must.NoError(t, l.enter(t.Context()))
+			time.AfterFunc(3*time.Second, func() { l.leave(t.Context()) })
+
+			start := time.Now()
+			_, err = l.Acquire(t.Context(), "k", time.Minute)
+			must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+			test.EqOp(t, 5*time.Second, time.Since(start))
+		})
+	})
+
+	T.Run("a refresh returns when its context ends, and the lock is kept", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, mock := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			l := newTestLocker(t, client)
+
+			expectAcquire(mock, "k")
+			expectPing(mock).WillDelayFor(4 * time.Second)
+			expectPing(mock)
+			expectUnlock(mock, "k")
+
+			h := mustAcquire(t, l, "k")
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			start := time.Now()
+			err := h.Refresh(ctx, time.Minute)
+			must.ErrorIs(t, err, context.DeadlineExceeded)
+			must.False(t, errors.Is(err, distributedlock.ErrLockNotHeld))
+			test.EqOp(t, time.Second, time.Since(start))
+
+			// The abandoned check keeps its turn, so this one waits for it.
+			must.NoError(t, h.Refresh(t.Context(), time.Minute))
+			test.EqOp(t, 4*time.Second, time.Since(start))
+			must.NoError(t, h.Release(t.Context()))
+			must.NoError(t, mock.ExpectationsWereMet())
+		})
+	})
+
+	T.Run("an abandoned refresh that finds the session dead drops the lock", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			client, mock := buildSqlmockClient(t)
+			defer func() { _ = client.Close() }()
+			l := newTestLocker(t, client)
+
+			expectAcquire(mock, "k")
+			expectPing(mock).WillDelayFor(time.Hour)
+
+			h := mustAcquire(t, l, "k")
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			must.ErrorIs(t, h.Refresh(ctx, time.Minute), context.DeadlineExceeded)
+			must.ErrorIs(t, h.Refresh(t.Context(), time.Minute), distributedlock.ErrLockNotHeld)
+			test.EqOp(t, 0, client.db.Stats().OpenConnections)
+		})
 	})
 }
 

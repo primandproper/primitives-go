@@ -43,9 +43,10 @@
 // the lock. Refresh is how a holder finds out.
 //
 // Canceling the context given to Acquire, Refresh or Release ends a wait for the
-// connection, except in Release, but not a statement already sent, which has a
+// connection, except in Release, but never a statement already sent, which has a
 // deadline of its own. Canceling the statement would close the connection and drop
-// every other lock on it.
+// every other lock on it. Acquire and Release wait for theirs to finish. Refresh
+// returns its context's error, which does not mean that the lock was lost.
 //
 // Release is always attempted, even while the circuit breaker is open or when its
 // context is done: with no server-side expiry, a refused release would leave the

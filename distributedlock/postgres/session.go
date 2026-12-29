@@ -94,12 +94,9 @@ func (l *Locker) connWaitErr(ctx context.Context, err error) error {
 	return platformerrors.Wrap(err, "reserving postgres conn")
 }
 
-// connect reserves a connection for a new session. The caller has the turn, and
-// there is no current session.
-func (l *Locker) connect(ctx context.Context) error {
-	waitCtx, cancel := l.withConnWait(ctx)
-	defer cancel()
-
+// connect reserves a connection for a new session, waiting until waitCtx is done.
+// The caller has the turn, and there is no current session.
+func (l *Locker) connect(ctx, waitCtx context.Context) error {
 	conn, err := l.writeDB.Conn(waitCtx)
 	if err != nil {
 		return l.connWaitErr(ctx, err)
@@ -111,15 +108,16 @@ func (l *Locker) connect(ctx context.Context) error {
 }
 
 // tryLock takes lockID on the session, connecting first if there is none, and
-// returns the fencing token. The caller has the turn.
+// returns the fencing token. waitCtx is ctx bounded by the connection wait. The
+// caller has the turn.
 //
 // A session that turns out to be dead is replaced once: the locks it held are
 // already gone, and this acquisition does not depend on them.
-func (l *Locker) tryLock(ctx context.Context, lockID int64) (uint64, error) {
+func (l *Locker) tryLock(ctx, waitCtx context.Context, lockID int64) (uint64, error) {
 	for {
 		reused := l.session != nil
 		if !reused {
-			if err := l.connect(ctx); err != nil {
+			if err := l.connect(ctx, waitCtx); err != nil {
 				return 0, err
 			}
 		}
