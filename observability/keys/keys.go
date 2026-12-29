@@ -64,10 +64,23 @@ const (
 	ResponseHeadersKey = "response.headers"
 	// ReasonKey is the standard key for referring to a reason for a change.
 	ReasonKey = "reason"
-	// URLQueryKey is the standard key for referring to a URL query.
-	URLQueryKey = "url.query"
+	// URLQueryKeysKey is the standard key for a URL query's sorted parameter
+	// names. There is no key for the query's values, on purpose: they are
+	// where credentials travel.
+	URLQueryKeysKey = "url.query_keys"
 	// SearchQueryKey is the standard key for referring to a search query parameter value.
+	// Nothing in this module records under it: people search for names and email
+	// addresses. Use SearchQueryLengthKey for text a user typed.
 	SearchQueryKey = "search_query"
+	// SearchQueryLengthKey is the standard key for the length, in bytes, of a search query.
+	SearchQueryLengthKey = "search_query.length"
+	// NotificationTitleLengthKey is the standard key for the length, in bytes, of a
+	// notification's title. There is no key for the title itself, on purpose: it is
+	// often text a user wrote.
+	NotificationTitleLengthKey = "notification.title_length"
+	// SearchFilterShapeKey is the standard key for the fields and operators of a search
+	// filter, without the values it compares them with.
+	SearchFilterShapeKey = "search_filter.shape"
 	// UserAgentOSKey is the standard key for referring to a user agent's OS.
 	UserAgentOSKey = "os"
 	// UserAgentBotKey is the standard key for referring to a user agent's bot status.

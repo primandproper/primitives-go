@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/sms"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 const (
@@ -63,6 +63,10 @@ const (
 const (
 	// codeInvalidRecipient is "Invalid 'To' Phone Number".
 	codeInvalidRecipient = 21211
+	// codeNotMobileRecipient is "'To' number is not a valid mobile number" — a
+	// landline, usually. The number may be well formed, but the remedy is the one
+	// codeInvalidRecipient has: ask for a different number.
+	codeNotMobileRecipient = 21614
 	// codeUnverifiedRecipient is Twilio's "the number is unverified; trial
 	// accounts may only send messages to verified numbers".
 	codeUnverifiedRecipient = 21608
@@ -135,7 +139,7 @@ func NewSender(cfg *Config, client *http.Client, opts ...Option) (*Sender, error
 		return nil, ErrEmptyAccountSID
 	}
 
-	if strings.TrimSpace(cfg.AuthToken) == "" {
+	if strings.TrimSpace(cfg.AuthToken.Reveal()) == "" {
 		return nil, ErrEmptyAuthToken
 	}
 
@@ -166,7 +170,7 @@ func NewSender(cfg *Config, client *http.Client, opts ...Option) (*Sender, error
 		client:      client,
 		messagesURL: messagesURL,
 		accountSID:  accountSID,
-		authToken:   cfg.AuthToken,
+		authToken:   cfg.AuthToken.Reveal(),
 	}, nil
 }
 
@@ -178,7 +182,7 @@ func NewSender(cfg *Config, client *http.Client, opts ...Option) (*Sender, error
 // untouched, which is what makes an accented Spanish reminder arrive as one
 // wrote it.
 //
-// The three refusals Twilio makes about the message rather than about itself
+// The refusals Twilio makes about the message rather than about itself
 // come back as sms.ErrRecipientOptedOut, sms.ErrInvalidRecipient, and
 // sms.ErrUnverifiedRecipient, matchable with errors.Is through the wrapping.
 func (s *Sender) SendSMS(ctx context.Context, details *sms.OutboundSMS) (_ *sms.Receipt, err error) {
@@ -321,7 +325,7 @@ func sentinelForCode(code int) error {
 	switch code {
 	case codeRecipientOptedOut:
 		return sms.ErrRecipientOptedOut
-	case codeInvalidRecipient:
+	case codeInvalidRecipient, codeNotMobileRecipient:
 		return sms.ErrInvalidRecipient
 	case codeUnverifiedRecipient:
 		return sms.ErrUnverifiedRecipient

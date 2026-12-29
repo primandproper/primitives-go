@@ -3,6 +3,8 @@ package stripe
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -15,8 +17,8 @@ type (
 	// and WebhookSecret is what verifies what Stripe sends back. Naming neither
 	// configures nothing, and is the one combination validation refuses.
 	Config struct {
-		APIKey        string `env:"API_KEY"        json:"apiKey,omitempty"        yaml:"apiKey,omitempty"`
-		WebhookSecret string `env:"WEBHOOK_SECRET" json:"webhookSecret,omitempty" yaml:"webhookSecret,omitempty"`
+		APIKey        config.Secret `env:"API_KEY"        json:"apiKey,omitzero"        yaml:"apiKey,omitempty"`
+		WebhookSecret config.Secret `env:"WEBHOOK_SECRET" json:"webhookSecret,omitzero" yaml:"webhookSecret,omitempty"`
 	}
 )
 

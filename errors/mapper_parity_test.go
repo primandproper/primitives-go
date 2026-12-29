@@ -1,19 +1,21 @@
 package errors_test
 
 import (
+	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	"github.com/primandproper/primitives-go/v2/database"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	grpcerrors "github.com/primandproper/primitives-go/v2/errors/grpc"
-	httperrors "github.com/primandproper/primitives-go/v2/errors/http"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	grpcerrors "github.com/primandproper/primitives-go/v3/errors/grpc"
+	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/sms"
 
 	"github.com/shoenig/test"
 	"google.golang.org/grpc/codes"
@@ -40,6 +42,7 @@ import (
 var mappedSentinels = []error{
 	database.ErrUserAlreadyExists,
 	circuitbreaking.ErrCircuitBroken,
+	encoding.ErrUnsupportedContentType,
 	platformerrors.ErrPermissionDenied,
 	platformerrors.ErrResourceInUse,
 	platformerrors.ErrQuotaExhausted,
@@ -103,6 +106,32 @@ func TestPlatformMappers_wrappedSentinelsStillMap(T *testing.T) {
 
 			_, grpcOK := grpcerrors.PlatformMapper.Map(wrapped)
 			test.True(t, grpcOK)
+		})
+	}
+}
+
+// Context errors belong to neither PlatformMapper, because they are matched after
+// the registered mappers, so their parity is asserted through the entry points.
+func TestContextErrors_mapOnBothTransports(T *testing.T) {
+	T.Parallel()
+
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded} {
+		T.Run(sentinel.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			for _, err := range []error{sentinel, platformerrors.Wrap(sentinel, "doing the thing")} {
+				_, _, httpOK := httperrors.PlatformMapper.Map(err)
+				test.False(t, httpOK)
+
+				_, grpcOK := grpcerrors.PlatformMapper.Map(err)
+				test.False(t, grpcOK)
+
+				code, msg := httperrors.ToAPIError(err)
+				test.NotEqOp(t, httperrors.ErrNothingSpecific, code)
+				test.NotEqOp(t, "", msg)
+
+				test.NotEqOp(t, codes.Unknown, grpcerrors.MapToGRPC(err, codes.Unknown))
+			}
 		})
 	}
 }

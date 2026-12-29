@@ -2,7 +2,8 @@ package otelgrpc
 
 import (
 	"context"
-	"time"
+
+	"github.com/primandproper/primitives-go/v3/internal/duration"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -11,9 +12,9 @@ type (
 	Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		CollectorEndpoint string        `env:"ENDPOINT_URL" json:"endpointURL,omitempty" yaml:"endpointURL,omitempty"`
-		Insecure          bool          `env:"INSECURE"     json:"insecure,omitempty"    yaml:"insecure,omitempty"`
-		Timeout           time.Duration `env:"TIMEOUT"      json:"timeout,omitempty"     yaml:"timeout,omitempty"`
+		CollectorEndpoint string            `env:"ENDPOINT_URL" json:"endpointURL,omitempty" yaml:"endpointURL,omitempty"`
+		Insecure          bool              `env:"INSECURE"     json:"insecure,omitempty"    yaml:"insecure,omitempty"`
+		Timeout           duration.Duration `env:"TIMEOUT"      json:"timeout,omitempty"     yaml:"timeout,omitempty"`
 	}
 )
 

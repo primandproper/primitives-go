@@ -1,21 +1,23 @@
 package pubsub
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/messagequeue/internal/mqmetrics"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"cloud.google.com/go/pubsub/v2"
 )
@@ -27,16 +29,23 @@ type (
 		ResumePublish(orderingKey string)
 	}
 
+	// publishResult is what this package needs of a *pubsub.PublishResult.
+	publishResult interface {
+		Ready() <-chan struct{}
+		Get(ctx context.Context) (serverID string, err error)
+	}
+
 	pubSubPublisher struct {
 		o11y        observability.Observer
 		encoder     encoding.ClientEncoder
 		publisher   messagePublisher
 		instruments *mqmetrics.Publisher
+		evict       func()
 	}
 )
 
 // buildPubSubPublisher provides a Pub/Sub-backed pubSubPublisher.
-func buildPubSubPublisher(logger logging.Logger, pubsubClient *pubsub.Publisher, tracerProvider tracing.Provider, metricsProvider metrics.Provider, topic string) (*pubSubPublisher, error) {
+func buildPubSubPublisher(logger logging.Logger, pubsubClient *pubsub.Publisher, tracerProvider tracing.Provider, metricsProvider metrics.Provider, topic string, evict func()) (*pubSubPublisher, error) {
 	instruments, err := mqmetrics.NewPublisher(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -47,13 +56,16 @@ func buildPubSubPublisher(logger logging.Logger, pubsubClient *pubsub.Publisher,
 		o11y:        observability.NewObserverWithValues(fmt.Sprintf("%s_publisher", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
 		publisher:   pubsubClient,
 		instruments: instruments,
+		evict:       evict,
 	}, nil
 }
 
 var _ messagequeue.Publisher = (*pubSubPublisher)(nil)
 
-// Stop calls Stop on the topic.
+// Stop sends what is still queued, stops the publisher, and releases the topic.
 func (p *pubSubPublisher) Stop() {
+	// Evicted first, so nobody is handed a publisher that is stopping.
+	p.evict()
 	p.publisher.Stop()
 }
 
@@ -65,17 +77,26 @@ var _ messagequeue.PublisherProvider = (*PublisherProvider)(nil)
 // broker shares.
 type PublisherProvider struct {
 	logger            logging.Logger
-	publisherCache    map[string]messagequeue.Publisher
-	pubsubClient      *pubsub.Client
 	tracerProvider    tracing.Provider
 	metricsProvider   metrics.Provider
+	publisherCache    map[string]messagequeue.Publisher
+	pubsubClient      *pubsub.Client
 	projectID         string
+	closing           teardown.Once
 	publisherCacheHat sync.RWMutex
 }
 
-// NewPubSubPublisherProvider returns a PublisherProvider for a given address.
-func NewPubSubPublisherProvider(client *pubsub.Client, projectID string, opts ...Option) *PublisherProvider {
+// NewPubSubPublisherProvider returns a PublisherProvider for the project cfg
+// names, which also qualifies short topic names. It builds the Pub/Sub client
+// the provider publishes through, which the provider owns and Close closes; it
+// fails if cfg does not validate or the client cannot be built.
+func NewPubSubPublisherProvider(ctx context.Context, cfg Config, opts ...Option) (*PublisherProvider, error) {
 	o := newOptions(opts)
+
+	client, err := newClient(ctx, cfg, o)
+	if err != nil {
+		return nil, err
+	}
 
 	return &PublisherProvider{
 		logger:          logging.EnsureLogger(o.logger),
@@ -83,18 +104,26 @@ func NewPubSubPublisherProvider(client *pubsub.Client, projectID string, opts ..
 		publisherCache:  map[string]messagequeue.Publisher{},
 		tracerProvider:  o.tracerProvider,
 		metricsProvider: o.metricsProvider,
-		projectID:       projectID,
-	}
+		projectID:       cfg.ProjectID,
+	}, nil
 }
 
 // Ping is a no-op for GCP Pub/Sub (managed service).
 func (p *PublisherProvider) Ping(context.Context) error { return nil }
 
-// Close closes the connection topic.
+// Close closes the Pub/Sub client the provider built. Every publisher it
+// returned publishes through that client, so none of them can publish
+// afterwards.
 func (p *PublisherProvider) Close() {
-	if err := p.pubsubClient.Close(); err != nil {
+	if err := p.Shutdown(context.Background()); err != nil {
 		p.logger.Error("closing pubsub connection", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *PublisherProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, p.pubsubClient.Close)
 }
 
 // qualifyTopicName ensures the topic name is fully qualified (projects/{project}/topics/{topic}).
@@ -132,7 +161,14 @@ func (p *PublisherProvider) NewPublisher(ctx context.Context, topicName string) 
 	// exactly as it does with ordering off.
 	publisher.EnableMessageOrdering = true
 
-	pub, err := buildPubSubPublisher(logger, publisher, p.tracerProvider, p.metricsProvider, qualifiedName)
+	var (
+		pub *pubSubPublisher
+		err error
+	)
+
+	pub, err = buildPubSubPublisher(logger, publisher, p.tracerProvider, p.metricsProvider, qualifiedName, func() {
+		topics.Evict[messagequeue.Publisher](&p.publisherCacheHat, p.publisherCache, qualifiedName, pub)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +178,8 @@ func (p *PublisherProvider) NewPublisher(ctx context.Context, topicName string) 
 }
 
 // Publish publishes a message to the topic and blocks until the server has
-// assigned it an ID.
+// assigned it an ID, or until ctx is done. In the second case the client still
+// holds the message, and may yet send it.
 //
 // messagequeue.WithOrderingKey becomes the message's OrderingKey. Pub/Sub then
 // holds the key's messages to the order they were published, provided the
@@ -157,24 +194,28 @@ func (p *pubSubPublisher) Publish(ctx context.Context, data any, opts ...message
 
 	o := messagequeue.NewPublishOptions(opts...)
 
-	var b bytes.Buffer
-	if err := p.encoder.Encode(ctx, &b, data); err != nil {
+	body, err := publishing.Body(ctx, p.encoder, data)
+	if err != nil {
 		p.instruments.Failed(ctx)
 		return observability.PrepareError(err, op.Span(), "encoding topic message")
 	}
 
-	op.Set(keys.LengthKey, b.Len())
+	op.Set(keys.LengthKey, len(body))
 
-	msg := &pubsub.Message{Data: b.Bytes(), OrderingKey: o.OrderingKey}
+	msg := &pubsub.Message{
+		Data:        body,
+		Attributes:  publishing.Attributes(ctx, o.Attributes),
+		OrderingKey: o.OrderingKey,
+	}
 	if o.OrderingKey != "" {
 		op.SpanOnly(messagequeue.OrderingKeyAttribute, o.OrderingKey)
 	}
 
 	result := p.publisher.Publish(ctx, msg)
 
-	<-result.Ready()
-
-	// The Get method blocks until a server-generated ID or an error is returned for the published message.
+	// Get blocks until the server has assigned an ID, the publish has failed, or
+	// ctx is done. The client gives a publish 60 seconds whatever ctx says, so
+	// waiting on Ready first would ignore a shorter deadline.
 	serverID, err := result.Get(ctx)
 	if err != nil {
 		// A failed publish on an ordering key pauses that key: the client
@@ -187,7 +228,7 @@ func (p *pubSubPublisher) Publish(ctx context.Context, data any, opts ...message
 		// next — leaving the key paused would turn one transient failure into a
 		// permanently dead key that no error message explains.
 		if o.OrderingKey != "" {
-			p.publisher.ResumePublish(o.OrderingKey)
+			p.resume(ctx, result, o.OrderingKey)
 		}
 
 		p.instruments.Failed(ctx)
@@ -204,6 +245,26 @@ func (p *pubSubPublisher) Publish(ctx context.Context, data any, opts ...message
 	return nil
 }
 
+// resume unpauses key if result's publish failed. A caller that ran out of time
+// leaves a publish still in flight, whose failure would pause the key after
+// Publish had returned, so that one is waited for in the background; the client
+// bounds how long that takes.
+func (p *pubSubPublisher) resume(ctx context.Context, result publishResult, key string) {
+	select {
+	case <-result.Ready():
+		p.publisher.ResumePublish(key)
+	default:
+		go func() {
+			<-result.Ready()
+
+			if _, err := result.Get(context.WithoutCancel(ctx)); err != nil {
+				p.publisher.ResumePublish(key)
+			}
+		}()
+	}
+}
+
+// PublishAsync publishes a message, logging a failure instead of returning it.
 func (p *pubSubPublisher) PublishAsync(ctx context.Context, data any, opts ...messagequeue.PublishOption) {
 	if err := p.Publish(ctx, data, opts...); err != nil {
 		p.o11y.Logger().Error("publishing message", err)

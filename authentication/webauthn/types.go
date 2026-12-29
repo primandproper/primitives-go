@@ -4,7 +4,8 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 )
 
-// The protocol types this package works in, aliased rather than wrapped.
+// The protocol types this package works in, aliased rather than wrapped —
+// except [SessionData], which records something the library's does not.
 //
 // They are aliases — not definitions — so a value crossing this seam is the
 // library's own type and needs no conversion: a [Credential] handed back by
@@ -33,11 +34,6 @@ type (
 	// than against the name.
 	User = gowebauthn.User
 
-	// SessionData is the ceremony state that has to outlive the request that
-	// issued it: the challenge, the user handle, the allowed credentials, and
-	// the deadline. It is what a [SessionStore] stores.
-	SessionData = gowebauthn.SessionData
-
 	// Credential is a registered passkey — the credential ID, the public key,
 	// and the authenticator's sign count. FinishRegistration returns one to
 	// persist; FinishLogin returns the one that was used, whose sign count is
@@ -59,3 +55,35 @@ type (
 	// user verification requirement, the extensions.
 	LoginOption = gowebauthn.LoginOption
 )
+
+// Ceremony names the kind of ceremony a challenge was issued for.
+type Ceremony string
+
+const (
+	// CeremonyRegistration is a ceremony begun by BeginRegistration.
+	CeremonyRegistration Ceremony = "registration"
+	// CeremonyLogin is a ceremony begun by BeginLogin, for a known user.
+	CeremonyLogin Ceremony = "login"
+	// CeremonyDiscoverableLogin is a ceremony begun by BeginDiscoverableLogin,
+	// for a user the credential itself names.
+	CeremonyDiscoverableLogin Ceremony = "discoverable_login"
+)
+
+// SessionData is the ceremony state that has to outlive the request that
+// issued it: the challenge, the user handle, the allowed credentials, the
+// deadline, and the kind of ceremony the challenge was issued for. It is what a
+// [SessionStore] stores.
+//
+// The kind is this package's addition. The library's session does not say which
+// Begin issued it, and without that a challenge issued for a registration can
+// be answered as a login.
+//
+// A store that serializes with msgp has to encode Ceremony itself: the
+// library's generated MarshalMsg and its siblings are promoted through the
+// embedded struct and know nothing of the field beside it. The encodings that
+// work by reflection — JSON, CBOR, gob — carry it as they are.
+type SessionData struct {
+	gowebauthn.SessionData
+
+	Ceremony Ceremony `json:"ceremony"`
+}

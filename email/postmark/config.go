@@ -3,13 +3,15 @@ package postmark
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 type (
 	// Config configures Postmark to send email.
 	Config struct {
-		ServerToken string `env:"SERVER_TOKEN" json:"serverToken,omitempty" yaml:"serverToken,omitempty"`
+		ServerToken config.Secret `env:"SERVER_TOKEN" json:"serverToken,omitzero" yaml:"serverToken,omitempty"`
 		// BaseURL overrides the API base URL (e.g. for testing with httptest).
 		BaseURL string `env:"BASE_URL" json:"baseURL,omitempty" yaml:"baseURL,omitempty"`
 	}

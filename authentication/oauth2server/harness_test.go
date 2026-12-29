@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server/memory"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test/must"
 )
@@ -199,6 +199,26 @@ func (h *harness) registerConfidential() *registration {
 	must.NotEq(h.t, "", out.ClientSecret)
 
 	return out
+}
+
+// seedConfidential puts a client in the store the way a deployment seeds its own
+// first-party ones, without going through /register.
+func (h *harness) seedConfidential() *registration {
+	h.t.Helper()
+
+	const clientID, secret = "seeded-client", "seeded-secret"
+
+	must.NoError(h.t, h.store.CreateClient(h.t.Context(), &oauth2server.Client{
+		ID:                      clientID,
+		SecretHash:              oauth2server.Hash(secret),
+		Name:                    "First-Party App",
+		TokenEndpointAuthMethod: oauth2server.AuthMethodClientSecret,
+		RedirectURIs:            []string{testRedirectURI},
+	}))
+
+	return &registration{
+		ClientID:     clientID,
+		ClientSecret: secret}
 }
 
 // authorizeParams builds a well-formed authorization request for a client.
@@ -406,12 +426,17 @@ func readBody(t *testing.T, res *http.Response) string {
 func (h *harness) revoke(clientID, secret, token, hint string) int {
 	h.t.Helper()
 
+	return h.revokeResponse(clientID, secret, token, hint).StatusCode
+}
+
+// revokeResponse is revoke for a test that reads more than the status.
+func (h *harness) revokeResponse(clientID, secret, token, hint string) *http.Response {
+	h.t.Helper()
+
 	form := url.Values{"token": {token}, "client_id": {clientID}, "client_secret": {secret}}
 	if hint != "" {
 		form.Set("token_type_hint", hint)
 	}
 
-	res := h.do(http.MethodPost, oauth2server.PathRevoke, formContentType, strings.NewReader(form.Encode()))
-
-	return res.StatusCode
+	return h.do(http.MethodPost, oauth2server.PathRevoke, formContentType, strings.NewReader(form.Encode()))
 }

@@ -3,9 +3,9 @@ package cookiescfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/cookies"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/cookies"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -21,6 +21,21 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 	// Asserted by identity, not merely that some error came back: a missing
 	// config would also fail, and would not exercise this branch.
 	errBuild := errors.New("building the metrics provider")
+
+	T.Run("RegisterEncryptor", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterEncryptor(i)
+
+		_, err := do.Invoke[cookies.Encryptor](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
 
 	T.Run("RegisterCookieManager", func(t *testing.T) {
 		t.Parallel()

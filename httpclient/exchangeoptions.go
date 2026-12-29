@@ -3,8 +3,8 @@ package httpclient
 import (
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // DefaultErrorBodyLimit is how much of a refused response's body a StatusError
@@ -43,6 +43,10 @@ type exchangeConfig struct {
 	header         http.Header
 	contentType    encoding.ContentType
 	errorBodyLimit int
+
+	// maxResponseBody is zero until WithMaxResponseBody names it, which leaves
+	// it to the client.
+	maxResponseBody int64
 }
 
 // newExchangeConfig resolves the options for one exchange, defaults first, and
@@ -107,9 +111,16 @@ func WithContentType(contentType encoding.ContentType) ExchangeOption {
 // It is the seam for the per-request headers an API asks for and a transport
 // cannot know about: an Idempotency-Key, a tenant, a request identifier, a
 // vendor media type in place of the Accept and Content-Type this package fills
-// in. Credentials that hold for every call belong further down — in a transport
-// wrapped by WithTransport, or in WithRequestSigning — rather than repeated at
-// every call site, where the one that gets forgotten is the one that matters.
+// in. A credential that holds for every call belongs on the client, in
+// WithAuthorization, or in WithRequestSigning for a signature, rather than
+// repeated at every call site, where the one that gets forgotten is the one that
+// matters.
+//
+// On a client that has WithHTTPCache, only WithAuthorization is visible to the
+// cache. A transport handed to WithTransport and a signer handed to
+// WithRequestSigning both run below it, so where either picks its credential
+// from the request's context, name what it depends on with WithCachePartition.
+// Without that the cache serves one tenant's response to another.
 //
 // An empty name is ignored.
 func WithHeader(name, value string) ExchangeOption {
@@ -131,6 +142,26 @@ func WithErrorBodyLimit(bytes int) ExchangeOption {
 	return func(c *exchangeConfig) {
 		if bytes >= 0 {
 			c.errorBodyLimit = bytes
+		}
+	}
+}
+
+// WithMaxResponseBody sets the longest successful response body, in bytes, that
+// the exchange will read. A longer one is a *ResponseTooLargeError, and no more
+// than one byte past the limit is read to find that out.
+//
+// Unnamed, the limit is the client's WithDefaultMaxResponseBody, or else
+// DefaultMaxResponseBody. A non-positive limit is ignored; there is no way to
+// ask for no limit, and an exchange that expects a very large body names one
+// that fits it.
+//
+// The bytes counted are the ones decoded, so a response the transport
+// decompressed is measured decompressed. A refused response's body is bounded by
+// WithErrorBodyLimit instead.
+func WithMaxResponseBody(limit int64) ExchangeOption {
+	return func(c *exchangeConfig) {
+		if limit > 0 {
+			c.maxResponseBody = limit
 		}
 	}
 }

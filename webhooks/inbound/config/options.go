@@ -1,11 +1,11 @@
 package inboundcfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 )
 
 // Option configures how this package's constructors assemble what they build.

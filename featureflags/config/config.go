@@ -17,14 +17,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/featureflags"
-	"github.com/primandproper/primitives-go/v2/featureflags/launchdarkly"
-	"github.com/primandproper/primitives-go/v2/featureflags/noop"
-	"github.com/primandproper/primitives-go/v2/featureflags/posthog"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/featureflags"
+	"github.com/primandproper/primitives-go/v3/featureflags/launchdarkly"
+	"github.com/primandproper/primitives-go/v3/featureflags/noop"
+	"github.com/primandproper/primitives-go/v3/featureflags/posthog"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -52,24 +51,38 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets sensible defaults for zero-valued fields.
-func (cfg *Config) EnsureDefaults() {
-	cfg.CircuitBreaker.EnsureDefaults()
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// in its circuit breaker and in the LaunchDarkly sub-config when it is present.
+// It never modifies cfg: a present sub-config is copied before it is defaulted,
+// so the copy shares no pointer with cfg that it has written through. An absent
+// sub-config stays absent.
+func (cfg Config) WithDefaults() Config {
+	if cfg.LaunchDarkly != nil {
+		launchDarklyCfg := cfg.LaunchDarkly.WithDefaults()
+		cfg.LaunchDarkly = &launchDarklyCfg
+	}
+
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
 }
 
-// ValidateWithContext validates the config.
-func (c *Config) ValidateWithContext(ctx context.Context) error {
-	// Release the sub-configs env parsing's ",init" allocated and nothing filled in.
-	// Without this they reach their own validation, which requires the credentials
-	// they would need if they were the selected provider — and rejects every config
-	// that named a different one.
-	cfgnorm.ZeroToNil(&c.LaunchDarkly)
-	cfgnorm.ZeroToNil(&c.PostHog)
+// ValidateWithContext validates cfg with its defaults applied. It never
+// modifies cfg.
+//
+// The sub-config for a provider that was not selected is skipped rather than
+// merely unguarded: ozzo validates any non-nil pointer to a Validatable once a
+// field's rules have run, and env:",init" leaves every sub-config non-nil, so
+// an unselected one would be held to the credentials it would need if it were
+// selected. Releasing the empty ones is not enough, because WithDefaults has
+// already given an empty LaunchDarkly sub-config its timeout by then.
+func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.Provider, validation.Required, validation.In(ProviderLaunchDarkly, ProviderPostHog, ProviderNoop)),
-		validation.Field(&c.LaunchDarkly, validation.When(c.Provider == ProviderLaunchDarkly, validation.Required)),
-		validation.Field(&c.PostHog, validation.When(c.Provider == ProviderPostHog, validation.Required)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.In(ProviderLaunchDarkly, ProviderPostHog, ProviderNoop)),
+		validation.Field(&resolved.LaunchDarkly, validation.Skip.When(resolved.Provider != ProviderLaunchDarkly), validation.Required),
+		validation.Field(&resolved.PostHog, validation.Skip.When(resolved.Provider != ProviderPostHog), validation.Required),
 	)
 }
 
@@ -80,11 +93,12 @@ func (c *Config) ValidateWithContext(ctx context.Context) error {
 // so returning one straight through would convert a nil *launchdarkly.FeatureFlagManager into a
 // non-nil featureflags.FeatureFlagManager on the error path, and a caller testing the result against
 // nil would find a manager that panics on first use.
-func (c *Config) NewFeatureFlagManager(ctx context.Context, httpClient *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (featureflags.FeatureFlagManager, error) {
+func (cfg *Config) NewFeatureFlagManager(ctx context.Context, httpClient *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (featureflags.FeatureFlagManager, error) {
 	o := newOptions(opts)
 	logger, tracerProvider, metricsProvider := o.logger, o.tracerProvider, o.metricsProvider
 
-	c.EnsureDefaults()
+	// Everything below reads the defaulted copy; the receiver is the caller's.
+	c := cfg.WithDefaults()
 
 	if err := c.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating feature flag config")

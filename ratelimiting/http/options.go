@@ -3,16 +3,26 @@ package http
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 const (
 	// RetryAfterHeader is the response header carrying the refusal's retry
 	// hint, in whole seconds.
 	RetryAfterHeader = "Retry-After"
+
+	// RateLimitLimitHeader is the response header carrying the limit the request
+	// was counted against.
+	RateLimitLimitHeader = "RateLimit-Limit"
+	// RateLimitRemainingHeader is the response header carrying how much of that
+	// limit is left.
+	RateLimitRemainingHeader = "RateLimit-Remaining"
+	// RateLimitResetHeader is the response header carrying how long until the
+	// whole limit is available again, in whole seconds from now.
+	RateLimitResetHeader = "RateLimit-Reset"
 
 	// DefaultRetryAfter is the hint sent when the limiter cannot compute one.
 	// It is short on purpose: a client that comes back too early is refused
@@ -68,10 +78,9 @@ func WithErrorEncoder(encoder routing.ErrorEncoder) Option {
 
 // WithRetryAfter sets the hint sent when the limiter volunteers none.
 //
-// A limiter that implements ratelimiting.RetryHinter answers for itself and
-// this value is never used for it; the in-memory and Redis limiters both do.
-// It is the fallback for the ones that cannot — and for a limiter that has no
-// estimate for the key in front of it.
+// A refusal whose Decision has a RetryAfter uses that, as those from the
+// in-memory and Redis limiters do. This is the fallback for a limiter that has
+// no estimate.
 //
 // A non-positive duration leaves DefaultRetryAfter in place. To suppress the
 // header entirely for unhinted refusals, use WithoutFallbackRetryAfter.

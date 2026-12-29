@@ -7,16 +7,16 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/charset"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
+	"github.com/primandproper/primitives-go/v3/charset"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
 )
 
 const serviceName = "pgvector_index"
@@ -24,13 +24,6 @@ const serviceName = "pgvector_index"
 // ErrInvalidIdentifier indicates an index or column name does not meet the bare-identifier
 // constraint required by this provider.
 var ErrInvalidIdentifier = platformerrors.New("identifier must match [A-Za-z_][A-Za-z0-9_]*")
-
-// ErrInvalidFilter indicates QueryRequest.Filter was a non-nil value of a type this
-// provider cannot interpret. The pgvector provider only accepts a string SQL fragment;
-// any other type is rejected rather than silently ignored, so a caller that mistakenly
-// passes (for example) a structured filter meant for another provider gets a loud error
-// instead of an unfiltered query that could leak rows across a tenant boundary.
-var ErrInvalidFilter = platformerrors.New("pgvector filter must be a string SQL fragment")
 
 // safeIdentifier is a Postgres identifier safe to use after quoting; we still
 // quoteIdent everywhere we interpolate, but we also reject obvious garbage early so
@@ -49,7 +42,7 @@ func validIdentifier(s string) bool {
 }
 
 // IndexManager is the pgvector vectorsearch.Index. It is exported, and returned
-// by NewIndex, so a caller who has chosen pgvector can depend on that choice
+// by NewIndexManager, so a caller who has chosen pgvector can depend on that choice
 // rather than on the seam every vector index shares.
 type IndexManager[T any] struct {
 	o11y              observability.Observer
@@ -61,7 +54,6 @@ type IndexManager[T any] struct {
 	queryCounter      metrics.Int64Counter
 	errCounter        metrics.Int64Counter
 	latencyHist       metrics.Float64Histogram
-	indexName         string
 	quotedIndex       string
 	quotedMetadataCol string
 	distanceOperator  string
@@ -71,10 +63,14 @@ type IndexManager[T any] struct {
 
 var _ vectorsearch.Index[any] = (*IndexManager[any])(nil)
 
-// NewIndex builds a pgvector-backed vectorsearch.Index. It runs an idempotent
-// schema migration on construction (CREATE EXTENSION + CREATE TABLE + CREATE INDEX)
-// so the table for indexName is guaranteed to exist after the constructor returns.
-func NewIndex[T any](
+// NewIndexManager builds a pgvector-backed IndexManager over the table named
+// indexName, which must already exist: Schema renders the DDL for the caller's own
+// migrations, and WithCreateSchema runs it here instead.
+//
+// It reads the table's shape before returning. A table that is not there is
+// ErrSchemaMissing, and one built for another dimension or metric is
+// vectorsearch.ErrIndexMismatch.
+func NewIndexManager[T any](
 	ctx context.Context,
 	cfg *Config,
 	db database.Client,
@@ -88,26 +84,29 @@ func NewIndex[T any](
 	if db == nil {
 		return nil, vectorsearch.ErrNilDatabaseClient
 	}
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	resolved := cfg.WithDefaults()
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating pgvector config")
 	}
 	if !validIdentifier(indexName) {
 		return nil, platformerrors.Wrapf(ErrInvalidIdentifier, "index name %q", indexName)
 	}
-	metaCol := cfg.MetadataColumn
-	if metaCol == "" {
-		metaCol = "metadata"
-	}
+	metaCol := resolved.MetadataColumn
 	if !validIdentifier(metaCol) {
 		return nil, platformerrors.Wrapf(ErrInvalidIdentifier, "metadata column %q", metaCol)
 	}
 
-	op, ops, err := operatorAndOpClass(cfg.Metric)
+	op, ops, err := operatorAndOpClass(resolved.Metric)
 	if err != nil {
 		return nil, err
 	}
 
 	o := newOptions(opts)
+
+	schema, err := Schema(&resolved, indexName)
+	if err != nil {
+		return nil, err
+	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -146,16 +145,21 @@ func NewIndex[T any](
 		queryCounter:      queryCounter,
 		errCounter:        errCounter,
 		latencyHist:       latencyHist,
-		indexName:         indexName,
 		quotedIndex:       dialect.Postgres.QuoteIdentifier(indexName),
 		quotedMetadataCol: dialect.Postgres.QuoteIdentifier(metaCol),
 		distanceOperator:  op,
 		indexOpsClass:     ops,
-		dimension:         cfg.Dimension,
+		dimension:         resolved.Dimension,
 	}
 
-	if migrateErr := im.ensureTable(ctx); migrateErr != nil {
-		return nil, migrateErr
+	if o.createSchema {
+		if createErr := im.createSchema(ctx, schema); createErr != nil {
+			return nil, createErr
+		}
+	}
+
+	if verifyErr := im.verifySchema(ctx); verifyErr != nil {
+		return nil, verifyErr
 	}
 
 	return im, nil
@@ -174,59 +178,6 @@ func operatorAndOpClass(metric vectorsearch.DistanceMetric) (op, opsClass string
 	default:
 		return "", "", platformerrors.Wrapf(vectorsearch.ErrInvalidMetric, "metric %q", metric)
 	}
-}
-
-// ensureSchemaLockKey is the constant int64 used for a Postgres transaction-scoped
-// advisory lock around schema migrations. Without serialization, concurrent calls to
-// CREATE EXTENSION IF NOT EXISTS race against themselves: Postgres' existence check
-// is not atomic with the catalog insert, so racing transactions can both pass the
-// check and one of them then collides on pg_extension_name_index. The constant value
-// is arbitrary but must be stable across processes that share a database.
-const ensureSchemaLockKey int64 = 0x7067766563746f72 // "pgvector" as ASCII
-
-// ensureTable runs the idempotent schema migration. It is safe to call repeatedly
-// and concurrently — concurrent callers serialize via a transaction-scoped advisory
-// lock so they observe each other's CREATE EXTENSION as already-done.
-func (i *IndexManager[T]) ensureTable(ctx context.Context) error {
-	ctx, op := i.o11y.Begin(ctx)
-	defer op.End()
-
-	stmts := []string{
-		`CREATE EXTENSION IF NOT EXISTS vector`,
-		fmt.Sprintf(
-			`CREATE TABLE IF NOT EXISTS %s (
-				id text PRIMARY KEY,
-				embedding vector(%d) NOT NULL,
-				%s jsonb NOT NULL DEFAULT '{}'::jsonb
-			)`,
-			i.quotedIndex, i.dimension, i.quotedMetadataCol,
-		),
-		fmt.Sprintf(
-			`CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s)`,
-			dialect.Postgres.QuoteIdentifier(i.indexName+"_embedding_idx"), i.quotedIndex, i.indexOpsClass,
-		),
-	}
-
-	// The advisory lock is transaction-scoped, so concurrent callers serialize until this
-	// transaction commits or rolls back — both released for us by WithTransaction.
-	if err := i.db.WithTransaction(ctx, func(tx database.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, ensureSchemaLockKey); err != nil {
-			return op.Error(err, "acquiring pgvector schema advisory lock")
-		}
-
-		for _, stmt := range stmts {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				return op.Error(err, "ensuring pgvector schema (%s)", firstWords(stmt))
-			}
-		}
-
-		return nil
-	}); err != nil {
-		i.errCounter.Add(ctx, 1)
-		return err
-	}
-
-	return nil
 }
 
 // Upsert implements vectorsearch.Index.
@@ -255,19 +206,23 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 		v := vectors[n]
 		if v.ID == "" {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.ErrInvalidIDProvided
 		}
 		if len(v.Embedding) == 0 {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return vectorsearch.ErrEmptyEmbedding
 		}
 		if len(v.Embedding) != i.dimension {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return platformerrors.Wrapf(vectorsearch.ErrDimensionMismatch, "got %d, want %d", len(v.Embedding), i.dimension)
 		}
 		payload, err := marshalMetadata(v.Metadata)
 		if err != nil {
 			i.errCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 			return op.Error(err, "marshaling metadata for id %q", v.ID)
 		}
 		rows = append(rows, row{
@@ -297,7 +252,7 @@ func (i *IndexManager[T]) Upsert(ctx context.Context, vectors ...vectorsearch.Ve
 		return nil
 	}); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return err
 	}
 
@@ -323,7 +278,7 @@ func (i *IndexManager[T]) Delete(ctx context.Context, ids ...string) error {
 	stmt := fmt.Sprintf(`DELETE FROM %s WHERE id = ANY($1)`, i.quotedIndex)
 	if _, err := i.db.Writer().ExecContext(ctx, stmt, pgTextArray(ids)); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting vectors")
 	}
 
@@ -346,7 +301,7 @@ func (i *IndexManager[T]) Wipe(ctx context.Context) error {
 	stmt := fmt.Sprintf(`TRUNCATE TABLE %s`, i.quotedIndex)
 	if _, err := i.db.Writer().ExecContext(ctx, stmt); err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "wiping pgvector index")
 	}
 
@@ -369,6 +324,10 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	if req.TopK <= 0 {
 		req.TopK = 10
 	}
+	stmt, args, err := i.queryStatement(req)
+	if err != nil {
+		return nil, err
+	}
 	op.Set(keys.FilterLimitKey, req.TopK)
 	if i.circuitBreaker.CannotProceed() {
 		return nil, circuitbreaking.ErrCircuitBroken
@@ -376,34 +335,10 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 
 	defer op.Time(ctx, nil, i.latencyHist)()
 
-	where := ""
-	if req.Filter != nil {
-		filterFragment, ok := req.Filter.(string)
-		if !ok {
-			return nil, platformerrors.Wrapf(ErrInvalidFilter, "got %T", req.Filter)
-		}
-		if trimmed := strings.TrimSpace(filterFragment); trimmed != "" {
-			// SECURITY: the filter is concatenated verbatim into the WHERE clause — it is
-			// raw, unparameterized SQL executed against the write-capable read connection.
-			// It is a trusted, caller-supplied SQL fragment, NEVER end-user input. Callers
-			// MUST sanitize/whitelist anything they interpolate (including tenant scoping)
-			// before passing it here. See the package doc for the filter contract. A
-			// parameterized builder is intentionally not used because the shared
-			// vectorsearch.QueryRequest carries no args slice; adding one would change the
-			// cross-provider interface, which this fix deliberately avoids.
-			where = " WHERE " + trimmed
-		}
-	}
-
-	stmt := fmt.Sprintf(
-		`SELECT id, %s, embedding %s $1::vector AS distance FROM %s%s ORDER BY distance ASC LIMIT $2`,
-		i.quotedMetadataCol, i.distanceOperator, i.quotedIndex, where,
-	)
-
-	rows, err := i.db.Reader().QueryContext(ctx, stmt, encodeVector(req.Embedding), req.TopK)
+	rows, err := i.db.Reader().QueryContext(ctx, stmt, args...)
 	if err != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return nil, op.Error(err, "querying pgvector")
 	}
 	defer func() {
@@ -421,14 +356,16 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 		)
 		if scanErr := rows.Scan(&id, &rawMeta, &dist); scanErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			// A row that arrived and will not scan still proves postgres answered;
+			// one that did not arrive has its reason in rows.Err.
+			circuitbreaking.Report(i.circuitBreaker, rows.Err())
 			return nil, op.Error(scanErr, "scanning pgvector row")
 		}
 
 		meta, unmarshalErr := unmarshalMetadata[T](rawMeta)
 		if unmarshalErr != nil {
 			i.errCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
+			i.circuitBreaker.Succeeded()
 			return nil, op.Error(unmarshalErr, "decoding pgvector metadata")
 		}
 
@@ -440,7 +377,7 @@ func (i *IndexManager[T]) Query(ctx context.Context, req vectorsearch.QueryReque
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		i.errCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, rowsErr)
 		return nil, op.Error(rowsErr, "iterating pgvector rows")
 	}
 

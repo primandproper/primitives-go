@@ -33,6 +33,10 @@ CachingSource.OnChange reports a value that changed, which is what lets a caller
 re-derive whatever it built out of the old one — a signing keyring, a database
 credential, an SDK client — without restarting.
 
+An absent secret is cached too, briefly (WithNegativeTTL); each backend call has
+a deadline of its own (WithFetchTimeout); and a name nobody has read for three
+TTLs, and nobody has a hook on, is forgotten.
+
 Rotation is observed by re-reading on a TTL, not by subscribing. The backends'
 change-notification stories are divergent to absent, so polling is the portable
 contract; OnChange does not preclude a push-capable provider later, since a push

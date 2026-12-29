@@ -1,15 +1,21 @@
 package databasecfg
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/shoenig/test"
@@ -20,11 +26,13 @@ var errStubMigrator = errors.New("stub migrator error")
 
 type stubMigrator struct {
 	err    error
+	db     *sql.DB
 	called bool
 }
 
-func (m *stubMigrator) Migrate(_ context.Context, _ *sql.DB) error {
+func (m *stubMigrator) Migrate(_ context.Context, db *sql.DB) error {
 	m.called = true
+	m.db = db
 	return m.err
 }
 
@@ -65,7 +73,7 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 		test.EqOp(t, d.Password, "hunter2")
 		test.EqOp(t, d.Host, "pgdatabase")
 		test.EqOp(t, d.Database, "database")
-		test.EqOp(t, d.DisableSSL, true)
+		test.EqOp(t, SSLModeDisable, d.SSLMode)
 	})
 
 	T.Run("with invalid port", func(t *testing.T) {
@@ -89,12 +97,86 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 	T.Run("with missing port", func(t *testing.T) {
 		t.Parallel()
 
-		d := &ConnectionDetails{}
+		for uri, expected := range map[string]uint16{
+			"postgres://dbuser:hunter2@pgdatabase/database":   5432,
+			"postgresql://dbuser:hunter2@pgdatabase/database": 5432,
+			"mysql://dbuser:hunter2@mysqldatabase/database":   3306,
+		} {
+			d := &ConnectionDetails{}
 
-		test.Error(t, d.LoadFromURL("postgres://dbuser:hunter2@pgdatabase/database"))
+			must.NoError(t, d.LoadFromURL(uri))
+			test.EqOp(t, expected, d.Port, test.Sprint(uri))
+		}
 	})
 
-	T.Run("without sslmode disable", func(t *testing.T) {
+	T.Run("with a port that does not fit", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		test.Error(t, d.LoadFromURL("postgres://dbuser:hunter2@pgdatabase:70000/database"))
+		test.EqOp(t, ConnectionDetails{}, *d)
+	})
+
+	T.Run("with a Unix socket directory for a host", func(t *testing.T) {
+		t.Parallel()
+
+		for uri, expected := range map[string]string{
+			"postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/app":               "/var/run/postgresql",
+			"postgres://u:p@%2Fvar%2Frun%2Fpostgresql/app":                    "/var/run/postgresql",
+			"postgres://u:p@[%2Fcloudsql%2Fproject:region:instance]:5432/app": "/cloudsql/project:region:instance",
+		} {
+			d := &ConnectionDetails{}
+			must.NoError(t, d.LoadFromURL(uri), must.Sprint(uri))
+			test.EqOp(t, expected, d.Host)
+			test.EqOp(t, 5432, d.Port)
+			test.EqOp(t, "app", d.Database)
+
+			fromURI := &ConnectionDetails{}
+			must.NoError(t, fromURI.LoadFromURL(d.URI()))
+			test.EqOp(t, d.WithDefaults(), *fromURI)
+		}
+	})
+
+	T.Run("with a host that is not validly encoded", func(t *testing.T) {
+		t.Parallel()
+
+		for _, uri := range []string{
+			"postgres://u:p@%2Fvar%zz:5432/app",
+			"postgres://u:p@[%2Fvar]run:5432/app",
+			"postgres://u:p@[my%20db]:5432/app",
+		} {
+			d := &ConnectionDetails{}
+			test.Error(t, d.LoadFromURL(uri), test.Sprint(uri))
+			test.EqOp(t, ConnectionDetails{}, *d)
+		}
+	})
+
+	T.Run("keeps sslmode and sslrootcert", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		must.NoError(t, d.LoadFromURL("postgres://u:p@db:5432/app?sslmode=verify-full&sslrootcert=/ca.pem"))
+
+		test.EqOp(t, SSLModeVerifyFull, d.SSLMode)
+		test.EqOp(t, "/ca.pem", d.SSLRootCert)
+		test.StrContains(t, d.PostgresDSN(), "sslmode=verify-full sslrootcert='/ca.pem'")
+
+		fromURI := &ConnectionDetails{}
+		must.NoError(t, fromURI.LoadFromURL(d.URI()))
+		test.EqOp(t, *d, *fromURI)
+	})
+
+	T.Run("an sslmode this package does not know cannot inject parameters", func(t *testing.T) {
+		t.Parallel()
+
+		d := &ConnectionDetails{}
+		must.NoError(t, d.LoadFromURL("postgres://u:p@db:5432/app?sslmode=disable%20host=evil"))
+
+		test.Error(t, d.ValidateWithContext(t.Context()))
+		test.StrContains(t, d.PostgresDSN(), "sslmode='disable host=evil'")
+	})
+
+	T.Run("without sslmode", func(t *testing.T) {
 		t.Parallel()
 
 		exampleURI := "postgres://dbuser:hunter2@pgdatabase:5432/database"
@@ -102,43 +184,77 @@ func TestConnectionDetails_LoadFromURL(T *testing.T) {
 		d := &ConnectionDetails{}
 		must.NoError(t, d.LoadFromURL(exampleURI))
 
-		test.False(t, d.DisableSSL)
+		test.EqOp(t, "", d.SSLMode)
+		test.StrContains(t, d.PostgresDSN(), "sslmode=verify-full")
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("sets all defaults on zero-value config", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.EqOp(t, ProviderPostgres, cfg.Provider)
-		test.EqOp(t, defaultPingWaitPeriod, cfg.PingWaitPeriod)
-		test.EqOp(t, defaultConnMaxLifetime, cfg.ConnMaxLifetime)
-		test.EqOp(t, uint16(defaultMaxIdleConns), cfg.MaxIdleConns)
-		test.EqOp(t, uint16(defaultMaxOpenConns), cfg.MaxOpenConns)
+		test.EqOp(t, defaultPingWaitPeriod, cfg.PingWaitPeriod.Duration())
+		test.EqOp(t, uint64(defaultMaxPingAttempts), cfg.MaxPingAttempts)
+		must.NotNil(t, cfg.ConnMaxLifetime)
+		test.EqOp(t, defaultConnMaxLifetime, cfg.ConnMaxLifetime.Duration())
+		must.NotNil(t, cfg.MaxIdleConns)
+		test.EqOp(t, uint16(defaultMaxIdleConns), *cfg.MaxIdleConns)
+		must.NotNil(t, cfg.MaxOpenConns)
+		test.EqOp(t, uint16(defaultMaxOpenConns), *cfg.MaxOpenConns)
 	})
 
 	T.Run("does not override set values", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			Provider:        "custom",
-			PingWaitPeriod:  5 * time.Second,
-			ConnMaxLifetime: 1 * time.Hour,
-			MaxIdleConns:    10,
-			MaxOpenConns:    20,
-		}
-		cfg.EnsureDefaults()
+			PingWaitPeriod:  config.Duration(5 * time.Second),
+			ConnMaxLifetime: pointer.To(config.Duration(1 * time.Hour)),
+			MaxIdleConns:    pointer.To[uint16](10),
+			MaxOpenConns:    pointer.To[uint16](20),
+		}.WithDefaults()
 
 		test.EqOp(t, "custom", cfg.Provider)
-		test.EqOp(t, 5*time.Second, cfg.PingWaitPeriod)
-		test.EqOp(t, 1*time.Hour, cfg.ConnMaxLifetime)
-		test.EqOp(t, uint16(10), cfg.MaxIdleConns)
-		test.EqOp(t, uint16(20), cfg.MaxOpenConns)
+		test.EqOp(t, 5*time.Second, cfg.PingWaitPeriod.Duration())
+		test.EqOp(t, 1*time.Hour, cfg.ConnMaxLifetime.Duration())
+		test.EqOp(t, uint16(10), *cfg.MaxIdleConns)
+		test.EqOp(t, uint16(20), *cfg.MaxOpenConns)
+	})
+
+	// Zero is a setting of its own for each pool knob, not "unset": database/sql
+	// reads it as no idle connections, no open-connection limit, and no age
+	// limit. A config that says so has to keep saying so.
+	T.Run("keeps an explicit zero pool setting", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			ConnMaxLifetime: pointer.To(config.Duration(0)),
+			MaxIdleConns:    pointer.To[uint16](0),
+			MaxOpenConns:    pointer.To[uint16](0),
+		}
+
+		resolved := cfg.WithDefaults()
+		test.EqOp(t, time.Duration(0), resolved.ConnMaxLifetime.Duration())
+		test.EqOp(t, uint16(0), *resolved.MaxIdleConns)
+		test.EqOp(t, uint16(0), *resolved.MaxOpenConns)
+
+		test.EqOp(t, time.Duration(0), cfg.GetConnMaxLifetime())
+		test.EqOp(t, 0, cfg.GetMaxIdleConns())
+		test.EqOp(t, 0, cfg.GetMaxOpenConns())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
 	})
 }
 
@@ -158,7 +274,7 @@ func TestConfig_GetReadConnectionString(T *testing.T) {
 			},
 		}
 
-		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=prefer"
+		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 }
@@ -179,7 +295,7 @@ func TestConfig_GetWriteConnectionString(T *testing.T) {
 			},
 		}
 
-		expected := "user='writer' password='secret' database='mydb' host='writehost' port=5433 sslmode=prefer"
+		expected := "user='writer' password='secret' database='mydb' host='writehost' port=5433 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetWriteConnectionString())
 	})
 }
@@ -208,7 +324,7 @@ func TestConfig_GetPingWaitPeriod(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{PingWaitPeriod: 3 * time.Second}
+		cfg := &Config{PingWaitPeriod: config.Duration(3 * time.Second)}
 		test.EqOp(t, 3*time.Second, cfg.GetPingWaitPeriod())
 	})
 }
@@ -226,7 +342,7 @@ func TestConfig_GetMaxIdleConns(T *testing.T) {
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{MaxIdleConns: 12}
+		cfg := &Config{MaxIdleConns: pointer.To[uint16](12)}
 		test.EqOp(t, 12, cfg.GetMaxIdleConns())
 	})
 }
@@ -244,7 +360,7 @@ func TestConfig_GetMaxOpenConns(T *testing.T) {
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{MaxOpenConns: 15}
+		cfg := &Config{MaxOpenConns: pointer.To[uint16](15)}
 		test.EqOp(t, 15, cfg.GetMaxOpenConns())
 	})
 }
@@ -259,17 +375,21 @@ func TestConfig_GetConnMaxLifetime(T *testing.T) {
 		test.EqOp(t, 30*time.Minute, cfg.GetConnMaxLifetime())
 	})
 
-	T.Run("returns default when negative", func(t *testing.T) {
+	T.Run("a negative value is refused by validation rather than defaulted", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{ConnMaxLifetime: -1 * time.Second}
-		test.EqOp(t, 30*time.Minute, cfg.GetConnMaxLifetime())
+		cfg := &Config{
+			Provider:        ProviderSQLite,
+			ReadConnection:  ConnectionDetails{Database: "/tmp/test.db"},
+			ConnMaxLifetime: pointer.To(config.Duration(-1 * time.Second)),
+		}
+		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("returns set value", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{ConnMaxLifetime: 1 * time.Hour}
+		cfg := &Config{ConnMaxLifetime: pointer.To(config.Duration(1 * time.Hour))}
 		test.EqOp(t, 1*time.Hour, cfg.GetConnMaxLifetime())
 	})
 }
@@ -383,6 +503,50 @@ func TestConfig_LoadConnectionDetailsFromURL(T *testing.T) {
 func TestConnectionDetails_String(T *testing.T) {
 	T.Parallel()
 
+	details := &ConnectionDetails{
+		Username: "admin",
+		Password: "hunter2-do-not-print",
+		Database: "mydb",
+		Host:     "dbhost",
+		Port:     5432,
+	}
+
+	T.Run("redacts the password", func(t *testing.T) {
+		t.Parallel()
+
+		expected := "user='admin' password=[REDACTED] database='mydb' host='dbhost' port=5432 sslmode=verify-full"
+		test.EqOp(t, expected, details.String())
+	})
+
+	T.Run("no fmt verb prints the password", func(t *testing.T) {
+		t.Parallel()
+
+		for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
+			test.StrNotContains(t, fmt.Sprintf(format, details), "hunter2", test.Sprintf("pointer, %s", format))
+			test.StrNotContains(t, fmt.Sprintf(format, *details), "hunter2", test.Sprintf("value, %s", format))
+		}
+	})
+
+	T.Run("a structured log does not print the password", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		slog.New(slog.NewTextHandler(&out, nil)).Info("connecting", "details", details, "value", *details)
+		slog.New(slog.NewJSONHandler(&out, nil)).Info("connecting", "details", details, "value", *details)
+
+		test.StrNotContains(t, out.String(), "hunter2")
+	})
+
+	T.Run("the DSN carries it", func(t *testing.T) {
+		t.Parallel()
+
+		test.StrContains(t, details.PostgresDSN(), "password='hunter2-do-not-print'")
+	})
+}
+
+func TestConnectionDetails_PostgresDSN(T *testing.T) {
+	T.Parallel()
+
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
@@ -394,8 +558,8 @@ func TestConnectionDetails_String(T *testing.T) {
 			Port:     5432,
 		}
 
-		expected := "user='admin' password='secret' database='mydb' host='dbhost' port=5432 sslmode=prefer"
-		test.EqOp(t, expected, d.String())
+		expected := "user='admin' password='secret' database='mydb' host='dbhost' port=5432 sslmode=verify-full"
+		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
 	T.Run("quotes and escapes values so they cannot inject parameters", func(t *testing.T) {
@@ -411,23 +575,23 @@ func TestConnectionDetails_String(T *testing.T) {
 
 		// The password's space, single-quote, and "host=evil" payload must stay
 		// inside the quoted value rather than adding a second host= parameter.
-		expected := `user='admin' password='p\'w s host=evil' database='mydb' host='dbhost' port=5432 sslmode=prefer`
-		test.EqOp(t, expected, d.String())
+		expected := `user='admin' password='p\'w s host=evil' database='mydb' host='dbhost' port=5432 sslmode=verify-full`
+		test.EqOp(t, expected, d.PostgresDSN())
 	})
 
-	T.Run("DisableSSL emits sslmode=disable", func(t *testing.T) {
+	T.Run("SSLMode disable emits sslmode=disable", func(t *testing.T) {
 		t.Parallel()
 
 		d := &ConnectionDetails{
-			Username:   "admin",
-			Password:   "secret",
-			Database:   "mydb",
-			Host:       "dbhost",
-			Port:       5432,
-			DisableSSL: true,
+			Username: "admin",
+			Password: "secret",
+			Database: "mydb",
+			Host:     "dbhost",
+			Port:     5432,
+			SSLMode:  SSLModeDisable,
 		}
 
-		test.StrContains(t, d.String(), "sslmode=disable")
+		test.StrContains(t, d.PostgresDSN(), "sslmode=disable")
 	})
 }
 
@@ -445,20 +609,20 @@ func TestConnectionDetails_URI(T *testing.T) {
 			Port:     5432,
 		}
 
-		expected := "postgres://admin:secret@dbhost:5432/mydb?sslmode=prefer"
+		expected := "postgres://admin:secret@dbhost:5432/mydb?sslmode=verify-full"
 		test.EqOp(t, expected, d.URI())
 	})
 
-	T.Run("DisableSSL emits sslmode=disable", func(t *testing.T) {
+	T.Run("SSLMode disable emits sslmode=disable", func(t *testing.T) {
 		t.Parallel()
 
 		d := &ConnectionDetails{
-			Username:   "admin",
-			Password:   "secret",
-			Database:   "mydb",
-			Host:       "dbhost",
-			Port:       5432,
-			DisableSSL: true,
+			Username: "admin",
+			Password: "secret",
+			Database: "mydb",
+			Host:     "dbhost",
+			Port:     5432,
+			SSLMode:  SSLModeDisable,
 		}
 
 		test.EqOp(t, "postgres://admin:secret@dbhost:5432/mydb?sslmode=disable", d.URI())
@@ -523,7 +687,7 @@ func TestConnectionDetails_MySQLDSN(T *testing.T) {
 			Port:     3306,
 		}
 
-		expected := "admin:secret@tcp(dbhost:3306)/mydb?parseTime=true"
+		expected := "admin:secret@tcp(dbhost:3306)/mydb?parseTime=true&tls=true"
 		got := d.MySQLDSN()
 		test.EqOp(t, expected, got)
 		// parseTime=true is required so DATETIME/TIMESTAMP scan into time.Time.
@@ -594,7 +758,7 @@ func TestConfig_GetReadConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=prefer"
+		expected := "user='user' password='pass' database='db' host='localhost' port=5432 sslmode=verify-full"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 
@@ -612,7 +776,7 @@ func TestConfig_GetReadConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "user:pass@tcp(localhost:3306)/db?parseTime=true"
+		expected := "user:pass@tcp(localhost:3306)/db?parseTime=true&tls=true"
 		test.EqOp(t, expected, cfg.GetReadConnectionString())
 	})
 
@@ -647,7 +811,7 @@ func TestConfig_GetWriteConnectionString_ProviderAware(T *testing.T) {
 			},
 		}
 
-		expected := "writer:secret@tcp(writehost:3306)/mydb?parseTime=true"
+		expected := "writer:secret@tcp(writehost:3306)/mydb?parseTime=true&tls=true"
 		test.EqOp(t, expected, cfg.GetWriteConnectionString())
 	})
 
@@ -735,19 +899,22 @@ func TestNewDatabase(T *testing.T) {
 	T.Run("sqlite in-memory", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
-			Provider: ProviderSQLite,
-			ReadConnection: ConnectionDetails{
-				Database: filepath.Join(t.TempDir(), "test.db"),
-			},
-			WriteConnection: ConnectionDetails{
-				Database: filepath.Join(t.TempDir(), "test.db"),
-			},
+		dbPath := filepath.Join(t.TempDir(), "test.db")
+		newConfig := func() *Config {
+			return &Config{
+				ReadConnection:  ConnectionDetails{Database: dbPath},
+				WriteConnection: ConnectionDetails{Database: dbPath},
+				Provider:        ProviderSQLite,
+			}
 		}
+		cfg := newConfig()
 
 		client, err := NewDatabase(t.Context(), cfg, nil)
 		must.NoError(t, err)
 		must.NotNil(t, client)
+
+		// Built from the defaulted copy; the caller's config is as written.
+		test.Eq(t, newConfig(), cfg)
 	})
 
 	T.Run("sqlite with enable database metrics and nil metrics provider", func(t *testing.T) {
@@ -844,7 +1011,67 @@ func TestNewDatabase(T *testing.T) {
 		migrator := &stubMigrator{err: errStubMigrator}
 		client, err := NewDatabase(t.Context(), cfg, migrator)
 		test.Nil(t, client)
-		test.Error(t, err)
+		test.ErrorIs(t, err, errStubMigrator)
 		test.True(t, migrator.called)
+
+		// The caller got no client to close, so the pool must already be closed.
+		must.NotNil(t, migrator.db)
+		test.ErrorContains(t, migrator.db.PingContext(t.Context()), "database is closed")
+	})
+}
+
+// closeRecorder is a database.Client that exposes no raw access.
+type closeRecorder struct {
+	database.Client
+	closeErr error
+	closed   int
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed++
+	return c.closeErr
+}
+
+// rawCloseRecorder is a closeRecorder that does.
+type rawCloseRecorder struct {
+	closeRecorder
+}
+
+func (*rawCloseRecorder) ReadDB() *sql.DB  { return nil }
+func (*rawCloseRecorder) WriteDB() *sql.DB { return nil }
+
+func TestMigrateOrClose(T *testing.T) {
+	T.Parallel()
+
+	T.Run("leaves the client open when migrations succeed", func(t *testing.T) {
+		t.Parallel()
+
+		client := &rawCloseRecorder{}
+
+		test.NoError(t, migrateOrClose(t.Context(), client, &stubMigrator{}))
+		test.EqOp(t, 0, client.closed)
+	})
+
+	T.Run("closes the client and joins the close error when migrations fail", func(t *testing.T) {
+		t.Parallel()
+
+		closeErr := errors.New("close")
+		client := &rawCloseRecorder{closeRecorder{closeErr: closeErr}}
+
+		err := migrateOrClose(t.Context(), client, &stubMigrator{err: errStubMigrator})
+		test.ErrorIs(t, err, errStubMigrator)
+		test.ErrorIs(t, err, closeErr)
+		test.EqOp(t, 1, client.closed)
+	})
+
+	T.Run("closes a client with no raw access", func(t *testing.T) {
+		t.Parallel()
+
+		client := &closeRecorder{}
+		migrator := &stubMigrator{}
+
+		test.ErrorContains(t, migrateOrClose(t.Context(), client, migrator), "raw access")
+		test.False(t, migrator.called)
+		test.EqOp(t, 1, client.closed)
 	})
 }

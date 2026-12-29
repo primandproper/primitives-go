@@ -23,6 +23,24 @@ directly, so the underlying router is swappable without touching route code:
 
 	r.MountOpenAPI("/openapi.json", "/docs")
 
+# Unmatched requests
+
+The backends answer a request that matches no route the same way, so changing
+ROUTING_PROVIDER does not change what a health checker or a client sees:
+
+	HEAD on a GET route              200 from the GET handler, with no body
+	A method the path does not have  405, with an Allow header listing those it has
+	OPTIONS, outside CORS            405, the same
+	A trailing or doubled slash,     404, never a redirect
+	a dot segment, or other case
+
+A path is registered with a trailing slash or without one, and only that
+spelling is served. How it is percent-escaped makes no difference, except that an
+escaped slash is not a separator: a route for "/café/{id}" is served for
+"/caf%C3%A9/x" on every backend. A colon in a pattern's fixed text is only text.
+
+# Errors
+
 A returned error becomes the platform APIError envelope, with the status derived
 from the error's platform code. A service with an error wire format of its own
 replaces that rendering wholesale with WithErrorEncoder, which decides the status
@@ -106,11 +124,14 @@ bound ones. A RawBody field receives it unparsed:
 		routing.WithRequestContentType("application/geo+json"),
 		routing.WithMaxRequestBody(4<<20))
 
-Every route's body can be bounded, raw or decoded, by WithMaxRequestBody for one
-route or WithDefaultMaxRequestBody for all of them; a request over the bound is
-answered 413 without the handler running. A RawBody route with no bound of its
-own gets DefaultRawBodyLimit, because nothing else between the socket and the
-handler's []byte forms an opinion about how much to read.
+A decoded body has to arrive in a content type the Router's encoder accepts: its
+own, or no Content-Type header at all, unless encoding.WithAcceptedContentTypes
+adds more. Anything else is answered 415.
+
+Every route's body is bounded, raw or decoded, at DefaultMaxRequestBody. Change it
+with WithMaxRequestBody for one route or WithDefaultMaxRequestBody for all of
+them; zero is no bound. A request over the bound is answered 413 without the
+handler running.
 
 Every route means the Handle ones too. Those have no binding step to enforce a
 bound in, so the Router's default is applied to them as middleware, outside the
@@ -128,6 +149,38 @@ Path parameters use an inline typed syntax — "/users/{id:uint64}" — which dr
 both runtime binding and the generated parameter schema. Query, header, cookie,
 and body values are bound from struct tags on the typed input.
 
+A field with a path, query, header, or cookie tag is set from that parameter and
+nothing else. What a body says for the field is ignored, whatever its type, so a
+field whose parameter is absent or empty holds its zero value. Naming the field
+is not an unknown-field error either. An input type with an unmarshal method of
+its own, or one promoted from an embedded type, is still given the whole body,
+and that method decides what it refuses; the parameter fields are zeroed after it.
+So is one that embeds a pointer to an unexported struct, or an unexported struct
+whose name, capitalized, is another field's: there a value for a parameter field
+has to fit the field, and is then discarded.
+
+A path parameter is always required. A query, header, or cookie field tagged
+required:"true" is too: the generated document says so, and a request without the
+parameter is answered 400, naming it, without the handler running. A parameter
+that is present but empty satisfies the tag, as it does in OpenAPI, and leaves the
+field at its zero value: with
+
+	Tenant string `query:"tenant" required:"true"`
+
+"?tenant=" reaches the handler and a request with no tenant key does not. An input
+that must not be empty says so in its ValidateWithContext method.
+
+A slice-typed query field takes every occurrence of its key, in order, skipping
+empty ones: "?tag=a&tag=b" binds []string{"a", "b"}. A parameter field of a type
+that cannot be bound — a map, a struct that does not parse itself from text, a
+slice anywhere but the query — panics at registration, as []byte does. So does a
+header field named Host, which net/http moves out of the request's headers.
+
+An input, output, or additional response type that embeds itself, directly or
+through other embedded types, also panics at registration, and so does one with a
+documented field of such a type. A type that refers to itself through a named
+field, such as Children []*Node, is fine.
+
 A path parameter may carry reserved characters. "{name}" is a single segment, so
 a value containing a slash goes on the wire percent-escaped — "a/b" as "a%2Fb" —
 or the URL addresses something else. Every Backend matches on the escaped path,
@@ -138,6 +191,61 @@ decoded value, so a route bound to such a value reads the same on every backend:
 	routing.Get(r, "/files/{key}", func(ctx context.Context, in getFile) (*file, error) {
 		return store.Fetch(ctx, in.Key) // in.Key == "reports/2026/q1.csv"
 	})
+
+# Timeouts
+
+A backend cancels a request's context after DefaultRequestTimeout, and answers
+504 if the handler returns without having responded. RequestTimeout in the config
+package, or WithRequestTimeout on a backend, changes that for every route. The
+RequestTimeout middleware changes it for one, which is how a server-sent-events
+or long-poll route outlives it:
+
+	r.Handle(http.MethodGet, "/events", stream, routing.RequestTimeout(0))
+
+# Request IDs
+
+Every request has an ID, which a backend's RequestIDFunc returns. It is the
+client's X-Request-Id when that is at most 128 ASCII letters, digits and
+"-_.:;/+=@" characters, and a generated one otherwise. A logger
+from observability/logging records it for any request given to WithRequest.
+
+# Security headers
+
+SecurityHeaders in the config package, or WithSecurityHeaders on a backend, sets
+X-Content-Type-Options, X-Frame-Options and Strict-Transport-Security on every
+response. They are off by default. See SecurityHeaders before turning on HSTS,
+which a browser remembers.
+
+# Client address
+
+A request's RemoteAddr is the address of the connection it arrived on, and
+forwarding headers are ignored, because any client can send them. A server
+behind proxies says how many with TrustedProxyHops in the config package, or
+WithTrustedProxyHops on a backend. It is a count of the proxies that append to
+X-Forwarded-For, and RemoteAddr becomes the entry that many from the right.
+
+	Directly exposed           0, the default: RemoteAddr is the peer
+	Behind one load balancer   1: RemoteAddr is the last X-Forwarded-For entry
+
+With one load balancer, a client at 198.51.100.7 that forges a header arrives as
+"X-Forwarded-For: 6.6.6.6, 198.51.100.7". The balancer wrote the last entry, so
+the client address is 198.51.100.7. A CDN in front of the balancer makes it 2.
+
+A count higher than the real one reads an entry the client wrote. The count also
+trusts every connection, so when it is above 0 the server must be reachable only
+through those proxies: a client that connects directly can write the whole
+header. When the header has too few entries, or the chosen one is not an IP
+address, RemoteAddr stays the peer address. X-Real-IP and True-Client-IP are
+never read.
+
+Server spans record the same address, without a port: chi's as http.client_ip,
+the other backends' as client.address. A trace sampler is the exception. It runs
+before the address is corrected, so it sees the first X-Forwarded-For entry and
+must not trust it.
+
+An address taken from the header has no port, so RemoteAddr is then a bare IP.
+PeerAddress returns the connection's own address either way, so an audit log can
+record both.
 
 # Security
 

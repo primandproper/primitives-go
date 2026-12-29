@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/filtering"
+	"github.com/primandproper/primitives-go/v3/filtering"
 )
 
 // The columns this module has opinions about. A table is free to hold any others

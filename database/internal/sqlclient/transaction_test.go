@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"
@@ -34,6 +34,7 @@ func (c stubConfig) GetMaxOpenConns() int             { return 1 }
 func (c stubConfig) GetConnMaxLifetime() time.Duration {
 	return time.Minute
 }
+func (c stubConfig) GetLogQueries() bool { return false }
 
 var _ database.ClientConfig = stubConfig{}
 
@@ -215,7 +216,7 @@ func TestWithTransaction(T *testing.T) {
 		mock.ExpectCommit()
 
 		var ran bool
-		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, nil, func(database.Tx) error {
+		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, nil, func(database.Tx) error {
 			ran = true
 
 			return nil
@@ -237,7 +238,7 @@ func TestWithTransaction(T *testing.T) {
 
 		cause := errors.New("callback failed")
 
-		test.ErrorIs(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, nil, func(database.Tx) error {
+		test.ErrorIs(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, nil, func(database.Tx) error {
 			return cause
 		}), cause)
 
@@ -254,12 +255,47 @@ func TestWithTransaction(T *testing.T) {
 		cause := errors.New("cannot begin")
 		mock.ExpectBegin().WillReturnError(cause)
 
-		test.ErrorIs(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, nil, func(database.Tx) error {
+		test.ErrorIs(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, nil, func(database.Tx) error {
 			t.Error("callback ran despite the transaction never beginning")
 
 			return nil
 		}), cause)
 	})
+}
+
+func TestWithTransaction_Pools(T *testing.T) {
+	T.Parallel()
+
+	rollback := func(_ context.Context, tx database.SQLQueryExecutorAndTransactionManager) { _ = tx.Rollback() }
+
+	for name, tc := range map[string]struct {
+		opts []database.TxOption
+		read bool
+	}{
+		"an ordinary transaction runs on the write pool": {},
+		"a read-only one runs on the read pool":          {opts: []database.TxOption{database.ReadOnly()}, read: true},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			readDB, readMock := pingableDB(t)
+			writeDB, writeMock := pingableDB(t)
+
+			used := writeMock
+			if tc.read {
+				used = readMock
+			}
+
+			used.ExpectBegin()
+			used.ExpectCommit()
+
+			must.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), readDB, writeDB, rollback, nil,
+				func(database.Tx) error { return nil }, tc.opts...))
+
+			test.NoError(t, readMock.ExpectationsWereMet())
+			test.NoError(t, writeMock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestWithTransaction_RetryOnConflict(T *testing.T) {
@@ -286,7 +322,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 			if runs == 1 {
 				return errConflict
@@ -316,7 +352,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		test.NoError(t, WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			return nil
@@ -340,7 +376,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			return errConflict
@@ -368,7 +404,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			return errConflict
@@ -392,7 +428,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			return errConflict
@@ -418,7 +454,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			return cause
@@ -441,7 +477,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, noopRollback, nil, func(database.Tx) error {
+		err = WithTransaction(t.Context(), observability.NewObserver("test", nil, nil), db, db, noopRollback, nil, func(database.Tx) error {
 			runs++
 
 			return errConflict
@@ -470,7 +506,7 @@ func TestWithTransaction_RetryOnConflict(T *testing.T) {
 
 		var runs int
 
-		err = WithTransaction(ctx, observability.NewObserver("test", nil, nil), db, noopRollback, isConflict, func(database.Tx) error {
+		err = WithTransaction(ctx, observability.NewObserver("test", nil, nil), db, db, noopRollback, isConflict, func(database.Tx) error {
 			runs++
 
 			cancel()

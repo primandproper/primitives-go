@@ -16,8 +16,9 @@ overridden after it:
 
 	client, err := httpclient.NewHTTPClient(append(cfg.Options(), httpclient.WithTracing(true))...)
 
-The error reports only that the client could not be instrumented — the metrics
-provider refused an instrument. Nothing else here can fail.
+The error reports that the client could not be instrumented, because the metrics
+provider refused an instrument, or that a dial guard was combined with
+WithTransport, where it could not be enforced. Nothing else here can fail.
 
 # The exchange
 
@@ -42,6 +43,12 @@ body. A body that is not text at all — a CBOR problem document, a gzip stream
 from a confused gateway — is reported as its size and media type rather than run
 through a string, because mojibake in a log line fails at a UTF-8 column one
 layer away from anything that explains it.
+
+A successful body is bounded too, because it is read whole before it is decoded
+and a timeout bounds time and not bytes. Past DefaultMaxResponseBody, 32 MiB,
+the exchange fails with a *ResponseTooLargeError. WithMaxResponseBody moves the
+limit for one exchange, and WithDefaultMaxResponseBody for every exchange over a
+client. Neither touches a response read from http.Client.Do directly.
 
 # The encoding is a choice, and JSON is only its default
 
@@ -78,7 +85,8 @@ BaseURLClient binds a client to one service's root, so a call site names a path:
 
 It is the other half every consumer rebuilds, and the joining is url.URL.JoinPath's
 rather than string concatenation, which is where the doubled slash and the
-missing one come from.
+missing one come from. A path whose ".." segments climb out of the base is
+refused with ErrPathOutsideBaseURL.
 
 # The exchange adds no resilience
 
@@ -93,7 +101,8 @@ What the error does carry is the classification those transports already use. A
 retry.ErrUnretryable under errors.Is, so a caller wrapping a whole operation in
 a retry.Policy of its own stops on a 400 and keeps trying a 429 — the same rule,
 read from an error instead of from a response, rather than a second copy of it
-free to drift.
+free to drift. It carries the response's Retry-After too, which such a policy
+waits out up to its MaxDelay.
 
 # Resilience
 
@@ -152,11 +161,30 @@ variant per URL is retained: an entry records the request-header values named by
 the response's Vary, and a request whose values differ is a miss rather than a
 wrong answer.
 
+A successful write drops what it changed. A POST, PUT, PATCH, or DELETE answered
+with a 2xx or 3xx removes the stored GET and HEAD for its URL, and for a
+Location or Content-Location on the same origin, whichever caller stored them.
+Only writes made through a client sharing the store are seen.
+
 Retention and freshness are separate knobs on purpose. The cache's own default
 expiry decides how long an entry is kept; the headers above decide when it must
 be revalidated. Keeping an entry past its freshness is what makes a 304
 possible, so a store that expires entries the moment they go stale gives up the
 cheaper half of this.
+
+# Credentials and the cache
+
+The cache decides from the request as it reaches the cache. A credential added
+below that point is invisible, whether by a transport handed to WithTransport or
+by a WithRequestSigning signer whose key depends on the context: two tenants'
+requests look identical, and with a shared store the second is served the
+first's response. There are three ways to say otherwise, in order of preference:
+
+	WithAuthorization(fn)          // sets Authorization above the cache, which applies its rules for one
+	WithCachePartition(fn)         // mixes a value into every key, for a credential that cannot move, a signature included
+	WithCacheKeyHeaders("Cookie")  // keys on headers already on the request
+
+A client with one identity and a store of its own needs none of them.
 
 # What is never cached
 
@@ -173,7 +201,7 @@ precondition this transport has no business answering from a stored copy.
 
 # Request signing
 
-WithRequestSigning stamps an HMAC signature over every outgoing request body, so
+WithRequestSigning stamps an HMAC signature over every outgoing request, so
 a first-party callee can prove the call came from a holder of the shared key:
 
 	client, err := httpclient.NewHTTPClient(
@@ -189,23 +217,29 @@ middleware, over the same scheme — one configuration governs both directions.
 Every signed request's body is buffered whole, because a MAC over it cannot be
 computed any other way. A client that streams large uploads should not sign them.
 
+Signing happens below the response cache. A signer whose key depends on the
+context, a per-tenant one for instance, needs WithCachePartition when the client
+also has WithHTTPCache.
+
 # Redirects
 
-A client follows redirects by default, as http.Client does. WithFollowRedirects
-turns that off, and Config.DisableRedirects is the same switch from the
-environment:
+A plain client follows redirects, as http.Client does. One with
+WithRequestSigning or WithAuthorization does not, unless it is told to:
 
 	client, err := httpclient.NewHTTPClient(
 		httpclient.WithRequestSigning(signer),
-		httpclient.WithFollowRedirects(false),
+		httpclient.WithFollowRedirects(true),
 	)
 
-It matters for any client that carries a credential, because http.Client
-follows a redirect above every layer this package installs. Each hop is a new
-request through the whole stack — re-signed, rate limited, retried, and judged
-by the breaker on its own — so a signing client that follows a redirect sends
-a freshly, validly signed request to whatever host the redirect names. A
-leaked header would be the smaller problem.
+WithFollowRedirects(false), or Config.DisableRedirects from the environment,
+turns following off for a client of any kind.
+
+A client that carries a credential is different because http.Client follows a
+redirect above every layer this package installs. Each hop is a new request
+through the whole stack — re-signed, rate limited, retried, and judged by the
+breaker on its own — so a signing client that follows a redirect sends a
+freshly, validly signed request to whatever host the redirect names. A leaked
+header would be the smaller problem.
 
 Not followed, the 3xx is the response the caller gets and no second request is
 made. Through Exchange it is a *StatusError whose StatusCode is the 3xx and
@@ -213,14 +247,38 @@ whose Location is where the server pointed. Error does not print Location, for
 the reason it prints the path and not the query: a redirect target's query
 string is where a token ends up.
 
+# Fetching a URL somebody else supplied
+
+A webhook delivery or an import-from-link feature sends requests where its users
+say to, and a user can say 169.254.169.254, or a service that trusts anything
+inside the network. Any client that fetches a caller-supplied URL needs
+WithPublicAddressesOnly:
+
+	client, err := httpclient.NewHTTPClient(
+		httpclient.WithPublicAddressesOnly(),
+	)
+
+The check is made in the dialer, on the address being connected to, so a
+redirect to an internal host and a name that resolves differently the second
+time are both refused. WithDialGuard takes a rule of the caller's own, and an
+address has to satisfy every guard given. It is off by default because most
+clients exist to call internal services.
+
+A refusal matches ErrAddressRefused. It is not retried, and the circuit breaker
+does not count it. A guarded client ignores the proxy environment variables, and
+cannot be combined with WithTransport.
+
 # The nesting is fixed
 
-Outermost to innermost: observability, response cache, circuit breaker, retry,
+Outermost to innermost: observability, authorization, response cache, circuit breaker, retry,
 rate limit, request signing, tracing, base transport. Option order does not
 change it, because only one arrangement of these layers is right and a caller
 who got it wrong would hold a client that looks protected and is not.
 
-The cache is outermost because a hit is not a request. It reaches no wire, so it
+Authorization is above the cache so that the cache can see the credential it has
+to key on.
+
+The cache is above the rest because a hit is not a request. It reaches no wire, so it
 must not report an outcome to a circuit breaker or spend a token from a budget
 that counts requests the origin actually saw. A miss or a revalidation passes
 through all three resilience layers exactly as an uncached request would.
@@ -246,6 +304,10 @@ that never leaves should pay for neither.
 
 Tracing sits below all of them, so each attempt is its own client span instead of
 one span spread over a loop.
+
+That span's url.full is the scheme, host and path only. The query is left out
+because it is where an API key, a signed URL's signature or an OAuth code
+travels, and a tracing backend is no place for one.
 
 # What retrying will and will not do
 

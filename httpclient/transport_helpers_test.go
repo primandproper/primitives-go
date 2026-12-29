@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/shoenig/test/must"
 )

@@ -3,7 +3,7 @@ package redis
 import (
 	"testing"
 
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -61,5 +61,16 @@ func TestWithMetricsProvider(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.metricsProvider)
+	})
+}
+
+func TestWithClock(T *testing.T) {
+	T.Parallel()
+
+	T.Run("an absent or nil clock is the wall clock", func(t *testing.T) {
+		t.Parallel()
+
+		test.NotNil(t, newOptions(nil).clock)
+		test.NotNil(t, newOptions([]Option{WithClock(nil)}).clock)
 	})
 }

@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 )
 
 // printingPublisher stands in for a real broker so the example has something to publish to.

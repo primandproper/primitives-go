@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -136,12 +136,52 @@ func TestResourceMetadata_URL(T *testing.T) {
 		test.StrContains(t, meta.Challenge("", ""), `resource_metadata="`+meta.URL()+`"`)
 	})
 
-	T.Run("keeps a resource's path", func(t *testing.T) {
-		t.Parallel()
+	for name, tc := range map[string]struct {
+		resource string
+		url      string
+		paths    []string
+	}{
+		"no path": {
+			resource: "https://api.example",
+			url:      "https://api.example/.well-known/oauth-protected-resource",
+			paths:    []string{"/.well-known/oauth-protected-resource"},
+		},
+		"a bare trailing slash": {
+			resource: "https://api.example/",
+			url:      "https://api.example/.well-known/oauth-protected-resource",
+			paths:    []string{"/.well-known/oauth-protected-resource"},
+		},
+		"a path": {
+			resource: "https://api.example/mcp",
+			url:      "https://api.example/.well-known/oauth-protected-resource/mcp",
+			paths:    []string{"/.well-known/oauth-protected-resource/mcp", "/mcp/.well-known/oauth-protected-resource"},
+		},
+		"a path with a trailing slash": {
+			resource: "https://api.example:8443/v1/mcp/",
+			url:      "https://api.example:8443/.well-known/oauth-protected-resource/v1/mcp",
+			paths:    []string{"/.well-known/oauth-protected-resource/v1/mcp", "/v1/mcp/.well-known/oauth-protected-resource"},
+		},
+		"an escaped path": {
+			resource: "https://api.example/a%2Fb",
+			url:      "https://api.example/.well-known/oauth-protected-resource/a%2Fb",
+			paths:    []string{"/.well-known/oauth-protected-resource/a%2Fb", "/a%2Fb/.well-known/oauth-protected-resource"},
+		},
+		// RFC 9728 §3.1 inserts ahead of the query as well as the path.
+		"a query": {
+			resource: "https://api.example/mcp?tenant=a/b",
+			url:      "https://api.example/.well-known/oauth-protected-resource/mcp?tenant=a/b",
+			paths:    []string{"/.well-known/oauth-protected-resource/mcp", "/mcp/.well-known/oauth-protected-resource"},
+		},
+	} {
+		T.Run("inserts the well-known path for a resource with "+name, func(t *testing.T) {
+			t.Parallel()
 
-		meta, err := oauth2server.NewResourceMetadata("https://api.example/mcp", []string{testIssuer})
-		must.NoError(t, err)
+			meta, err := oauth2server.NewResourceMetadata(tc.resource, []string{testIssuer})
+			must.NoError(t, err)
 
-		test.EqOp(t, "https://api.example/mcp"+oauth2server.PathProtectedResourceMetadata, meta.URL())
-	})
+			test.EqOp(t, tc.url, meta.URL())
+			test.Eq(t, tc.paths, meta.Paths())
+			test.EqOp(t, tc.resource, meta.Document().Resource)
+		})
+	}
 }

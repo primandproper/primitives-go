@@ -23,4 +23,9 @@ type ClientConfig interface {
 	GetMaxIdleConns() int
 	GetMaxOpenConns() int
 	GetConnMaxLifetime() time.Duration
+	// GetLogQueries reports whether spans may carry the text of the SQL they
+	// cover. It is required rather than an optional capability so that an
+	// implementation has to answer: one that says nothing cannot have its query
+	// text recorded by omission.
+	GetLogQueries() bool
 }

@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	cachememory "github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	idempotencyhttp "github.com/primandproper/primitives-go/v2/idempotency/http"
+	cachememory "github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	idempotencyhttp "github.com/primandproper/primitives-go/v3/idempotency/http"
 )
 
 func newMiddleware() (func(http.Handler) http.Handler, error) {
@@ -37,7 +37,9 @@ func newMiddleware() (func(http.Handler) http.Handler, error) {
 		return nil, err
 	}
 
-	return idempotencyhttp.NewMiddleware(manager)
+	// This API has a single caller. One with users passes a function returning
+	// the authenticated user's ID instead, so that each has their own keys.
+	return idempotencyhttp.NewMiddleware(manager, idempotency.NoPrincipal)
 }
 
 // Example shows the client and server halves together: one key, two requests,

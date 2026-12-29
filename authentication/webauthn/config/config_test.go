@@ -1,14 +1,18 @@
 package webauthncfg
 
 import (
+	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	webauthncache "github.com/primandproper/primitives-go/v2/authentication/webauthn/cache"
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	webauthncache "github.com/primandproper/primitives-go/v3/authentication/webauthn/cache"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -40,29 +44,39 @@ func testSession(challenge string) *webauthn.SessionData {
 		RelyingPartyID: "example.com",
 		UserID:         []byte("user-handle"),
 		Expires:        time.Now().UTC().Add(time.Minute),
+		Ceremony:       webauthn.CeremonyLogin,
 	}
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("fills in the relying party's own", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
-		test.EqOp(t, webauthn.DefaultCeremonyTimeout, cfg.RelyingParty.CeremonyTimeout)
+		test.EqOp(t, webauthn.DefaultCeremonyTimeout, cfg.RelyingParty.CeremonyTimeout.Duration())
+		test.EqOp(t, ProviderCache, cfg.Provider)
+		test.EqOp(t, cachecfg.DefaultEvictionPolicy, cfg.Cache.EvictionPolicy)
 	})
 
 	T.Run("leaves configured values alone", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.RelyingParty.CeremonyTimeout = 30 * time.Second
-		cfg.EnsureDefaults()
+		cfg := Config{}
+		cfg.RelyingParty.CeremonyTimeout = config.Duration(30 * time.Second)
 
-		test.EqOp(t, 30*time.Second, cfg.RelyingParty.CeremonyTimeout)
+		test.EqOp(t, 30*time.Second, cfg.WithDefaults().RelyingParty.CeremonyTimeout.Duration())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{}, cfg)
 	})
 }
 
@@ -102,18 +116,40 @@ func TestNewSessionStore(T *testing.T) {
 	T.Run("builds the cache store", func(t *testing.T) {
 		t.Parallel()
 
-		store, err := NewSessionStore(t.Context(), testConfig())
+		cfg := testConfig()
+
+		store, err := NewSessionStore(t.Context(), cfg)
 		must.NoError(t, err)
 
 		_, ok := store.(*webauthncache.SessionStore)
 		test.True(t, ok)
 
-		// It is a store that works, not merely one that was constructed.
-		must.NoError(t, store.Save(t.Context(), testSession("built"), time.Minute))
+		// Built from a defaulted copy; the caller's config is as written.
+		test.Eq(t, testConfig(), cfg)
 
-		session, err := store.Consume(t.Context(), "built")
+		// It is a store that works, not merely one that was constructed.
+		challenge, err := protocol.CreateChallenge()
 		must.NoError(t, err)
-		test.EqOp(t, "built", session.Challenge)
+		must.NoError(t, store.Save(t.Context(), testSession(challenge.String()), time.Minute))
+
+		session, err := store.Consume(t.Context(), challenge.String())
+		must.NoError(t, err)
+		test.EqOp(t, challenge.String(), session.Challenge)
+	})
+
+	// A synctest bubble fails if a goroutine started in it is still blocked when
+	// it ends, so this fails if the cache's sweep outlives Close.
+	T.Run("closing the store stops the cache's sweep", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			store, err := NewSessionStore(t.Context(), testConfig())
+			must.NoError(t, err)
+
+			closer, ok := store.(io.Closer)
+			must.True(t, ok)
+			test.NoError(t, closer.Close())
+		})
 	})
 
 	T.Run("refuses a nil config", func(t *testing.T) {
@@ -171,9 +207,13 @@ func TestNewRelyingParty(T *testing.T) {
 		store, err := NewSessionStore(t.Context(), testConfig())
 		must.NoError(t, err)
 
-		rp, err := NewRelyingParty(t.Context(), testConfig(), store)
+		cfg := testConfig()
+
+		rp, err := NewRelyingParty(t.Context(), cfg, store)
 		must.NoError(t, err)
 		must.NotNil(t, rp)
+
+		test.Eq(t, testConfig(), cfg)
 
 		// A ceremony begins, which means the relying party and the store under
 		// it were wired to each other rather than merely built.
@@ -182,7 +222,7 @@ func TestNewRelyingParty(T *testing.T) {
 		test.EqOp(t, "example.com", creation.Response.RelyingParty.ID)
 	})
 
-	// The store is somebody else's to configure — under webauthndbcfg it is a
+	// The store is somebody else's to configure — under webauthnsessionscfg it is a
 	// SQL table, built from a block this Config does not have — so a cache
 	// nobody asked for is not this function's business.
 	T.Run("ignores the cache block, having been handed a store", func(t *testing.T) {

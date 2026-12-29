@@ -3,10 +3,10 @@ package idempotency
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 type (
@@ -40,7 +40,9 @@ type (
 		ttl                time.Duration
 		inFlightTTL        time.Duration
 		maxKeyLength       int
+		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
+		ownsStore          bool
 	}
 )
 
@@ -110,10 +112,43 @@ func WithRecordable[T any](recordable func(*T) bool) Option {
 	}
 }
 
-// WithStoreFailurePolicy chooses what happens when the store cannot be read.
+// WithRecordVersion sets the version stamped on every record this Manager
+// writes. A record carrying any other version reads as a miss, so the work
+// runs again rather than replaying something this binary would misread.
+//
+// Bump it whenever T changes shape in a way that matters: a field renamed,
+// retyped, or given a new meaning. The default codec, CBOR, ignores fields it
+// does not know and zero-fills the ones it cannot find, so without a bump a
+// renamed field replays every record still within its TTL with that field
+// silently zeroed. Adding a field whose zero value is a correct answer for old
+// records needs no bump.
+//
+// A non-positive version is ignored: zero is what a record decodes to when it
+// has no version at all, so it cannot be told apart from one.
+func WithRecordVersion(version int) Option {
+	return func(o *managerOptions) {
+		if version > 0 {
+			o.recordVersion = version
+		}
+	}
+}
+
+// WithStoreFailurePolicy chooses what happens when the store or the locker
+// cannot be reached. See StoreFailurePolicy.
 func WithStoreFailurePolicy(policy StoreFailurePolicy) Option {
 	return func(o *managerOptions) {
 		o.storeFailurePolicy = policy
+	}
+}
+
+// WithOwnedStore hands the Manager its record store to close: Close closes it.
+//
+// It is for a caller that builds the store solely for this Manager and keeps no
+// handle of its own, which is what idempotencycfg.NewManager does. Without it
+// the store stays its builder's to close, since it may be shared.
+func WithOwnedStore() Option {
+	return func(o *managerOptions) {
+		o.ownsStore = true
 	}
 }
 
@@ -162,6 +197,9 @@ type DoOption func(*doOptions)
 // option set to a zero value.
 type doOptions struct {
 	ttl *time.Duration
+	// principal needs no pointer: an empty one and an absent one both name the
+	// shared key space.
+	principal string
 }
 
 // newDoOptions applies opts, ignoring nil entries.
@@ -187,5 +225,18 @@ func WithCallTTL(ttl time.Duration) DoOption {
 		if ttl > 0 {
 			o.ttl = &ttl
 		}
+	}
+}
+
+// WithPrincipal scopes this call's key to the caller it came from, so that two
+// principals using the same key hold two records and cannot be answered with
+// each other's results.
+//
+// The transport adapters always pass it. A direct caller of Do should too,
+// whenever the key was chosen by a client. An empty principal is the same as
+// none: the key space every unscoped call shares.
+func WithPrincipal(principal string) DoOption {
+	return func(o *doOptions) {
+		o.principal = principal
 	}
 }

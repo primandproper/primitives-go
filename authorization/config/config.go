@@ -4,16 +4,17 @@ import (
 	"context"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
-	"github.com/primandproper/primitives-go/v2/authorization/cached"
-	"github.com/primandproper/primitives-go/v2/authorization/static"
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/authorization"
+	"github.com/primandproper/primitives-go/v3/authorization/cached"
+	"github.com/primandproper/primitives-go/v3/authorization/static"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -47,7 +48,7 @@ type Config struct {
 	Roles []authorization.Role `json:"roles,omitempty" yaml:"roles,omitempty"`
 	// CacheTTL sets how long a resolution is cached when a cache is supplied to
 	// NewPolicyResolver. Zero uses the cached package's default.
-	CacheTTL time.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
+	CacheTTL config.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -194,7 +195,8 @@ func NewPolicyResolver(
 }
 
 // NewCachedResolver wraps resolver in authorization/cached when c is non-nil,
-// and hands it back untouched when c is nil.
+// and hands it back untouched when c is nil. A nil resolver is
+// errors.ErrNilInputParameter either way.
 //
 // It is exported for authzdbcfg, which builds the SQL-backed resolver this
 // package cannot and then needs the same wrapping applied to it. Keeping the
@@ -223,6 +225,10 @@ func NewCachedResolver(
 		return nil, errors.Wrap(err, "validating authorization config")
 	}
 
+	if resolver == nil {
+		return nil, errors.Wrap(errors.ErrNilInputParameter, "policy resolver")
+	}
+
 	if c == nil {
 		return resolver, nil
 	}
@@ -235,7 +241,7 @@ func NewCachedResolver(
 		cached.WithLogger(o.logger),
 		cached.WithTracerProvider(o.tracerProvider),
 		cached.WithMetricsProvider(o.metricsProvider),
-		cached.WithTTL(cfg.CacheTTL),
+		cached.WithTTL(cfg.CacheTTL.Duration()),
 	}, o.cached...)...)
 	if err != nil {
 		return nil, err

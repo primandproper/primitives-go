@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	ratelimitinghttp "github.com/primandproper/primitives-go/v2/ratelimiting/http"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	ratelimitinghttp "github.com/primandproper/primitives-go/v3/ratelimiting/http"
 )
 
 func ExampleNewMiddleware() {
@@ -19,6 +19,8 @@ func ExampleNewMiddleware() {
 	}
 	defer limiter.Close()
 
+	// Install this after the middleware that authenticates X-API-Key. Before it,
+	// a client could send a new key, and get a new allowance, on every request.
 	mw, err := ratelimitinghttp.NewMiddleware(limiter,
 		ratelimitinghttp.FirstNonEmpty(
 			ratelimitinghttp.KeyByHeader("X-API-Key"),

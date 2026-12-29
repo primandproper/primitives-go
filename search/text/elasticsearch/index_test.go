@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/shoenig/test"
@@ -100,6 +100,7 @@ func TestIndexManager_Index_CircuitBroken(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -107,6 +108,7 @@ func TestIndexManager_Index_CircuitBroken(T *testing.T) {
 		err := im.Index(context.Background(), "id", make(chan int))
 		test.Error(t, err)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("with unreachable server", func(t *testing.T) {
@@ -213,6 +215,7 @@ func TestIndexManager_Search_CircuitBroken(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -222,6 +225,7 @@ func TestIndexManager_Search_CircuitBroken(T *testing.T) {
 		test.Nil(t, results)
 		test.ErrorIs(t, err, textsearch.ErrEmptyQueryProvided)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("with unreachable server", func(t *testing.T) {
@@ -277,7 +281,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 		test.SliceLen(t, 1, cb.SucceededCalls())
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.SearchQueryKey: "test",
+			keys.SearchQueryLengthKey: len("test"),
 		})
 	})
 
@@ -319,7 +323,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
-			FailedFunc:        func() {},
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerWithServer(t, server, cb)
@@ -328,7 +332,7 @@ func TestIndexManager_Search_Unit(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
-		test.SliceLen(t, 1, cb.FailedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -377,7 +381,7 @@ func TestIndexManager_Search_SourceUnmarshalError_Unit(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
-			FailedFunc:        func() {},
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerWithServer(t, server, cb)
@@ -386,7 +390,7 @@ func TestIndexManager_Search_SourceUnmarshalError_Unit(T *testing.T) {
 		test.Error(t, err)
 		test.Nil(t, results)
 		test.SliceLen(t, 1, cb.CannotProceedCalls())
-		test.SliceLen(t, 1, cb.FailedCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -652,6 +656,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -664,6 +669,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		results, searchErr := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Limit: 25, Cursor: cursor})
 		test.ErrorIs(t, searchErr, textsearch.ErrResultWindowExceeded)
 		test.Nil(t, results)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("a cursor from another backend is refused", func(t *testing.T) {
@@ -671,6 +677,7 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
 		}
 
 		im, _ := buildTestIndexManagerForUnit(t, cb)
@@ -681,5 +688,23 @@ func TestIndexManager_Search_Pagination(T *testing.T) {
 		results, searchErr := im.Search(context.Background(), textsearch.SearchRequest{Query: "test", Cursor: cursor})
 		test.ErrorIs(t, searchErr, textsearch.ErrInvalidCursor)
 		test.Nil(t, results)
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
+}
+
+func TestNewIndexManager_NilCircuitBreaker(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+
+	// Construction itself asks the breaker, to check that the index exists.
+	im, err := NewIndexManager[example](t.Context(), &Config{Address: server.URL}, "test", nil)
+	must.NoError(t, err)
+
+	test.NoError(t, im.Index(t.Context(), "123", &example{ID: "123"}))
 }

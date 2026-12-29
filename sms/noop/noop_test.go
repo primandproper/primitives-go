@@ -3,7 +3,7 @@ package noop
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/sms"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

@@ -3,11 +3,11 @@ package webauthncfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	webauthncache "github.com/primandproper/primitives-go/v2/authentication/webauthn/cache"
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	webauthncache "github.com/primandproper/primitives-go/v3/authentication/webauthn/cache"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -43,30 +43,45 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults fills in zero fields, including the relying party's own.
-func (cfg *Config) EnsureDefaults() {
-	cfg.RelyingParty.EnsureDefaults()
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// the relying party's and the cache's included. It never modifies cfg.
+func (cfg Config) WithDefaults() Config {
+	cfg.RelyingParty = cfg.RelyingParty.WithDefaults()
+	cfg.Cache = cfg.Cache.WithDefaults()
 
 	if cfg.Provider == "" {
 		cfg.Provider = ProviderCache
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config struct.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.RelyingParty,
-			validation.By(func(any) error { return cfg.RelyingParty.ValidateWithContext(ctx) })),
-		validation.Field(&cfg.Cache,
-			validation.By(func(any) error { return cfg.Cache.ValidateWithContext(ctx) })),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.RelyingParty,
+			validation.By(func(any) error { return resolved.RelyingParty.ValidateWithContext(ctx) })),
+		validation.Field(&resolved.Cache,
+			validation.By(func(any) error { return resolved.Cache.ValidateWithContext(ctx) })),
 	)
 }
 
 // NewSessionStore builds the cache-backed ceremony store, and refuses any other
 // provider.
 //
-// A deployment holding ceremony state in SQL calls webauthndbcfg.NewSessionStore
+// A deployment holding ceremony state in SQL calls webauthnsessionscfg.NewSessionStore
 // instead, which selects between that table and this store.
+//
+// ctx bounds construction only. The store owns the cache built here, and a caller
+// done with it must close it or a memory cache's sweep never stops.
+// webauthn.SessionStore has no Close, since a SQL-backed store has nothing to
+// release, but what this returns always satisfies io.Closer:
+//
+//	if closer, ok := store.(io.Closer); ok {
+//		err = closer.Close()
+//	}
 //
 // The refusal lives here and deliberately not in ValidateWithContext. The
 // domain half embeds this Config with no env tag, so one PROVIDER populates
@@ -85,23 +100,25 @@ func NewSessionStore(
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is theirs.
+	resolved := cfg.WithDefaults()
 
-	if p := cfgnorm.Provider(cfg.Provider); p != ProviderCache {
+	if p := cfgnorm.Provider(resolved.Provider); p != ProviderCache {
 		return nil, errors.Wrapf(errors.ErrUnknownProvider,
 			"webauthn ceremony store provider %q: this config builds the cache-backed store only, "+
 				"and a SQL-backed one is built by platform-go's "+
-				"authentication/webauthnsessions/config", cfg.Provider)
+				"authentication/webauthnsessions/config", resolved.Provider)
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating webauthn config")
 	}
 
-	return newSessionStore(ctx, cfg, o)
+	return newSessionStore(ctx, &resolved, o)
 }
 
-// newSessionStore builds the cache and the store over it.
+// newSessionStore builds the cache and the store over it. cfg has already had
+// its defaults applied.
 func newSessionStore(
 	ctx context.Context,
 	cfg *Config,
@@ -121,11 +138,12 @@ func newSessionStore(
 	// webauthn.SessionStore on the error path — a value that passes a caller's
 	// nil check and panics on the first Save.
 	store, err := webauthncache.NewSessionStore(c, append([]webauthncache.Option{
+		webauthncache.WithOwnedCache(),
 		webauthncache.WithLogger(o.logger),
 		webauthncache.WithTracerProvider(o.tracerProvider),
 	}, o.cacheStore...)...)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.Close())
 	}
 
 	return store, nil
@@ -136,7 +154,7 @@ func newSessionStore(
 // The store is a parameter rather than something this function builds, and that
 // is the seam the tier split runs along — see the package documentation. A
 // caller that wants the store selected for it, from a provider string, calls
-// webauthndbcfg.NewRelyingParty.
+// webauthnsessionscfg.NewRelyingParty.
 //
 // Only the relying party's own configuration is validated, not the Config's
 // Cache block, because the store has already been built by whoever is handing
@@ -156,13 +174,13 @@ func NewRelyingParty(
 
 	o := newOptions(opts)
 
-	cfg.EnsureDefaults()
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.RelyingParty.ValidateWithContext(ctx); err != nil {
+	if err := resolved.RelyingParty.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating webauthn config")
 	}
 
-	return webauthn.NewRelyingParty(ctx, &cfg.RelyingParty, store, append([]webauthn.Option{
+	return webauthn.NewRelyingParty(ctx, &resolved.RelyingParty, store, append([]webauthn.Option{
 		webauthn.WithLogger(o.logger),
 		webauthn.WithTracerProvider(o.tracerProvider),
 		webauthn.WithMetricsProvider(o.metricsProvider),

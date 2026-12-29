@@ -1,9 +1,9 @@
 package http
 
 import (
-	"github.com/primandproper/primitives-go/v2/healthcheck"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/healthcheck"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the server this package constructs. The zero configuration
@@ -12,11 +12,13 @@ import (
 type Option func(*options)
 
 type options struct {
-	logger         logging.Logger
-	tracerProvider tracing.Provider
-	healthRegistry healthcheck.Registry
-	serviceName    string
-	versionRoute   bool
+	logger           logging.Logger
+	tracerProvider   tracing.Provider
+	healthRegistry   healthcheck.Registry
+	serviceName      string
+	versionRoute     bool
+	verboseReadiness bool
+	spaFallback      bool
 }
 
 func newOptions(opts []Option) *options {
@@ -73,4 +75,28 @@ func WithHealthRegistry(registry healthcheck.Registry) Option {
 // service exposing it on a public listener says so rather than inheriting it.
 func WithVersionEndpoint() Option {
 	return func(o *options) { o.versionRoute = true }
+}
+
+// WithVerboseReadiness includes each failing component's error text in
+// ReadinessPath's body, which otherwise carries names and statuses only.
+//
+// That text is whatever the dependency's driver said, and it routinely names
+// internal hosts, users and databases. The probe routes are unauthenticated, so
+// this is for a server or handler bound to a private listener.
+func WithVerboseReadiness() Option {
+	return func(o *options) { o.verboseReadiness = true }
+}
+
+// WithSPAFallback makes RootLevelAssetsHandler answer an unknown path with
+// index.html, for a single-page app that routes on the client. Loading
+// /users/123 directly then returns the app shell rather than a 404.
+//
+// It applies only to a path whose last segment has no file extension, so a
+// missing script or image is still a 404. A client-side route ending in
+// something that reads as an extension, such as /users/jane.doe, is a 404 too.
+//
+// It is off by default because it answers 200 for paths that do not exist. The
+// handler is the only thing that reads it.
+func WithSPAFallback() Option {
+	return func(o *options) { o.spaFallback = true }
 }

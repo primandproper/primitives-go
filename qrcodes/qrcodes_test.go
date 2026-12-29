@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
@@ -120,5 +120,43 @@ func Test_builder_BuildQRCode(T *testing.T) {
 		test.EqOp(t, "SECRET&123", parsed.Query().Get("secret"))
 		// The label decodes back to the literal "issuer:username".
 		test.StrContains(t, parsed.Path, "My & App:user name")
+	})
+}
+
+func TestStandardBuilder_OTPAuthURI(T *testing.T) {
+	T.Parallel()
+
+	T.Run("encodes spaces as %20", func(t *testing.T) {
+		t.Parallel()
+
+		actual := NewBuilder("Acme Cloud").OTPAuthURI("user name", "SECRET")
+
+		test.EqOp(t, "otpauth://totp/Acme%20Cloud:user%20name?issuer=Acme%20Cloud&secret=SECRET", actual)
+	})
+
+	T.Run("keeps a literal plus in the issuer", func(t *testing.T) {
+		t.Parallel()
+
+		parsed, err := url.Parse(NewBuilder("Acme + Co").OTPAuthURI("username", "SECRET"))
+		must.NoError(t, err)
+
+		test.StrContains(t, parsed.RawQuery, "issuer=Acme%20%2B%20Co")
+		test.EqOp(t, "Acme + Co", parsed.Query().Get("issuer"))
+	})
+
+	T.Run("is what the QR code encodes", func(t *testing.T) {
+		t.Parallel()
+
+		b := NewBuilder("Acme Cloud")
+
+		var captured string
+		b.qrEncode = func(content string, level qr.ErrorCorrectionLevel, mode qr.Encoding) (barcode.Barcode, error) {
+			captured = content
+			return qr.Encode(content, level, mode)
+		}
+
+		_, err := b.BuildQRCode(t.Context(), "username", "SECRET")
+		must.NoError(t, err)
+		test.EqOp(t, b.OTPAuthURI("username", "SECRET"), captured)
 	})
 }

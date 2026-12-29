@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	authtotp "github.com/primandproper/primitives-go/v2/authentication/totp"
+	authtotp "github.com/primandproper/primitives-go/v3/authentication/totp"
 
 	"github.com/pquerna/otp/totp"
 	"github.com/shoenig/test/must"
@@ -19,8 +19,11 @@ func BenchmarkVerifier_Verify(b *testing.B) {
 	must.NoError(b, err)
 
 	for b.Loop() {
-		errSink = v.Verify(ctx, secret, code)
+		stepSink, errSink = v.Verify(ctx, secret, code)
 	}
 }
 
-var errSink error
+var (
+	stepSink authtotp.Step
+	errSink  error
+)

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
 )
 
 // RandomQuery renders one live row at random: the table's projection, ordered

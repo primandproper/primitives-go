@@ -3,7 +3,7 @@ package messagequeue
 import (
 	"context"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 type (
@@ -12,18 +12,35 @@ type (
 	// # Per-message options
 	//
 	// Both methods take PublishOptions, which carry what the message is rather
-	// than how the publisher is built — today the ordering key and the
-	// deduplication key. They are per call because one publisher serves every
-	// entity on its topic, and the key belongs to the entity.
+	// than how the publisher is built — its ordering key, its deduplication key
+	// and its attributes. They are per call because one publisher serves every
+	// entity on its topic, and all three belong to the entity.
 	//
 	// An option a backend has no concept for is ignored rather than rejected, so
 	// that a caller can pass the same options to whichever publisher it was
 	// wired with. PublishOptions documents, field by field, which backends
 	// honor what.
+	//
+	// # What goes on the wire
+	//
+	// A []byte or json.RawMessage is sent as it is. Anything else is encoded as
+	// JSON. A caller with another codec encodes first and publishes the bytes.
+	//
+	// # Trace context
+	//
+	// Every publish injects its span's context into the message's attributes,
+	// through the globally configured OpenTelemetry propagator, and every
+	// consumer extracts it, so a handler's span descends from the publish that
+	// caused it. A process that has configured no propagator injects nothing;
+	// observability.InstallGlobals configures one.
 	Publisher interface {
-		// Stop halts all publishing.
+		// Stop halts all publishing and releases the topic: the provider's next
+		// NewPublisher for it builds a new publisher rather than returning this
+		// one. A provider hands every caller for a topic the same publisher, so
+		// stopping it stops it for all of them.
 		Stop()
-		// Publish writes a message onto a message queue.
+		// Publish writes a message onto a message queue. It gives up when ctx is
+		// done, in which case the message may or may not have been sent.
 		Publish(ctx context.Context, data any, opts ...PublishOption) error
 		// PublishAsync writes a message onto a message queue, logging any error
 		// instead of returning it.
@@ -46,16 +63,4 @@ type (
 var (
 	// ErrEmptyTopicName is returned when a topic name is empty.
 	ErrEmptyTopicName = platformerrors.New("empty topic name")
-
-	// ErrConsumerAlreadyRegistered is returned when a second consumer is
-	// requested for a topic a provider already has one for.
-	//
-	// Providers cache consumers by topic, and the cache used to win silently:
-	// the second caller got the first caller's consumer, wired to the first
-	// caller's handler, and their own handler was never invoked for any message.
-	// Nothing failed and nothing logged — the messages simply went somewhere else.
-	//
-	// One consumer per topic per provider is the rule; a caller that wants two
-	// behaviors for one topic multiplexes inside its own handler.
-	ErrConsumerAlreadyRegistered = platformerrors.New("a consumer is already registered for this topic")
 )

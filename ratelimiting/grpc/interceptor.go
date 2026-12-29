@@ -5,17 +5,19 @@ import (
 	"fmt"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/internal/ratelimitfields"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -183,16 +185,18 @@ func (g *guard) admit(ctx context.Context, info *grpc.UnaryServerInfo) error {
 
 	op.SpanOnly(keys.RateLimitKeyKey, key)
 
-	allowed, err := g.limiter.Allow(ctx, key)
+	decision, err := g.limiter.Allow(ctx, key)
 	if err != nil {
 		return g.fail(ctx, op, attrs, err, "consulting the rate limiter")
 	}
 
-	if !allowed {
+	sendRateLimitMetadata(ctx, op, &decision)
+
+	if !decision.Allowed {
 		g.refusedCounter.Add(ctx, 1, attrs)
 
 		refusal := limitedError{}
-		if delay, hinted := g.retryAfter(ctx, key); hinted {
+		if delay, hinted := g.retryAfter(decision.RetryAfter); hinted {
 			refusal = limitedError{retryAfter: delay, hasHint: true}
 			op.SpanOnly(keys.RetryAfterKey, delay.String())
 		}
@@ -208,6 +212,32 @@ func (g *guard) admit(ctx context.Context, info *grpc.UnaryServerInfo) error {
 	g.allowedCounter.Add(ctx, 1, attrs)
 
 	return nil
+}
+
+// sendRateLimitMetadata describes decision to the caller in the response's
+// header metadata, which is sent with the refusal or with the handler's answer.
+// A limiter that states no limit sends none, and one that cannot say when the
+// limit resets sends no ratelimit-reset.
+func sendRateLimitMetadata(ctx context.Context, op observability.Operation, decision *ratelimiting.Decision) {
+	fields, ok := ratelimitfields.New(decision, time.Now())
+	if !ok {
+		return
+	}
+
+	md := metadata.Pairs(
+		RateLimitLimitMetadata, fields.Limit,
+		RateLimitRemainingMetadata, fields.Remaining,
+	)
+	if fields.Reset != "" {
+		md.Set(RateLimitResetMetadata, fields.Reset)
+	}
+
+	// This fails when there is no transport to send on, as when an interceptor
+	// is called directly, or when the headers have already gone. The decision
+	// stands either way.
+	if err := grpc.SetHeader(ctx, md); err != nil {
+		op.Logger().WithValue("reason", err.Error()).Debug("could not send rate limit metadata")
+	}
 }
 
 // fail resolves an RPC the limiter could not rule on, per WithFailClosed,
@@ -236,9 +266,9 @@ func (g *guard) fail(
 // retryAfter resolves the hint for a refusal: the limiter's own estimate when
 // it has one, the configured fallback otherwise, and nothing when that fallback
 // has been suppressed.
-func (g *guard) retryAfter(ctx context.Context, key string) (time.Duration, bool) {
-	if delay, ok := ratelimiting.RetryAfterFor(ctx, g.limiter, key); ok && delay > 0 {
-		return delay, true
+func (g *guard) retryAfter(estimate time.Duration) (time.Duration, bool) {
+	if estimate > 0 {
+		return estimate, true
 	}
 
 	if g.cfg.retryAfter <= 0 {

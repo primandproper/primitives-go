@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	cachememory "github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	idempotencygrpc "github.com/primandproper/primitives-go/v2/idempotency/grpc"
+	cachememory "github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	idempotencygrpc "github.com/primandproper/primitives-go/v3/idempotency/grpc"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -38,7 +38,10 @@ func newInterceptor() (grpc.UnaryServerInterceptor, error) {
 		return nil, err
 	}
 
-	return idempotencygrpc.NewUnaryServerInterceptor(manager)
+	// This service has a single caller. One with users passes a function
+	// returning the authenticated user's ID instead, so that each has their own
+	// keys.
+	return idempotencygrpc.NewUnaryServerInterceptor(manager, idempotency.NoPrincipal)
 }
 
 // ExampleNewUnaryServerInterceptor shows a retried call reaching the handler

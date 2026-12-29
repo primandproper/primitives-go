@@ -8,13 +8,13 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 // serviceName names this component's logger, tracer, and metrics.
@@ -59,7 +59,8 @@ type middleware struct {
 // there is no configuration under which an unsigned request reaches the
 // handler, because a guard that can be talked out of guarding is not one.
 //
-//	verifier, err := requestsigning.NewVerifier(keys)
+//	verifier, err := requestsigning.NewVerifier(keys,
+//		requestsigning.WithPublicHosts("api.example.com"))
 //	if err != nil {
 //		return err
 //	}

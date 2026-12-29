@@ -7,17 +7,17 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	cachemock "github.com/primandproper/primitives-go/v2/cache/mock"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	grpcerrors "github.com/primandproper/primitives-go/v2/errors/grpc"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/cache"
+	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	grpcerrors "github.com/primandproper/primitives-go/v3/errors/grpc"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -37,8 +37,100 @@ func TestNewUnaryServerInterceptor(T *testing.T) {
 	T.Run("rejects a nil manager", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewUnaryServerInterceptor(nil)
+		_, err := NewUnaryServerInterceptor(nil, idempotency.NoPrincipal)
 		test.ErrorIs(t, err, ErrNilManager)
+	})
+
+	T.Run("rejects a nil principal extractor", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := NewUnaryServerInterceptor(newTestManager(t), nil)
+		test.ErrorIs(t, err, idempotency.ErrNilPrincipalExtractor)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
+	})
+}
+
+// TestInterceptor_Principals covers two callers presenting one key. Neither may
+// see, or be refused because of, the other's record.
+func TestInterceptor_Principals(T *testing.T) {
+	T.Parallel()
+
+	type userKey struct{}
+
+	principal := func(ctx context.Context) (string, error) {
+		user, _ := ctx.Value(userKey{}).(string)
+
+		return user, nil
+	}
+
+	as := func(ctx context.Context, user string) context.Context {
+		return context.WithValue(keyed(ctx, testKey), userKey{}, user)
+	}
+
+	// call answers with the caller's name, so a reply served to the wrong
+	// caller is visible as such.
+	call := func(ctx context.Context, i grpc.UnaryServerInterceptor, request string, calls *int) (string, error) {
+		reply, err := i(ctx, str(request), info(), func(ctx context.Context, _ any) (any, error) {
+			*calls++
+			user, _ := ctx.Value(userKey{}).(string)
+
+			return str("for " + user), nil
+		})
+		if err != nil {
+			return "", err
+		}
+
+		return reply.(*wrapperspb.StringValue).GetValue(), nil
+	}
+
+	T.Run("the same key and request run once per principal", func(t *testing.T) {
+		t.Parallel()
+
+		var calls int
+		interceptor := newScopedInterceptor(t, newTestManager(t), principal)
+
+		for range 2 {
+			for _, user := range []string{"alice", "bob"} {
+				got, err := call(as(t.Context(), user), interceptor, "req", &calls)
+				must.NoError(t, err)
+				test.EqOp(t, "for "+user, got)
+			}
+		}
+
+		test.EqOp(t, 2, calls)
+	})
+
+	T.Run("the same key with different requests succeeds for both", func(t *testing.T) {
+		t.Parallel()
+
+		var calls int
+		interceptor := newScopedInterceptor(t, newTestManager(t), principal)
+
+		for _, user := range []string{"alice", "bob"} {
+			got, err := call(as(t.Context(), user), interceptor, "req from "+user, &calls)
+			must.NoError(t, err)
+			test.EqOp(t, "for "+user, got)
+		}
+
+		test.EqOp(t, 2, calls)
+	})
+
+	T.Run("NoPrincipal shares one key space", func(t *testing.T) {
+		t.Parallel()
+
+		var calls int
+		interceptor := newScopedInterceptor(t, newTestManager(t), idempotency.NoPrincipal)
+
+		_, err := call(as(t.Context(), "alice"), interceptor, "req", &calls)
+		must.NoError(t, err)
+
+		got, err := call(as(t.Context(), "bob"), interceptor, "req", &calls)
+		must.NoError(t, err)
+		test.EqOp(t, "for alice", got)
+
+		_, err = call(as(t.Context(), "bob"), interceptor, "another", &calls)
+		test.EqOp(t, codes.InvalidArgument, status.Code(err))
+		test.EqOp(t, 1, calls)
 	})
 }
 
@@ -155,6 +247,38 @@ func TestInterceptor_Replay(T *testing.T) {
 		test.EqOp(t, "bad amount", status.Convert(err).Message())
 	})
 
+	// The details are often the useful half of a rejection: which field was
+	// wrong, and why. A replay that kept the code and dropped them answered the
+	// retry with less than the original call did.
+	T.Run("replays a client-fault error with its details", func(t *testing.T) {
+		t.Parallel()
+
+		withDetails, err := status.New(codes.InvalidArgument, "bad amount").
+			WithDetails(str("amount must be positive"), wrapperspb.Int64(-5))
+		must.NoError(t, err)
+
+		handler := newCountingHandler(nil)
+		handler.err = withDetails.Err()
+		interceptor := newTestInterceptor(t)
+		ctx := keyed(t.Context(), testKey)
+
+		_, err = interceptor(ctx, str("req"), info(), handler.handle)
+		test.EqOp(t, codes.InvalidArgument, status.Code(err))
+
+		_, err = interceptor(ctx, str("req"), info(), handler.handle)
+		test.EqOp(t, int64(1), handler.Calls())
+
+		replayed := status.Convert(err)
+		test.EqOp(t, codes.InvalidArgument, replayed.Code())
+		test.EqOp(t, "bad amount", replayed.Message())
+		test.True(t, proto.Equal(withDetails.Proto(), replayed.Proto()))
+
+		details := replayed.Details()
+		must.SliceLen(t, 2, details)
+		test.EqOp(t, "amount must be positive", details[0].(*wrapperspb.StringValue).Value)
+		test.EqOp(t, int64(-5), details[1].(*wrapperspb.Int64Value).Value)
+	})
+
 	// A server-fault code usually means the work never landed, so pinning it
 	// for the whole TTL would leave the caller unable to ever succeed.
 	T.Run("does not record a server-fault error", func(t *testing.T) {
@@ -262,30 +386,6 @@ func TestInterceptor_Mismatch(T *testing.T) {
 
 		_, err = interceptor(ctx, str("req"), infoFor("/test.Charges/Refund"), handler.handle)
 
-		test.EqOp(t, codes.InvalidArgument, status.Code(err))
-	})
-
-	T.Run("a different principal is InvalidArgument", func(t *testing.T) {
-		t.Parallel()
-
-		type userKey struct{}
-
-		handler := newCountingHandler(str("ch_1"))
-		interceptor := newTestInterceptor(t, WithPrincipalExtractor(func(ctx context.Context) (string, error) {
-			user, _ := ctx.Value(userKey{}).(string)
-
-			return user, nil
-		}))
-
-		alice := context.WithValue(keyed(t.Context(), testKey), userKey{}, "alice")
-		bob := context.WithValue(keyed(t.Context(), testKey), userKey{}, "bob")
-
-		_, err := interceptor(alice, str("req"), info(), handler.handle)
-		must.NoError(t, err)
-
-		// Without the principal in the fingerprint bob would be handed alice's
-		// reply.
-		_, err = interceptor(bob, str("req"), info(), handler.handle)
 		test.EqOp(t, codes.InvalidArgument, status.Code(err))
 	})
 
@@ -478,6 +578,36 @@ func TestRecord(T *testing.T) {
 func TestReplay(T *testing.T) {
 	T.Parallel()
 
+	T.Run("reports a corrupt status detail", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := replay(&Response{
+			StatusCode:    uint32(codes.InvalidArgument),
+			StatusMessage: "bad amount",
+			StatusDetails: [][]byte{{0xff, 0xff, 0xff}},
+		})
+		test.Error(t, err)
+		test.NotEq(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Details push a rejection past the cap the same way a reply does. The
+	// code and message are what make it a stable answer, so they are kept.
+	T.Run("drops details that outgrow the cap but keeps the status", func(t *testing.T) {
+		t.Parallel()
+
+		withDetails, err := status.New(codes.InvalidArgument, "bad amount").
+			WithDetails(str(strings.Repeat("x", 64)))
+		must.NoError(t, err)
+
+		recorded, err := record(nil, withDetails.Err(), 16)
+		must.NoError(t, err)
+		test.SliceEmpty(t, recorded.StatusDetails)
+
+		_, err = replay(recorded)
+		test.EqOp(t, codes.InvalidArgument, status.Code(err))
+		test.EqOp(t, "bad amount", status.Convert(err).Message())
+	})
+
 	// A reply whose type this binary cannot find cannot be rebuilt. That
 	// happens when a record outlives the deploy that wrote it.
 	T.Run("reports an unknown message type", func(t *testing.T) {
@@ -644,9 +774,9 @@ func TestInterceptor_Options(T *testing.T) {
 		t.Parallel()
 
 		handler := newCountingHandler(str("ch_1"))
-		interceptor := newTestInterceptor(t, WithPrincipalExtractor(func(context.Context) (string, error) {
+		interceptor := newScopedInterceptor(t, newTestManager(t), func(context.Context) (string, error) {
 			return "", platformerrors.New("no principal")
-		}))
+		})
 
 		_, err := interceptor(keyed(t.Context(), testKey), str("req"), info(), handler.handle)
 
@@ -703,7 +833,7 @@ func TestInterceptor_Options(T *testing.T) {
 				},
 			}
 
-			_, err := NewUnaryServerInterceptor(newTestManager(t), WithMetricsProvider(provider))
+			_, err := NewUnaryServerInterceptor(newTestManager(t), idempotency.NoPrincipal, WithMetricsProvider(provider))
 			test.ErrorIs(t, err, boom, test.Sprintf("building %s", failing))
 		}
 	})

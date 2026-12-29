@@ -3,11 +3,13 @@ package posthog
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 type Config struct {
-	APIKey string `env:"API_KEY" json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
+	APIKey config.Secret `env:"API_KEY" json:"apiKey,omitzero" yaml:"apiKey,omitempty"`
 	// Endpoint is the PostHog ingestion host. Leave empty for PostHog US Cloud
 	// (the default); set it for EU Cloud (https://eu.posthog.com) or a self-hosted
 	// instance.

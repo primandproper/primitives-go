@@ -2,8 +2,15 @@ package oauth2server
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"net/http"
 )
+
+// MaxFormBodyBytes bounds the body of a request to /authorize or /token.
+//
+// Both read it before anybody has authenticated, so it is held to the ceiling
+// /register is rather than to the 10 MB net/http allows a form by default.
+const MaxFormBodyBytes = MaxRegistrationBodyBytes
 
 // The RFC 6749 §5.2 / §4.1.2.1 error codes, plus the two later ones this
 // server can emit. They are the strings a client branches on, so they are
@@ -69,6 +76,26 @@ func (e *protocolError) Unwrap() error { return e.cause }
 // newProtocolError builds an error response.
 func newProtocolError(status int, code, description string, cause error) *protocolError {
 	return &protocolError{status: status, code: code, description: description, cause: cause}
+}
+
+// parseForm parses a request's form, refusing a body over MaxFormBodyBytes.
+//
+// The capped reader is left on the request, so a body ParseForm does not read —
+// a multipart one — is held to the same ceiling when a seam parses it.
+func parseForm(res http.ResponseWriter, req *http.Request) *protocolError {
+	if req.Body != nil {
+		req.Body = http.MaxBytesReader(res, req.Body, MaxFormBodyBytes)
+	}
+
+	if err := req.ParseForm(); err != nil {
+		if _, ok := stderrors.AsType[*http.MaxBytesError](err); ok {
+			return newProtocolError(http.StatusRequestEntityTooLarge, ErrorCodeInvalidRequest, "request body is too large", err)
+		}
+
+		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest, "malformed request", err)
+	}
+
+	return nil
 }
 
 // errorBody is the JSON an OAuth error response carries.

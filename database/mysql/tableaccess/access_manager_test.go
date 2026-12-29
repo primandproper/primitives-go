@@ -8,8 +8,8 @@ import (
 	"hash/fnv"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/mysqltest"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/mysqltest"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/shoenig/test"
@@ -71,17 +71,19 @@ func runWithTestMySQL(t *testing.T, fn func(ctx context.Context, adminDB *sql.DB
 // runWithTestMySQLInstance is runWithTestMySQL without the root connection, for
 // the tests that need the container itself — to open a pool of their own
 // instrumentation, or to connect as a user they just created.
-func runWithTestMySQLInstance(t *testing.T, fn func(ctx context.Context, my *mysqltest.Instance)) {
+//
+// The image is defaultMySQLImage unless opts say otherwise.
+func runWithTestMySQLInstance(t *testing.T, fn func(ctx context.Context, my *mysqltest.Instance), opts ...mysqltest.Option) {
 	t.Helper()
 
 	dbUsername := fmt.Sprintf("u%d", hashStringToNumber(t.Name()))
 	dbPassword := reverseString(dbUsername)
 	dbName := splitReverseConcat(dbUsername)
 
-	mysqltest.Run(t, fn,
+	mysqltest.Run(t, fn, append([]mysqltest.Option{
 		mysqltest.WithImage(defaultMySQLImage),
 		mysqltest.WithCredentials(dbName, dbUsername, dbPassword),
-	)
+	}, opts...)...)
 }
 
 func TestQuoteLiteral(T *testing.T) {
@@ -142,31 +144,59 @@ func TestQuoteLiteral(T *testing.T) {
 	}
 }
 
-func TestIsValidPrivilege(T *testing.T) {
+func TestIsTablePrivilege(T *testing.T) {
 	T.Parallel()
 
 	T.Run("valid privileges", func(t *testing.T) {
 		t.Parallel()
 
-		validPrivileges := []Privilege{
-			PrivilegeSelect,
-			PrivilegeInsert,
-			PrivilegeUpdate,
-			PrivilegeDelete,
-			PrivilegeReferences,
-			PrivilegeTrigger,
-			PrivilegeConnect,
+		validPrivileges := []database.Privilege{
+			database.PrivilegeSelect,
+			database.PrivilegeInsert,
+			database.PrivilegeUpdate,
+			database.PrivilegeDelete,
+			database.PrivilegeReferences,
+			database.PrivilegeTrigger,
 		}
 
 		for _, p := range validPrivileges {
-			test.True(t, isValidPrivilege(p), test.Sprintf("expected %q to be valid", p))
+			test.True(t, isTablePrivilege(p), test.Sprintf("expected %q to be valid", p))
 		}
 	})
 
 	T.Run("invalid privilege", func(t *testing.T) {
 		t.Parallel()
-		test.False(t, isValidPrivilege("INVALID"))
+
+		for _, p := range []database.Privilege{"INVALID", database.PrivilegeConnect, database.PrivilegeTruncate} {
+			test.False(t, isTablePrivilege(p), test.Sprintf("expected %q to be invalid", p))
+		}
 	})
+}
+
+func TestQuoteGrantee(T *testing.T) {
+	T.Parallel()
+
+	tests := []struct {
+		name     string
+		user     string
+		host     string
+		expected string
+		mariaDB  bool
+	}{
+		{name: "account", user: "alice", host: "%", expected: `'alice'@'%'`},
+		{name: "account on MariaDB", user: "alice", host: "%", mariaDB: true, expected: `'alice'@'%'`},
+		{name: "role on MariaDB", user: "readers", mariaDB: true, expected: `'readers'`},
+		{name: "empty host on MySQL", user: "alice", expected: `'alice'@''`},
+		{name: "both parts are escaped", user: `a'b`, host: `c\`, expected: `'a''b'@'c\\'`},
+	}
+
+	for _, tt := range tests {
+		T.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, tt.expected, quoteGrantee(tt.user, tt.host, tt.mariaDB))
+		})
+	}
 }
 
 func TestManager_GrantUserAccessToTable_InvalidPrivilege(T *testing.T) {
@@ -175,10 +205,14 @@ func TestManager_GrantUserAccessToTable_InvalidPrivilege(T *testing.T) {
 	T.Run("returns error for invalid privilege", func(t *testing.T) {
 		t.Parallel()
 
+		// A nil pool: reaching the database would panic.
 		m := NewManager(nil)
-		err := m.GrantUserAccessToTable(t.Context(), "user", "schema", "table", "INVALID")
-		test.Error(t, err)
-		test.StrContains(t, err.Error(), "invalid privilege")
+
+		for _, privilege := range []database.Privilege{"INVALID", database.PrivilegeConnect, database.PrivilegeTruncate} {
+			err := m.GrantUserAccessToTable(t.Context(), "user", "schema", "table", privilege)
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), "invalid privilege")
+		}
 	})
 }
 
@@ -486,7 +520,7 @@ func TestManager_GrantUserAccessToTable(T *testing.T) {
 				fmt.Sprintf("CREATE TABLE %#q.%#q (id INT PRIMARY KEY)", schema, table))
 			must.NoError(t, err)
 
-			test.NoError(t, mgr.GrantUserAccessToTable(ctx, username, schema, table, string(PrivilegeSelect)))
+			test.NoError(t, mgr.GrantUserAccessToTable(ctx, username, schema, table, database.PrivilegeSelect))
 		})
 	})
 
@@ -509,15 +543,15 @@ func TestManager_GrantUserAccessToTable(T *testing.T) {
 
 			// CONNECT is Postgres' word and is on the shared list; MySQL has no
 			// such table privilege, so it is deliberately not asked for here.
-			for _, privilege := range []Privilege{
-				PrivilegeSelect,
-				PrivilegeInsert,
-				PrivilegeUpdate,
-				PrivilegeDelete,
-				PrivilegeReferences,
-				PrivilegeTrigger,
+			for _, privilege := range []database.Privilege{
+				database.PrivilegeSelect,
+				database.PrivilegeInsert,
+				database.PrivilegeUpdate,
+				database.PrivilegeDelete,
+				database.PrivilegeReferences,
+				database.PrivilegeTrigger,
 			} {
-				test.NoError(t, mgr.GrantUserAccessToTable(ctx, username, schema, table, string(privilege)),
+				test.NoError(t, mgr.GrantUserAccessToTable(ctx, username, schema, table, privilege),
 					test.Sprintf("privilege %q", privilege))
 			}
 		})

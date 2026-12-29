@@ -1,9 +1,9 @@
 package postgres
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the database client this package constructs. The zero
@@ -40,7 +40,8 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 }
 
 // WithMetricsProvider attaches a metrics provider; the DB driver uses it to
-// emit SQL latency and other db.sql.* metrics.
+// emit the db.client.operation.duration histogram and the db.sql.connection.*
+// pool metrics.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
 }

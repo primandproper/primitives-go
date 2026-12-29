@@ -18,7 +18,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -35,7 +35,7 @@ var noopMeter = metricnoop.NewMeterProvider().Meter("noop")
 type MetricsProvider struct{}
 
 // NewMetricsProvider returns a no-op MetricsProvider.
-func NewMetricsProvider() metrics.Provider {
+func NewMetricsProvider() *MetricsProvider {
 	return &MetricsProvider{}
 }
 

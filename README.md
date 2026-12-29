@@ -1,10 +1,10 @@
 # primitives-go
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/primandproper/primitives-go/v2.svg)](https://pkg.go.dev/github.com/primandproper/primitives-go/v2) [![codecov](https://codecov.io/gh/primandproper/primitives-go/graph/badge.svg?token=4ZTN491ZN9)](https://codecov.io/gh/primandproper/primitives-go)
+[![Go Reference](https://pkg.go.dev/badge/github.com/primandproper/primitives-go/v3.svg)](https://pkg.go.dev/github.com/primandproper/primitives-go/v3) [![codecov](https://codecov.io/gh/primandproper/primitives-go/graph/badge.svg?token=4ZTN491ZN9)](https://codecov.io/gh/primandproper/primitives-go)
 
 The tier every service is built from: providers behind interfaces, the transports whose shape somebody else decided, the database and schema tooling stores are built with, and the handful of values both tiers have to agree on. Layers that touch the network — HTTP, gRPC, database, messaging — instrument with OpenTelemetry.
 
-**Module:** `github.com/primandproper/primitives-go/v2`
+**Module:** `github.com/primandproper/primitives-go/v3`
 **Go:** 1.27
 
 The packages arrived in one move from `platform-go` (primandproper/primitives-go#2), with history preserved: `git log` and `git blame` reach back through the years they spent there.
@@ -30,12 +30,12 @@ This repository follows a deliberately conservative release model:
 
 If you depend on this library, pin to a released tag — and note that `@latest` against a major that has no tag yet resolves to a commit on `main` rather than to a release. If you want to track upcoming work, `main` is fair game — just don't expect it to hold still.
 
-This module is v2, and being the slow tier it intends to stay there for a long while. That is an intention rather than a promise: the model above is the promise, and the next major would arrive the same way this one did.
+This module is v3, and being the slow tier it intends to stay there for a long while. That is an intention rather than a promise: the model above is the promise, and the next major would arrive the same way this one did.
 
 ## Installation
 
 ```bash
-go get github.com/primandproper/primitives-go/v2@latest
+go get github.com/primandproper/primitives-go/v3@latest
 ```
 
 Because breaking changes ride the major-version import path, upgrading across majors is an explicit, opt-in edit to your import paths — never a surprise from `go get -u`.
@@ -51,7 +51,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `cache`    | Generic key/value cache (`Cache[T]`) | redis, memory                         |
 | `uploads`  | Blob/object storage & image handling | objectstorage (S3-compatible), images |
 | `files`    | Filesystem & streaming helpers       | —                                     |
-| `secrets`  | Secret sourcing (+ caching/rotation) | env, gcp, ssm, kubernetes             |
+| `secrets`  | Secret sourcing (+ caching/rotation) | env, gcp, ssm, kubernetes, keyring    |
 
 ### Messaging & events
 | Package               | Purpose                    | Implementations                                   |
@@ -76,7 +76,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `circuitbreaking`  | Circuit breaker                               | partitioned                           |
 | `retry`            | Retry with backoff                            | —                                     |
 | `idempotency`      | At-most-once effect for retried requests      | http, grpc (server + client)          |
-| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, generic HMAC          |
+| `webhooks/inbound` | Inbound webhook receipt: verify, publish, ack | stripe, github, revenuecat, twilio, generic HMAC |
 
 ### Observability & operations
 | Package         | Purpose                              | Implementations                                    |
@@ -95,8 +95,8 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `authentication/oauth2server`       | The OAuth2 / OIDC protocol surface: authorize, token, revoke, registration  | memory                         |
 | `authentication/oauth2server/mcp`   | An MCP server behind oauth2server's Verifier: bearer guard, RFC 9728 document, SDK `TokenVerifier` | — |
 | `authorization`                     | Role/permission policy, enforcement                                         | static (default), cached (+ http, grpc) |
-| `cryptography`                      | Cryptographic primitives                                                    | encryption (aes, kms), hashing |
-| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v1                             |
+| `cryptography`                      | Cryptographic primitives                                                    | encryption (aes, xchacha, kms), hashing |
+| `cryptography/requestsigning`       | HMAC request signing & verification                                         | v2, v1                         |
 | `random`                            | Secure randomness                                                           | —                              |
 | `identifiers`                       | ID generation                                                               | —                              |
 
@@ -121,7 +121,7 @@ Implementations are listed in parentheses; most concerns also ship a `noop`. Thr
 | `batching`        | Batched work with size and time triggers | —                       |
 
 ### Utilities
-`errors` (and `errors/http`, `errors/grpc`), `tenancy`, `pointer`, `numbers`, `bitmask`, `charset`, `reflection`, `panicking`, `qrcodes`, `testutils`, `fake`.
+`errors` (and `errors/http`, `errors/grpc`), `tenancy`, `pointer`, `bitmask`, `charset`, `reflection`, `panicking`, `qrcodes`, `testutils`, `fake`.
 
 ## Development
 

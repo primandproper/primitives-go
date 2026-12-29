@@ -3,7 +3,7 @@ package http
 import (
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/filtering"
+	"github.com/primandproper/primitives-go/v3/filtering"
 )
 
 type (

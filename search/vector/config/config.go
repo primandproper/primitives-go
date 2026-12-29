@@ -12,13 +12,13 @@ import (
 	"context"
 	"strings"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/errors"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/search/vector/noop"
-	"github.com/primandproper/primitives-go/v2/search/vector/pgvector"
-	"github.com/primandproper/primitives-go/v2/search/vector/qdrant"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/errors"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/search/vector/noop"
+	"github.com/primandproper/primitives-go/v3/search/vector/pgvector"
+	"github.com/primandproper/primitives-go/v3/search/vector/qdrant"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -46,23 +46,45 @@ const ProviderNoop = "noop"
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a Config struct. Provider is canonicalized (trim + lowercase)
-// first so validation matches the same normalization NewIndex dispatches on.
+// WithDefaults returns a copy of cfg with every unset field given its default,
+// in its circuit breaker and in whichever provider sub-configs are present. It
+// never modifies cfg: a present sub-config is copied before it is defaulted, so
+// the copy shares no pointer with cfg that it has written through. An absent
+// sub-config stays absent.
+func (cfg Config) WithDefaults() Config {
+	if cfg.Pgvector != nil {
+		pgvectorCfg := cfg.Pgvector.WithDefaults()
+		cfg.Pgvector = &pgvectorCfg
+	}
+
+	if cfg.Qdrant != nil {
+		qdrantCfg := cfg.Qdrant.WithDefaults()
+		cfg.Qdrant = &qdrantCfg
+	}
+
+	cfg.CircuitBreaker = cfg.CircuitBreaker.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied. Provider is
+// read canonicalized (trim + lowercase) so validation matches the same
+// normalization NewIndex dispatches on; cfg itself is not rewritten.
 //
 // The sub-config for a provider that was not selected is skipped rather than
 // merely unguarded: ozzo validates any non-nil pointer to a Validatable once a
 // field's rules have run, and `env:",init"` leaves every sub-config non-nil. A
 // validation.When guard alone stops the Required rule and nothing else, so both
 // providers' dimensions and endpoints were required at once and no config could
-// load. Releasing the zero sub-configs instead would not do: both carry
-// envDefault fields, so neither is zero once the environment has been parsed.
+// load.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	cfg.Provider = strings.TrimSpace(strings.ToLower(cfg.Provider))
+	resolved := cfg.WithDefaults()
+	resolved.Provider = strings.TrimSpace(strings.ToLower(resolved.Provider))
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.In(PGvectorProvider, QdrantProvider, ProviderNoop)),
-		validation.Field(&cfg.Pgvector, validation.Skip.When(cfg.Provider != PGvectorProvider), validation.Required),
-		validation.Field(&cfg.Qdrant, validation.Skip.When(cfg.Provider != QdrantProvider), validation.Required),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.In(PGvectorProvider, QdrantProvider, ProviderNoop)),
+		validation.Field(&resolved.Pgvector, validation.Skip.When(resolved.Provider != PGvectorProvider), validation.Required),
+		validation.Field(&resolved.Qdrant, validation.Skip.When(resolved.Provider != QdrantProvider), validation.Required),
 	)
 }
 
@@ -70,6 +92,9 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 // argument is required only when Provider is PGvectorProvider; pass nil otherwise.
 // An unknown or empty provider is an error; the noop index is reachable by
 // naming it, matching the search/text dispatch convention.
+//
+// The pgvector provider creates no table: see pgvector.Schema for the DDL, and
+// WithPgvectorOptions to have it run at construction instead.
 func NewIndex[T any](
 	ctx context.Context,
 	cfg *Config,
@@ -84,32 +109,36 @@ func NewIndex[T any](
 		return nil, vectorsearch.ErrNilConfig
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	// Everything below reads the defaulted copy; the caller's config, and the
+	// provider sub-configs it points at, are never written to.
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating vector search config")
 	}
 
-	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
+	circuitBreaker, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(logger), circuitbreakingcfg.WithMetricsProvider(metricsProvider))
 	if err != nil {
 		return nil, errors.Wrap(err, "initializing vector search circuit breaker")
 	}
 
-	switch strings.TrimSpace(strings.ToLower(cfg.Provider)) {
+	switch strings.TrimSpace(strings.ToLower(resolved.Provider)) {
 	case PGvectorProvider:
-		index, indexErr := pgvector.NewIndex[T](ctx, cfg.Pgvector, db, indexName, circuitBreaker, pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider))
+		index, indexErr := pgvector.NewIndexManager[T](ctx, resolved.Pgvector, db, indexName, circuitBreaker, append([]pgvector.Option{pgvector.WithLogger(logger), pgvector.WithTracerProvider(tracerProvider), pgvector.WithMetricsProvider(metricsProvider)}, o.pgvector...)...)
 		if indexErr != nil {
 			return nil, indexErr
 		}
 
 		return index, nil
 	case QdrantProvider:
-		index, indexErr := qdrant.NewIndex[T](ctx, cfg.Qdrant, indexName, circuitBreaker, qdrant.WithLogger(logger), qdrant.WithTracerProvider(tracerProvider), qdrant.WithMetricsProvider(metricsProvider))
+		index, indexErr := qdrant.NewIndexManager[T](ctx, resolved.Qdrant, indexName, circuitBreaker, qdrant.WithLogger(logger), qdrant.WithTracerProvider(tracerProvider), qdrant.WithMetricsProvider(metricsProvider))
 		if indexErr != nil {
 			return nil, indexErr
 		}
 
 		return index, nil
 	case ProviderNoop:
-		return noop.NewIndex[T](), nil
+		return noop.NewIndexManager[T](), nil
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "vector search provider %q", cfg.Provider)
 	}

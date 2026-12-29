@@ -18,7 +18,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"go.opentelemetry.io/otel/trace"
 	otelnoop "go.opentelemetry.io/otel/trace/noop"
@@ -32,7 +32,7 @@ type TracerProvider struct {
 }
 
 // NewTracerProvider returns a no-op TracerProvider.
-func NewTracerProvider() tracing.Provider {
+func NewTracerProvider() *TracerProvider {
 	return &TracerProvider{}
 }
 

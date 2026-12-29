@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	"github.com/primandproper/primitives-go/v2/jobs"
-	"github.com/primandproper/primitives-go/v2/retry"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	"github.com/primandproper/primitives-go/v3/jobs"
+	"github.com/primandproper/primitives-go/v3/retry"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
 
 // ExampleNewPool consumes a topic with a bounded set of workers, retrying a
@@ -26,7 +27,7 @@ func ExampleNewPool() {
 	pool, err := jobs.NewPool(ctx, &jobs.PoolConfig{
 		Topic:       "orders",
 		Concurrency: 4,
-		Retry:       retrycfg.Config{MaxAttempts: 2, InitialDelay: time.Millisecond, MaxDelay: time.Millisecond},
+		Retry:       retrycfg.Config{MaxAttempts: 2, InitialDelay: config.Duration(time.Millisecond), MaxDelay: config.Duration(time.Millisecond)},
 	}, queue.provider, func(_ context.Context, payload []byte) error {
 		if string(payload) == "malformed" {
 			// Nothing will make this parse on a second attempt, so skip the
@@ -124,7 +125,7 @@ func ExampleNewPoolGroup() {
 }
 
 // ExampleNewScheduler runs periodic work under a lease, so that only one
-// replica executes a given job per tick.
+// replica executes a given job per interval.
 func ExampleNewScheduler() {
 	ctx := context.Background()
 
@@ -147,7 +148,6 @@ func ExampleNewScheduler() {
 	if err = scheduler.Register(jobs.Job{
 		Name:     "sweep-expired-sessions",
 		Interval: time.Hour,
-		LeaseTTL: 5 * time.Minute,
 		// Without this the first sweep is an hour away, and a service that
 		// deploys more often than that would never run it at all.
 		RunOnStart: true,
@@ -207,7 +207,6 @@ func ExampleCron() {
 	if err = scheduler.Register(jobs.Job{
 		Name:     "compact-audit-log",
 		Schedule: nightly,
-		LeaseTTL: 30 * time.Minute,
 		// Fires once at startup too, so the example has something to print
 		// without waiting until 03:00.
 		RunOnStart: true,

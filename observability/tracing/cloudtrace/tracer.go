@@ -3,12 +3,11 @@ package cloudtrace
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	o11yutils "github.com/primandproper/primitives-go/v2/observability/utils"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
 
 	texporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace"
-	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
@@ -18,7 +17,11 @@ import (
 // no cloudtrace block got.
 var ErrNilConfig = errors.New("nil cloudtrace tracer config")
 
-// SetupCloudTrace creates a new trace provider instance and registers it as global trace provider.
+// SetupCloudTrace creates a new trace provider exporting to GCP Cloud Trace. It
+// sets no OpenTelemetry global; observability.InstallGlobals does that.
+//
+// spanCollectionProbability decides only the traces that start here: a span
+// whose parent was already sampled, or already not, follows its parent.
 func SetupCloudTrace(ctx context.Context, serviceName string, spanCollectionProbability float64, cfg *Config) (tracing.Provider, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
@@ -29,18 +32,25 @@ func SetupCloudTrace(ctx context.Context, serviceName string, spanCollectionProb
 		return nil, errors.Wrap(err, "setting up trace exporter")
 	}
 
+	tp, err := newTracerProvider(ctx, serviceName, spanCollectionProbability, exporter)
+	if err != nil {
+		return nil, err
+	}
+
+	return tp, nil
+}
+
+// newTracerProvider is everything SetupCloudTrace does once it has an exporter,
+// apart so that a test can supply one that does not reach GCP.
+func newTracerProvider(ctx context.Context, serviceName string, spanCollectionProbability float64, exporter sdktrace.SpanExporter) (*sdktrace.TracerProvider, error) {
 	res, err := o11yutils.OtelResource(ctx, serviceName)
 	if err != nil {
 		return nil, err
 	}
 
-	tp := sdktrace.NewTracerProvider(
+	return sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter),
 		sdktrace.WithResource(res),
-		sdktrace.WithSampler(sdktrace.TraceIDRatioBased(spanCollectionProbability)),
-	)
-
-	otel.SetTracerProvider(tp)
-
-	return tp, nil
+		sdktrace.WithSampler(o11yutils.OtelSampler(spanCollectionProbability)),
+	), nil
 }

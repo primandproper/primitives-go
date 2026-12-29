@@ -8,11 +8,13 @@ instrumentation stay the caller's.
 
 # What one send is
 
-SendEmail delivers one HTML message to one recipient, passing the caller's
-context through to the request, and returns when Resend has answered with the
-message ID it assigned, which goes on the span. It is synchronous and does not
-retry; a failed send scores the circuit breaker, and while that breaker is open
-every call returns circuitbreaking.ErrCircuitBroken before touching the network.
+SendEmail delivers one message, HTML with an optional plain-text alternative, to
+one recipient, passing the caller's context through to the request, and returns
+when Resend has answered with the message ID it assigned, which goes in the
+Receipt and on the span. Resend's webhooks report the same ID as data.email_id.
+It is synchronous and does not retry; a failed send scores the circuit breaker,
+and while that breaker is open every call returns
+circuitbreaking.ErrCircuitBroken before touching the network.
 
 Addresses are rendered through email.FormatAddress. That matters more here than
 it looks: the API takes recipients as a list of mailbox strings, so an unescaped

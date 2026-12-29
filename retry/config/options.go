@@ -1,12 +1,12 @@
 package retrycfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -28,6 +28,7 @@ type options struct {
 	metricsProvider metrics.Provider
 	clock           clock.Clock
 	rand            retry.Rand
+	retryIf         func(error) bool
 	name            string
 }
 
@@ -78,9 +79,8 @@ func WithClock(c clock.Clock) Option {
 }
 
 // WithRand replaces the source the backoff's jitter draws from. fn must return
-// a value in [0,1]; the wait is half the scheduled delay plus that fraction of
-// the other half, so a loop that started with others does not re-collide with
-// them on every round.
+// a value in [0,1], which says where in the interval Config.Jitter allows the
+// wait lands. JitterNone draws nothing.
 //
 // The default draws from math/rand/v2 and needs no seeding. A test wanting an
 // exact schedule can pass func() float64 { return 1 }, which yields the
@@ -89,6 +89,22 @@ func WithRand(fn retry.Rand) Option {
 	return func(o *options) {
 		if fn != nil {
 			o.rand = fn
+		}
+	}
+}
+
+// WithRetryIf restricts retrying to the errors fn accepts. An error it rejects
+// ends the loop at once and comes back as the operation returned it, so a
+// validation failure costs one attempt without every call site having to wrap it
+// with retry.Unretryable.
+//
+// It narrows and never widens: an error matching retry.ErrUnretryable, or a done
+// context, stops the loop without fn being asked. Without this option every
+// other error is retried. A nil fn is ignored.
+func WithRetryIf(fn func(error) bool) Option {
+	return func(o *options) {
+		if fn != nil {
+			o.retryIf = fn
 		}
 	}
 }

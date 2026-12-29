@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Bounds the default registration policy enforces.
@@ -120,7 +120,8 @@ func defaultRegistrationPolicy(_ context.Context, req *RegistrationRequest) erro
 //
 //   - https, for anything reachable over a network;
 //   - http on a loopback host, for a native client that spins up a listener on
-//     an ephemeral port;
+//     an ephemeral port. Register 127.0.0.1 or [::1] for that: /authorize lets
+//     the port vary on those, and matches "localhost" exactly;
 //   - a private-use scheme with a dot in it (com.example.app:/callback), for a
 //     mobile client the operating system routes by scheme.
 //
@@ -142,7 +143,9 @@ func ValidateRedirectURI(raw string) error {
 		return platformerrors.Wrap(ErrRedirectURINotAbsolute, "parsing redirect_uri")
 	}
 
-	if parsed.Fragment != "" || parsed.RawFragment != "" {
+	// Looked for in the string, because an empty fragment leaves nothing behind in
+	// the parsed URL.
+	if strings.Contains(raw, "#") {
 		return ErrRedirectURIHasFragment
 	}
 
@@ -153,11 +156,12 @@ func ValidateRedirectURI(raw string) error {
 		// nothing to match exactly against — rather than as an insecure scheme,
 		// which would send a client author looking for a TLS problem.
 		return ErrRedirectURINotAbsolute
-	case parsed.Scheme == "https":
-		if parsed.Host == "" {
+	case parsed.Scheme == schemeHTTPS:
+		// Not Host, which is ":443" for "https://:443/callback".
+		if parsed.Hostname() == "" {
 			return ErrRedirectURINotAbsolute
 		}
-	case parsed.Scheme == "http":
+	case parsed.Scheme == schemeHTTP:
 		if !loopbackHost(parsed.Hostname()) {
 			return ErrRedirectURIInsecure
 		}

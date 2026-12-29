@@ -3,14 +3,14 @@ package asynccfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/async"
-	"github.com/primandproper/primitives-go/v2/notifications/async/ably"
-	"github.com/primandproper/primitives-go/v2/notifications/async/noop"
-	"github.com/primandproper/primitives-go/v2/notifications/async/pusher"
-	asyncsse "github.com/primandproper/primitives-go/v2/notifications/async/sse"
-	asyncws "github.com/primandproper/primitives-go/v2/notifications/async/websocket"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
+	"github.com/primandproper/primitives-go/v3/notifications/async/ably"
+	"github.com/primandproper/primitives-go/v3/notifications/async/noop"
+	"github.com/primandproper/primitives-go/v3/notifications/async/pusher"
+	asyncsse "github.com/primandproper/primitives-go/v3/notifications/async/sse"
+	asyncws "github.com/primandproper/primitives-go/v3/notifications/async/websocket"
 )
 
 // NewAsyncNotifier provides an AsyncNotifier based on configuration.
@@ -56,14 +56,14 @@ func NewAsyncNotifier(ctx context.Context, cfg *Config, opts ...Option) (async.A
 	case ProviderAbly:
 		notifier, err = ably.NewNotifier(cfg.Ably, ably.WithLogger(logger), ably.WithTracerProvider(tracerProvider), ably.WithMetricsProvider(metricsProvider))
 	case ProviderWebSocket:
-		notifier, err = asyncws.NewNotifier(cfg.WebSocket, asyncws.WithLogger(logger), asyncws.WithTracerProvider(tracerProvider))
+		notifier, err = asyncws.NewNotifier(cfg.WebSocket, asyncws.WithLogger(logger), asyncws.WithTracerProvider(tracerProvider), asyncws.WithMetricsProvider(metricsProvider))
 	case ProviderSSE:
-		notifier, err = asyncsse.NewNotifier(cfg.SSE, asyncsse.WithLogger(logger), asyncsse.WithTracerProvider(tracerProvider))
+		notifier, err = asyncsse.NewNotifier(cfg.SSE, asyncsse.WithLogger(logger), asyncsse.WithTracerProvider(tracerProvider), asyncsse.WithMetricsProvider(metricsProvider))
 	case ProviderNoop:
 		// Only by name. An unset provider never reaches here — SelectProvider
 		// refuses it, because "notify nobody, forever" is a decision somebody
 		// has to make.
-		notifier, err = noop.NewAsyncNotifier()
+		notifier = noop.NewAsyncNotifier()
 	default:
 		return nil, errors.Wrapf(errors.ErrUnknownProvider, "async notifications provider %q", cfg.Provider)
 	}

@@ -1,12 +1,12 @@
 package cookies
 
 import (
-	"encoding/base64"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/gorilla/securecookie"
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test/must"
 )
 
@@ -14,13 +14,13 @@ import (
 // request thereafter, so Decode is the row that matters and Encode is the one it
 // is worth comparing against.
 //
-// securecookie does the work — HMAC, then AES — and the numbers below are
-// mostly its. They are here so that the cost of carrying session state in a
-// cookie is a measured quantity rather than an assumption, and so the o11y
-// wrapper this package adds around it can be seen for what it is next to that.
+// The key ring does most of the work, and JSON the rest. The numbers are here so
+// that the cost of carrying session state in a cookie is a measured quantity
+// rather than an assumption, and so the o11y wrapper this package adds around it
+// can be seen for what it is next to that.
 
 // benchSessionValue is the shape a real session cookie carries, rather than a
-// bare string: securecookie gob-encodes whatever it is given, so the value's
+// bare string: whatever it is given is marshaled to JSON, so the value's
 // complexity is part of the cost.
 type benchSessionValue struct {
 	CreatedAt time.Time
@@ -32,24 +32,12 @@ type benchSessionValue struct {
 func benchManager(b *testing.B) Manager {
 	b.Helper()
 
-	// Deterministic keys, so the benchmark measures the same work every run.
-	// 32 bytes for the hash key and 32 for the block key selects AES-256.
-	hashKey := make([]byte, 32)
-	blockKey := make([]byte, 32)
-
-	for i := range hashKey {
-		hashKey[i] = byte(i)
-		blockKey[i] = byte(255 - i)
-	}
-
-	m, err := NewCookieManager(&Config{
-		Base64EncodedHashKey:  base64.StdEncoding.EncodeToString(hashKey),
-		Base64EncodedBlockKey: base64.StdEncoding.EncodeToString(blockKey),
-		Domain:                "example.com",
-		SameSite:              SameSiteLax,
-		Lifetime:              time.Hour,
-		SecureOnly:            true,
-	})
+	m, err := NewManager(&Config{
+		Domain:     "example.com",
+		SameSite:   SameSiteLax,
+		Lifetime:   config.Duration(time.Hour),
+		SecureOnly: true,
+	}, ringForTest(b, "k1", "k1"))
 	must.NoError(b, err)
 
 	return m
@@ -104,64 +92,6 @@ func BenchmarkManager(b *testing.B) {
 			cookieSink, _ = m.BuildCookie(ctx, "session", value)
 		}
 	})
-}
-
-// BenchmarkSerializers prices the choice securecookie makes on this package's
-// behalf.
-//
-// securecookie defaults to gob, which carries no per-instance stream to
-// amortize type descriptors against and so re-emits them on every single call.
-// That is the same finding the cache package's codec benchmarks record, and the
-// reason gob is not the default there either — a cookie, like a cache entry, is
-// encoded one value at a time, which is precisely the shape gob is worst at.
-//
-// The trade is not free and this benchmark does not settle it: the serializer
-// is part of the cookie's wire format, so changing it invalidates every cookie
-// already in the wild. That is a session-wide logout, to be scheduled rather
-// than shipped quietly. What the rows below establish is what such a migration
-// would actually buy, so the question can be decided on a number.
-func BenchmarkSerializers(b *testing.B) {
-	hashKey := make([]byte, 32)
-	blockKey := make([]byte, 32)
-
-	for i := range hashKey {
-		hashKey[i] = byte(i)
-		blockKey[i] = byte(255 - i)
-	}
-
-	value := benchValue()
-
-	serializers := []struct {
-		serializer securecookie.Serializer
-		name       string
-	}{
-		{name: "gob(default)", serializer: securecookie.GobEncoder{}},
-		{name: "json", serializer: securecookie.JSONEncoder{}},
-	}
-
-	for i := range serializers {
-		s := &serializers[i]
-
-		sc := securecookie.New(hashKey, blockKey).SetSerializer(s.serializer)
-
-		encoded, err := sc.Encode("session", value)
-		must.NoError(b, err)
-
-		b.Run(s.name+"/Encode", func(b *testing.B) {
-			for b.Loop() {
-				stringSink, _ = sc.Encode("session", value)
-			}
-		})
-
-		b.Run(s.name+"/Decode", func(b *testing.B) {
-			for b.Loop() {
-				var out benchSessionValue
-				_ = sc.Decode("session", encoded, &out)
-			}
-
-			b.ReportMetric(float64(len(encoded)), "cookie_bytes")
-		})
-	}
 }
 
 var (

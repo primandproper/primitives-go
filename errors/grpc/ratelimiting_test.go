@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -57,10 +57,10 @@ func TestRateLimitedMapping(T *testing.T) {
 		test.StrNotContains(t, st.Message(), "203.0.113.7")
 	})
 
-	T.Run("carries the encoded error in the status details", func(t *testing.T) {
+	T.Run("carries the encoded error in the status details when asked", func(t *testing.T) {
 		t.Parallel()
 
-		interceptor := UnaryErrorEncodingInterceptor()
+		interceptor := UnaryErrorEncodingInterceptor(WithPeerDetail())
 
 		_, err := interceptor(t.Context(), nil, nil, failingHandler(ratelimiting.ErrRateLimited))
 		must.Error(t, err)

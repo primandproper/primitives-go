@@ -8,7 +8,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/disintegration/imaging"
 	"golang.org/x/image/draw"
@@ -35,6 +35,9 @@ func newThumbnailer(contentType string) (thumbnailer, error) {
 func preprocess(i *Image, width, height uint) (image.Image, error) {
 	if width == 0 || height == 0 {
 		return nil, ErrInvalidThumbnailDimensions
+	}
+	if err := i.checkLimits(); err != nil {
+		return nil, err
 	}
 
 	// imaging.AutoOrientation honors the EXIF Orientation tag (stdlib image/jpeg ignores it), so a
@@ -95,6 +98,9 @@ type gifThumbnailer struct{}
 func (t *gifThumbnailer) Thumbnail(img *Image, width, height uint) (*Image, error) {
 	if width == 0 || height == 0 {
 		return nil, ErrInvalidThumbnailDimensions
+	}
+	if err := img.checkLimits(); err != nil {
+		return nil, err
 	}
 
 	data, err := resizeGIF(img.Data, width, height)

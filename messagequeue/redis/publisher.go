@@ -1,23 +1,26 @@
 package redis
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/internal/redisclient"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/messagequeue/internal/mqmetrics"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -40,39 +43,49 @@ type (
 		encoder     encoding.ClientEncoder
 		publisher   messagePublisher
 		instruments *mqmetrics.Publisher
+		evict       func()
 		topic       string
 	}
 )
 
 var _ messagequeue.Publisher = (*redisPublisher)(nil)
 
-// Stop implements the Publisher interface. The underlying Redis client is shared
-// across every topic publisher, so stopping one topic must not close it; the
-// client is closed once by the provider's Close method.
-func (p *redisPublisher) Stop() {}
+// Stop releases the topic, and is otherwise a no-op. The underlying Redis client
+// is shared across every topic publisher, so stopping one topic must not close
+// it; the client is closed once by the provider's Close method.
+func (p *redisPublisher) Stop() { p.evict() }
 
 // Publish implements the Publisher interface.
 //
-// Every messagequeue.PublishOption is accepted and ignored. Redis pub/sub has
+// messagequeue.WithAttributes is honored by framing the body; see the package
+// documentation. The other options are accepted and ignored. Redis pub/sub has
 // nothing to map an ordering key onto — no partitions, no consumer groups, no
 // per-key sequencing — and nothing that deduplicates, so honoring either option
 // would mean claiming a guarantee this backend cannot keep. A caller that needs
 // ordering needs a different backend, not a different call.
-func (p *redisPublisher) Publish(ctx context.Context, data any, _ ...messagequeue.PublishOption) error {
+func (p *redisPublisher) Publish(ctx context.Context, data any, opts ...messagequeue.PublishOption) error {
 	ctx, op := p.o11y.Begin(ctx)
 	defer op.End()
 
 	startTime := time.Now()
 
-	var b bytes.Buffer
-	if err := p.encoder.Encode(ctx, &b, data); err != nil {
+	o := messagequeue.NewPublishOptions(opts...)
+
+	body, err := publishing.Body(ctx, p.encoder, data)
+	if err != nil {
 		p.instruments.Failed(ctx)
 		return op.Error(err, "encoding topic message")
 	}
 
-	op.Set(keys.LengthKey, b.Len())
+	op.Set(keys.LengthKey, len(body))
 
-	if err := p.publisher.Publish(ctx, p.topic, b.Bytes()).Err(); err != nil {
+	framed, err := frame(frameHeader{ID: identifiers.New(), Attributes: publishing.Attributes(ctx, o.Attributes)}, body)
+	if err != nil {
+		p.instruments.Failed(ctx)
+		return op.Error(err, "framing topic message")
+	}
+
+	if err = p.publisher.Publish(ctx, p.topic, framed).Err(); err != nil {
 		p.instruments.Failed(ctx)
 		// The encode failure two lines up goes through op.Error and this one used
 		// to return bare, so a span for a publish that never reached Redis ended
@@ -85,16 +98,16 @@ func (p *redisPublisher) Publish(ctx context.Context, data any, _ ...messagequeu
 	return nil
 }
 
-// PublishAsync implements the Publisher interface. Like Publish, it accepts
-// every messagequeue.PublishOption and honors none.
-func (p *redisPublisher) PublishAsync(ctx context.Context, data any, _ ...messagequeue.PublishOption) {
-	if err := p.Publish(ctx, data); err != nil {
+// PublishAsync implements the Publisher interface, and treats options as Publish
+// does.
+func (p *redisPublisher) PublishAsync(ctx context.Context, data any, opts ...messagequeue.PublishOption) {
+	if err := p.Publish(ctx, data, opts...); err != nil {
 		p.o11y.Logger().Error("publishing message", err)
 	}
 }
 
 // provideRedisPublisher provides a redis-backed Publisher.
-func provideRedisPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, redisClient messagePublisher, topic string) (*redisPublisher, error) {
+func provideRedisPublisher(logger logging.Logger, tracerProvider tracing.Provider, metricsProvider metrics.Provider, redisClient messagePublisher, topic string, evict func()) (*redisPublisher, error) {
 	instruments, err := mqmetrics.NewPublisher(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -103,6 +116,7 @@ func provideRedisPublisher(logger logging.Logger, tracerProvider tracing.Provide
 	return &redisPublisher{
 		publisher:   redisClient,
 		topic:       topic,
+		evict:       evict,
 		encoder:     encoding.NewClientEncoder(encoding.ContentTypeJSON, encoding.WithLogger(logger), encoding.WithTracerProvider(tracerProvider)),
 		o11y:        observability.NewObserverWithValues(fmt.Sprintf("%s_publisher", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
 		instruments: instruments,
@@ -117,10 +131,11 @@ var _ messagequeue.PublisherProvider = (*PublisherProvider)(nil)
 // broker shares.
 type PublisherProvider struct {
 	o11y              observability.Observer
-	publisherCache    map[string]messagequeue.Publisher
 	redisClient       messagePublisher
 	tracerProvider    tracing.Provider
 	metricsProvider   metrics.Provider
+	publisherCache    map[string]messagequeue.Publisher
+	closing           teardown.Once
 	publisherCacheHat sync.RWMutex
 }
 
@@ -132,6 +147,8 @@ type PublisherProvider struct {
 // QueueAddresses built cleanly and the provider came back holding a nil
 // client — which nothing noticed until the first Publish panicked, in
 // whichever goroutine happened to make it.
+//
+//nolint:gocritic // hugeParam: taking Config by pointer would break every caller, and this runs once
 func NewRedisPublisherProvider(ctx context.Context, cfg Config, opts ...Option) (*PublisherProvider, error) {
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating redis publisher config")
@@ -146,8 +163,11 @@ func NewRedisPublisherProvider(ctx context.Context, cfg Config, opts ...Option) 
 
 	client, err := redisclient.New(redisclient.Config{
 		Username:  cfg.Username,
-		Password:  cfg.Password,
+		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.QueueAddresses,
+		Cluster:   cfg.Cluster,
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building redis client")
@@ -178,7 +198,14 @@ func (p *PublisherProvider) NewPublisher(ctx context.Context, topic string) (mes
 		return cachedPub, nil
 	}
 
-	pub, err := provideRedisPublisher(logger, p.tracerProvider, p.metricsProvider, p.redisClient, topic)
+	var (
+		pub *redisPublisher
+		err error
+	)
+
+	pub, err = provideRedisPublisher(logger, p.tracerProvider, p.metricsProvider, p.redisClient, topic, func() {
+		topics.Evict[messagequeue.Publisher](&p.publisherCacheHat, p.publisherCache, topic, pub)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +221,13 @@ func (p *PublisherProvider) Ping(ctx context.Context) error {
 
 // Close closes the publisher.
 func (p *PublisherProvider) Close() {
-	if err := p.redisClient.Close(); err != nil {
+	if err := p.Shutdown(context.Background()); err != nil {
 		p.o11y.Logger().Error("closing redis publisher", err)
 	}
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. It returns the error that Close only logs.
+func (p *PublisherProvider) Shutdown(ctx context.Context) error {
+	return p.closing.Do(ctx, p.redisClient.Close)
 }

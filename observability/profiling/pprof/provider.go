@@ -3,14 +3,14 @@
 //
 // # This endpoint is not authenticated
 //
-// The server listens on its own port (6060 by default) and serves
+// The server listens on its own address (127.0.0.1:6060 by default) and serves
 // /debug/pprof/* to anyone who can reach it, with no credential of any kind.
 // Everything there is sensitive to some degree — a heap profile carries live
 // allocation shapes, /debug/pprof/cmdline returns the process's arguments, and a
 // CPU profile blocks for its whole duration, which anyone can request repeatedly.
-// So the port belongs on a loopback interface or behind whatever the deployment
-// uses to keep an admin port private. It must not be published alongside the
-// service's own listener.
+// So it listens on loopback unless Config.Address says otherwise, and an address
+// that does belongs behind whatever the deployment uses to keep an admin port
+// private. It must not be published alongside the service's own listener.
 //
 // Profiles are pulled, not pushed: somebody has to fetch one while the
 // interesting behavior is still happening. For a profile that exists after the
@@ -20,44 +20,52 @@
 // whole process, not for this server, and both cost something on every
 // contended lock. They are off by default for that reason.
 //
-// Start returns as soon as the listener goroutine is launched, so it does not
-// report a port already in use; that failure arrives on the logger instead.
-// Shutdown stops the server.
+// The server is listening by the time NewProfilingProvider returns, so a port
+// already in use is the constructor's error. Shutdown stops the server.
 package pprof
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"runtime"
 	"strconv"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/profiling"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/profiling"
 )
 
-// NewProfilingProvider creates a pprof-based profiling provider that exposes
-// /debug/pprof endpoints on an HTTP server.
+// NewProfilingProvider starts an HTTP server exposing the /debug/pprof endpoints
+// and returns the provider that stops it.
 //
 // A nil Config is an error rather than a noop, for the same reason the pyroscope
 // provider refuses one: a provider that profiles nothing is indistinguishable
 // from one that works until somebody goes looking for a profile.
-func NewProfilingProvider(ctx context.Context, logger logging.Logger, cfg *Config) (*Provider, error) {
+func NewProfilingProvider(ctx context.Context, cfg *Config, opts ...Option) (*Provider, error) {
 	if cfg == nil {
 		return nil, errors.Wrap(errors.ErrNilInputParameter, "nil pprof config")
 	}
 
-	port := cfg.Port
-	if port == 0 {
-		port = DefaultPort
+	logger := logging.EnsureLogger(newOptions(opts).logger)
+	resolved := cfg.WithDefaults()
+
+	// Bound before anything process-wide is changed, so that a failure leaves
+	// nothing behind.
+	addr := net.JoinHostPort(resolved.Address, strconv.FormatUint(uint64(resolved.Port), 10))
+
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, errors.Wrapf(err, "listening for pprof on %q", addr)
 	}
 
-	if cfg.EnableMutexProfile {
+	if resolved.EnableMutexProfile {
 		runtime.SetMutexProfileFraction(5)
 	}
-	if cfg.EnableBlockProfile {
+	if resolved.EnableBlockProfile {
 		runtime.SetBlockProfileRate(5)
 	}
 
@@ -68,21 +76,21 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, cfg *Confi
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-	addr := ":" + strconv.FormatUint(uint64(port), 10)
-	server := &http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		Addr:              addr,
-		Handler:           mux,
+	p := &Provider{
+		server: &http.Server{
+			ReadHeaderTimeout: 5 * time.Second,
+			Addr:              addr,
+			Handler:           mux,
+		},
+		logger: logger,
+		served: make(chan struct{}),
 	}
 
-	logger.WithValue("port", port).
-		WithValue("addr", addr).
-		Info("starting pprof HTTP server")
+	go p.serve(listener)
 
-	return &Provider{
-		server: server,
-		logger: logger,
-	}, nil
+	logger.WithValue("addr", listener.Addr().String()).Info("pprof HTTP server listening")
+
+	return p, nil
 }
 
 var _ profiling.Provider = (*Provider)(nil)
@@ -94,23 +102,30 @@ var _ profiling.Provider = (*Provider)(nil)
 type Provider struct {
 	server *http.Server
 	logger logging.Logger
+	// served is closed once serve has returned and the listener is closed.
+	served chan struct{}
 }
 
-func (p *Provider) Start(ctx context.Context) error {
-	go func() {
-		if err := p.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			p.logger.Error("pprof server error", err)
-		}
-	}()
-	return nil
-}
+// serve answers requests on listener until Shutdown.
+func (p *Provider) serve(listener net.Listener) {
+	defer close(p.served)
 
-func (p *Provider) Shutdown(ctx context.Context) error {
-	if p.server != nil {
-		if err := p.server.Shutdown(ctx); err != nil {
-			return errors.Wrap(err, "shutting down pprof server")
-		}
-		p.logger.Info("stopped pprof server")
+	if err := p.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		p.logger.Error("serving pprof", err)
 	}
+}
+
+// Shutdown stops the server, waiting for profiles being served until ctx is done.
+func (p *Provider) Shutdown(ctx context.Context) error {
+	if err := p.server.Shutdown(ctx); err != nil {
+		return errors.Wrap(err, "shutting down pprof server")
+	}
+
+	// A Shutdown that arrives before the goroutine has called Serve leaves the
+	// closing of the listener to Serve, so the port is free only after it returns.
+	<-p.served
+
+	p.logger.Info("stopped pprof server")
+
 	return nil
 }

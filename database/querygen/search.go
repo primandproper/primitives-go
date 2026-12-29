@@ -5,18 +5,19 @@ import (
 	"slices"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
-// LikeEscape is the character a prefix search's pattern escapes wildcards with,
-// and the character the emitted ESCAPE clause names.
+// LikeEscape is the character a LIKE pattern escapes wildcards with, and the
+// character the emitted ESCAPE clause names. Prefix and substring matches share
+// it.
 //
 // Deliberately not a backslash. A backslash is itself an escape inside a string
 // literal on MySQL and MariaDB unless NO_BACKSLASH_ESCAPES is set, so ESCAPE
 // '\' is a syntax error there and ESCAPE '\\' is one on a server that has the
 // mode set — there is no spelling of it that is right on both. An exclamation
-// mark is ordinary in every dialect's string literal, and [PrefixPattern]
-// escapes it in the pattern like any other special character.
+// mark is ordinary in every dialect's string literal, and it is itself escaped
+// in the pattern like any other special character.
 const LikeEscape = "!"
 
 // ErrUnknownSearchColumn indicates a prefix search over a column the table does
@@ -154,23 +155,36 @@ func PrefixArg(column string) string {
 // "a_". That reads as a working search returning too much rather than as a bug,
 // which is why it is not left to be remembered.
 //
-// The wildcards are escaped rather than the pattern being assembled in SQL,
-// because escaping is a fact about the value and the concatenation is not:
-// there is no portable spelling of REPLACE nesting across the three dialects,
-// and Generator.substringMatch's SQL-side concatenation escapes nothing inside
-// the term.
+// This is the prefix search's contract and not [Generator.ContainsCondition]'s,
+// which binds the raw term and escapes it in the statement.
+func PrefixPattern(prefix string) string {
+	return escapeLike(prefix) + "%"
+}
+
+// ContainsPattern turns a literal term into the LIKE pattern matching any value
+// that contains it, escaped the way [PrefixPattern] escapes a prefix.
+//
+// It is for a query the caller writes, whose predicate binds a whole pattern and
+// has to carry an ESCAPE clause naming [LikeEscape]. It is not for
+// [Generator.ContainsCondition], which takes the raw term: binding this there
+// escapes the term twice and searches for the wildcards this added.
+func ContainsPattern(term string) string {
+	return "%" + escapeLike(term) + "%"
+}
+
+// escapeLike escapes the two LIKE wildcards and the escape character itself, so
+// that a pattern containing the result matches it literally.
 //
 // strings.NewReplacer scans the input once and never re-examines what it has
 // written, so the escape character's own rule cannot double the escapes the
-// other two rules introduce — which a sequence of Replace calls would.
-func PrefixPattern(prefix string) string {
-	replaced := strings.NewReplacer(
+// other two rules introduce — which a sequence of Replace calls in the wrong
+// order would.
+func escapeLike(literal string) string {
+	return strings.NewReplacer(
 		LikeEscape, LikeEscape+LikeEscape,
 		"%", LikeEscape+"%",
 		"_", LikeEscape+"_",
-	).Replace(prefix)
-
-	return replaced + "%"
+	).Replace(literal)
 }
 
 // prefixSearchStatement renders one direction's page: the table's whole

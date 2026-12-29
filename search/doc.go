@@ -1,24 +1,25 @@
 /*
-Package search is the parent of this module's four search packages and holds no
+Package search is the parent of this module's five search packages and holds no
 code of its own. It exists so the question "which of these do I need?" has an
-answer that does not require reading four package docs to find out that three of
+answer that does not require reading four package docs to find out that four of
 them are not it.
 
 	search/text         query an index by words
 	search/vector       query an index by nearest neighbor
+	search/filter       restrict either one to the documents a caller may see
 	search/sync         keep either one in step with the database
 	search/pagination   turn a text search into a page an API can hand back
 
 # The two indexes
 
-[github.com/primandproper/primitives-go/v2/search/text] and
-[github.com/primandproper/primitives-go/v2/search/vector] are deliberate mirrors:
+[github.com/primandproper/primitives-go/v3/search/text] and
+[github.com/primandproper/primitives-go/v3/search/vector] are deliberate mirrors:
 both define an Index[T] over a metadata payload, both put each provider in a
 subpackage selected by a config subpackage, both ship a noop and a mock. Text
 searches by term and gives back a cursor; vector searches by embedding proximity
 and gives back distances. Which one an application wants follows from whether it
 has an embedding to search with — see
-[github.com/primandproper/primitives-go/v2/embeddings] — and applications that
+[github.com/primandproper/primitives-go/v3/embeddings] — and applications that
 want both run both, because a hybrid of the two is a composition rather than a
 third index.
 
@@ -27,20 +28,26 @@ mappings are settled at construction through each provider's Config, so the
 interface is the four operations a request performs and not the shape of the
 thing it performs them on.
 
+# Restricting a search
+
+[github.com/primandproper/primitives-go/v3/search/filter] is one typed filter that
+both indexes' requests carry, so scoping a search to a tenant is written once and
+means the same thing to every backend.
+
 # The two seams around them
 
 An index is a second copy of data whose first copy is a database row, which
-makes both of the remaining packages inevitable rather than optional.
+makes two of the remaining packages inevitable rather than optional.
 
-[github.com/primandproper/primitives-go/v2/search/sync] is the write side. The
+[github.com/primandproper/primitives-go/v3/search/sync] is the write side. The
 index event is enqueued in the transaction that changed the row, through
-[github.com/primandproper/primitives-go/v2/outbox], and applied afterwards from a
+[github.com/primandproper/primitives-go/v3/outbox], and applied afterwards from a
 consumer — so the two systems converge rather than diverging silently the first
 time the second write fails. It targets either index.
 
-[github.com/primandproper/primitives-go/v2/search/pagination] is the read side. A
+[github.com/primandproper/primitives-go/v3/search/pagination] is the read side. A
 text index's cursor and a
-[github.com/primandproper/primitives-go/v2/filtering.QueryFilter]'s cursor travel
+[github.com/primandproper/primitives-go/v3/filtering.QueryFilter]'s cursor travel
 in the same field and are not the same model, and an index reports whether
 another page exists without reporting how many results there are in all. Both
 facts have an obvious wrong handling; this package is where they are handled
@@ -50,9 +57,9 @@ once, along with the index-then-hydrate loop that a text search always is.
 
 Retrieval-augmented generation, hybrid sparse-plus-dense retrieval and reranking
 are compositions of these packages with
-[github.com/primandproper/primitives-go/v2/embeddings] and
-[github.com/primandproper/primitives-go/v2/llm]. They are an application's
-pipeline, built from these parts, rather than a fifth package beside them.
+[github.com/primandproper/primitives-go/v3/embeddings] and
+[github.com/primandproper/primitives-go/v3/llm]. They are an application's
+pipeline, built from these parts, rather than a sixth package beside them.
 
 Nor is there an HTTP surface. Search results are the application's own types
 shaped for the application's own clients, so the handler is theirs — see the

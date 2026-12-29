@@ -1,8 +1,9 @@
 package llm
 
 // ReasoningEffort asks the model to spend more or less effort thinking before
-// it answers. Providers implement it differently — Anthropic turns it into a
-// thinking token budget, OpenAI passes it through to reasoning models — and
+// it answers. Providers implement it differently — Anthropic turns it into
+// adaptive thinking at that effort, or a thinking token budget on models that
+// predate it, OpenAI passes it through to reasoning models — and
 // providers or models that do not support it ignore it rather than failing.
 type ReasoningEffort string
 

@@ -1,7 +1,6 @@
 package otelgrpc
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -10,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -91,32 +90,6 @@ func Test_zerologLogger_WithName(T *testing.T) {
 		must.NoError(t, err)
 
 		test.NotNil(t, l.WithName(t.Name()))
-	})
-}
-
-func Test_zerologLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		l, err := NewOtelSlogLogger(ctx, logging.DebugLevel, t.Name(), &Config{})
-		must.NoError(t, err)
-
-		l.SetRequestIDFunc(func(*http.Request) string {
-			return ""
-		})
-	})
-
-	T.Run("with nil function", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		l, err := NewOtelSlogLogger(ctx, logging.DebugLevel, t.Name(), &Config{})
-		must.NoError(t, err)
-
-		l.SetRequestIDFunc(nil)
 	})
 }
 
@@ -353,27 +326,6 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		cfg := &Config{}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))
-	})
-}
-
-func Test_otelSlogLogger_requestIDFuncSurvivesDerivation(T *testing.T) {
-	T.Parallel()
-
-	T.Run("WithName-derived logger still emits the request ID", func(t *testing.T) {
-		t.Parallel()
-
-		var buf bytes.Buffer
-		root := &Logger{logger: slog.New(slog.NewJSONHandler(&buf, nil))}
-		root.SetRequestIDFunc(func(*http.Request) string { return "req-123" })
-
-		u, err := url.ParseRequestURI("https://example.com/path?things=stuff")
-		must.NoError(t, err)
-
-		root.WithName(t.Name()).
-			WithRequest(&http.Request{Method: http.MethodGet, URL: u}).
-			Info("hello")
-
-		test.StrContains(t, buf.String(), "req-123")
 	})
 }
 

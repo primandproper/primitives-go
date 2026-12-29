@@ -27,14 +27,15 @@
 package redistest
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/testutils/containers"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test/must"
@@ -55,6 +56,8 @@ type Option func(*options)
 type options struct {
 	image          string
 	dsnEnvVar      string
+	certificate    []byte
+	key            []byte
 	clusterEnabled bool
 }
 
@@ -71,6 +74,13 @@ func WithClusterEnabled() Option {
 	return func(o *options) { o.clusterEnabled = true }
 }
 
+// WithTLS makes the server accept only TLS connections, serving the given PEM
+// certificate and key. It asks clients for no certificate of their own. The
+// instance's ConnectionString still begins redis://.
+func WithTLS(certificate, key []byte) Option {
+	return func(o *options) { o.certificate, o.key = certificate, key }
+}
+
 // WithDSNFromEnv names an environment variable holding a redis URL
 // (redis://[user:password@]host:port[/db], or rediss:// for TLS). When it is
 // set and non-empty, Run connects to that server and starts no container at
@@ -80,7 +90,7 @@ func WithClusterEnabled() Option {
 // It is how a suite runs against a redis that CI already provides, and how a
 // developer points the whole binary at a local server. Container is nil on
 // this path, and Address and Password are read out of the URL. Options that
-// shape a container — WithImage, WithClusterEnabled — do not reach a server
+// shape a container — WithImage, WithClusterEnabled, WithTLS — do not reach a server
 // somebody else started, so a suite that relies on cluster mode has to be
 // given a server that has it.
 //
@@ -298,6 +308,22 @@ func run(ctx context.Context, cfg *options) (*rediscontainers.RedisContainer, er
 	}
 	if cfg.clusterEnabled {
 		runOpts = append(runOpts, testcontainers.WithCmdArgs("--cluster-enabled", "yes"))
+	}
+
+	if cfg.certificate != nil {
+		runOpts = append(runOpts,
+			testcontainers.WithFiles(
+				testcontainers.ContainerFile{Reader: bytes.NewReader(cfg.certificate), ContainerFilePath: "/tls/server.crt", FileMode: 0o644},
+				testcontainers.ContainerFile{Reader: bytes.NewReader(cfg.key), ContainerFilePath: "/tls/server.key", FileMode: 0o644},
+			),
+			testcontainers.WithCmdArgs(
+				"--port", "0",
+				"--tls-port", "6379",
+				"--tls-cert-file", "/tls/server.crt",
+				"--tls-key-file", "/tls/server.key",
+				"--tls-auth-clients", "no",
+			),
+		)
 	}
 
 	return rediscontainers.Run(ctx, cfg.image, runOpts...)

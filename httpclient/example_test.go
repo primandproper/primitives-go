@@ -9,14 +9,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache/memory"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/encoding"
-	"github.com/primandproper/primitives-go/v2/httpclient"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/retry"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/cache/memory"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/httpclient"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/retry"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
 
 // A provider integration composes its resilience once, at construction, instead
@@ -26,9 +27,8 @@ func ExampleNewHTTPClient_resilience() {
 
 	policy, err := retrycfg.NewExponentialBackoffPolicy(retrycfg.Config{
 		MaxAttempts:  4,
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     2 * time.Second,
-		UseJitter:    true,
+		InitialDelay: config.Duration(100 * time.Millisecond),
+		MaxDelay:     config.Duration(2 * time.Second),
 	}, retrycfg.WithName("payments"))
 	if err != nil {
 		panic(err)

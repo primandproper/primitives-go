@@ -1,9 +1,10 @@
 package requestsigning
 
 import (
+	"slices"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
+	"github.com/primandproper/primitives-go/v3/clock"
 )
 
 // Option configures signing and verification. One type serves Sign's
@@ -16,10 +17,15 @@ type Option func(*config)
 // it resolve "now" the same way.
 type config struct {
 	Freshness
+	// schemes are the schemes to mint or accept, as WithScheme gave them.
+	schemes []string
+
+	// publicHosts is nil when WithPublicHosts was not given, and only then.
+	publicHosts []string
 }
 
 func newConfig(opts []Option) *config {
-	cfg := &config{Tolerance: DefaultTolerance}
+	cfg := &config{Tolerance: DefaultTolerance, schemes: []string{SchemeV2}}
 
 	for _, opt := range opts {
 		if opt != nil {
@@ -28,6 +34,60 @@ func newConfig(opts []Option) *config {
 	}
 
 	return cfg
+}
+
+// WithScheme selects the scheme a Signer mints and the schemes a Verifier
+// accepts, in place of SchemeV2. Read by NewSigner and NewVerifier; Verify is
+// always v1.
+//
+// Name SchemeV1 for a webhook, in either direction: v1 signs bytes for a single
+// known endpoint.
+//
+// A Verifier may name several, which is how a fleet moves from one to another.
+// Have the verifiers accept both, switch the signers, then drop SchemeV1:
+//
+//	requestsigning.NewVerifier(keys,
+//		requestsigning.WithScheme(requestsigning.SchemeV2, requestsigning.SchemeV1))
+//
+// Drop it promptly. While a verifier accepts v1, a captured v1 signature works
+// for any method, path and query on it.
+//
+// A Signer mints one scheme, so NewSigner returns ErrInvalidScheme for more than
+// one. Both constructors return it for none, or for one this package does not
+// have. A later WithScheme replaces an earlier one.
+func WithScheme(schemes ...string) Option {
+	return func(cfg *config) {
+		cfg.schemes = slices.Clone(schemes)
+	}
+}
+
+// WithPublicHosts states the host or hosts a Verifier is reached at, and makes
+// it refuse a request for any other, whichever scheme signed it. Read by
+// NewVerifier.
+//
+// Give it on every verifier that shares a key with another service. The Host
+// header is whatever the caller sent, so without this, a request captured on its
+// way to one service verifies at another if it is replayed with its Host header
+// unchanged.
+//
+// A verifier behind a proxy needs it for a second reason. The names are the ones
+// clients put in their URLs, and the proxy has to pass the Host header through:
+// X-Forwarded-Host is not read. A request that arrives with the proxy's upstream
+// name in Host is refused.
+//
+// Each is a bare host, with a port if clients connect to one that is not their
+// scheme's default: "api.example.com", "api.example.com:8443". Ports 80 and 443
+// both count as no port, because a verifier behind a proxy that terminates TLS
+// cannot tell which scheme the client used. A service that speaks plain HTTP on
+// 443, or TLS on 80, and is addressed with that port, therefore cannot use this.
+//
+// NewVerifier returns ErrInvalidPublicHost for an empty list, so an unset
+// setting does not quietly become "any host". A later WithPublicHosts replaces
+// an earlier one.
+func WithPublicHosts(hosts ...string) Option {
+	return func(cfg *config) {
+		cfg.publicHosts = append([]string{}, hosts...)
+	}
 }
 
 // WithClock swaps the source of time a Signer stamps with and a Verifier

@@ -20,21 +20,21 @@ func TestInMemoryRateLimiter_Allow(T *testing.T) {
 
 		ctx := context.Background()
 
-		allowed, err := limiter.Allow(ctx, "key1")
+		decision, err := limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key1")
+		decision, err = limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key1")
+		decision, err = limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key1")
+		decision, err = limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 	})
 
 	T.Run("different keys have independent limits", func(t *testing.T) {
@@ -46,21 +46,21 @@ func TestInMemoryRateLimiter_Allow(T *testing.T) {
 
 		ctx := context.Background()
 
-		allowed, err := limiter.Allow(ctx, "key1")
+		decision, err := limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key2")
+		decision, err = limiter.Allow(ctx, "key2")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key1")
+		decision, err = limiter.Allow(ctx, "key1")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(ctx, "key2")
+		decision, err = limiter.Allow(ctx, "key2")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 	})
 
 	T.Run("Close is safe", func(t *testing.T) {

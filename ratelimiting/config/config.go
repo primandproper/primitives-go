@@ -6,17 +6,22 @@
 // N times what the config says, while the Redis limiter enforces them once for
 // the fleet. MaxLimiters bounds how many per-key limiters the memory provider
 // retains and is ignored by the others, which keep no per-key state here.
+//
+// Every limiter needs a Name, whichever provider it uses. Only the Redis limiter
+// reads it, to keep its counts apart from those of other limiters on the same
+// Redis.
 package ratelimitingcfg
 
 import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/ratelimiting/noop"
-	redisrl "github.com/primandproper/primitives-go/v2/ratelimiting/redis"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/internal/limitername"
+	"github.com/primandproper/primitives-go/v3/ratelimiting/noop"
+	redisrl "github.com/primandproper/primitives-go/v3/ratelimiting/redis"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -42,12 +47,19 @@ var providers = []string{ProviderMemory, ProviderNoop, ProviderRedis}
 
 // Config configures rate limiting.
 type Config struct {
+	// Name identifies this limiter, and is required for every provider. It may
+	// hold no colon or whitespace. The Redis limiter writes it into its keys, so
+	// limiters sharing a Redis need different names; the others do not use it.
+	//
+	// Redis.Name takes this value when it is unset. Setting it to anything else
+	// is a validation error.
+	Name           string         `env:"NAME"             json:"name,omitempty"              yaml:"name,omitempty"`
 	Provider       string         `env:"PROVIDER"         json:"provider,omitempty"          yaml:"provider,omitempty"`
 	Redis          redisrl.Config `env:",init"            envPrefix:"REDIS_"                 json:"redis,omitzero"              yaml:"redis,omitempty"`
 	RequestsPerSec float64        `env:"REQUESTS_PER_SEC" json:"requestsPerSecond,omitempty" yaml:"requestsPerSecond,omitempty"`
 	BurstSize      int            `env:"BURST_SIZE"       json:"burstSize,omitempty"         yaml:"burstSize,omitempty"`
 	// MaxLimiters caps how many per-key limiters the memory provider holds at
-	// once. Zero takes ratelimiting.DefaultMaxLimiters; negative removes the
+	// once. Unset, it takes ratelimiting.DefaultMaxLimiters; negative removes the
 	// bound, which is only safe where the key space is known to be small. It is
 	// ignored by the other providers, which keep no per-key state in this
 	// process.
@@ -56,36 +68,68 @@ type Config struct {
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// EnsureDefaults sets default values for zero fields.
-func (cfg *Config) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg.
+//
+// MaxLimiters is defaulted to ratelimiting.DefaultMaxLimiters, the package
+// that honors it, rather than to a copy of its value here. A negative
+// MaxLimiters is a setting — no bound — and is kept.
+//
+// An unset Redis.Name takes Name, so a limiter is named once.
+func (cfg Config) WithDefaults() Config {
 	if cfg.RequestsPerSec == 0 {
 		cfg.RequestsPerSec = defaultRequestsPerSec
 	}
+
 	if cfg.BurstSize == 0 {
 		cfg.BurstSize = defaultBurstSize
 	}
+
+	if cfg.MaxLimiters == 0 {
+		cfg.MaxLimiters = ratelimiting.DefaultMaxLimiters
+	}
+
+	if cfg.Redis.Name == "" {
+		cfg.Redis.Name = cfg.Name
+	}
+
+	return cfg
 }
 
-// ValidateWithContext validates the config.
+// ValidateWithContext validates cfg with its defaults applied, so an unset
+// RequestsPerSec is the documented default rather than a validation failure; a
+// negative one is still rejected, because a negative rate rejects every
+// request.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
-			if !slices.Contains(providers, cfgnorm.Provider(cfg.Provider)) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "rate limiter provider %q", cfg.Provider)
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Name, validation.By(limitername.Validate)),
+		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
+			if !slices.Contains(providers, cfgnorm.Provider(resolved.Provider)) {
+				return errors.Wrapf(errors.ErrUnknownProvider, "rate limiter provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&cfg.RequestsPerSec, validation.Min(0.0)),
-		validation.Field(&cfg.BurstSize, validation.Min(0)),
+		// A Redis block copied between limiters with its name still in it would
+		// put both on the same keys, so a second name is refused, not preferred.
+		validation.Field(&resolved.Redis, validation.By(func(any) error {
+			if resolved.Redis.Name != resolved.Name {
+				return errors.Newf("redis limiter name %q differs from the limiter name %q", resolved.Redis.Name, resolved.Name)
+			}
+
+			return nil
+		})),
+		validation.Field(&resolved.RequestsPerSec, validation.Min(0.0)),
+		validation.Field(&resolved.BurstSize, validation.Min(0)),
 	)
 }
 
 // NewRateLimiter returns a RateLimiter from config.
 //
-// Defaults are applied before validation, so an unset RequestsPerSec is the
-// documented default rather than a validation failure; a negative one is still
-// rejected, because a negative rate rejects every request.
+// It builds from cfg's defaulted copy (see WithDefaults) and never writes to
+// cfg.
 //
 // Each provider is built into a variable and returned only once its error is
 // known to be nil. The provider constructors return their own concrete types,
@@ -104,16 +148,16 @@ func NewRateLimiter(
 		return nil, errors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	resolved := cfg.WithDefaults()
 
 	// Checked before the rest of the config so an unrecognized provider reports
 	// ErrUnknownProvider rather than a downstream consequence of it.
-	provider, err := cfgnorm.SelectProvider(cfg.Provider, providers, "rate limiter provider")
+	provider, err := cfgnorm.SelectProvider(resolved.Provider, providers, "rate limiter provider")
 	if err != nil {
 		return nil, err
 	}
 
-	if err = cfg.ValidateWithContext(ctx); err != nil {
+	if err = resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating rate limiter config")
 	}
 
@@ -127,12 +171,9 @@ func NewRateLimiter(
 			ratelimiting.WithMetricsProvider(metricsProvider),
 		}
 
-		// Passed only when the config says something, so the default lives in
-		// one place — the package that has to honor it — rather than being
-		// copied into EnsureDefaults where it would drift.
-		if cfg.MaxLimiters != 0 {
-			memoryOpts = append(memoryOpts, ratelimiting.WithMaxLimiters(cfg.MaxLimiters))
-		}
+		// Always set: WithDefaults has already resolved an unset bound to
+		// ratelimiting.DefaultMaxLimiters, the package that honors it.
+		memoryOpts = append(memoryOpts, ratelimiting.WithMaxLimiters(resolved.MaxLimiters))
 
 		// The in-memory limiter's eviction sweep runs on a context of its own,
 		// deliberately: this one bounds construction, and a sweep tied to it
@@ -140,14 +181,14 @@ func NewRateLimiter(
 		// sweep is Close.
 		//
 		//nolint:contextcheck // the sweep outlives this ctx by design; see above.
-		l, limiterErr := ratelimiting.NewInMemoryRateLimiter(cfg.RequestsPerSec, cfg.BurstSize, memoryOpts...)
+		l, limiterErr := ratelimiting.NewInMemoryRateLimiter(resolved.RequestsPerSec, resolved.BurstSize, memoryOpts...)
 		if limiterErr != nil {
 			return nil, limiterErr
 		}
 
 		return l, nil
 	case ProviderRedis:
-		l, limiterErr := redisrl.NewRedisRateLimiter(ctx, cfg.Redis, cfg.RequestsPerSec, cfg.BurstSize,
+		l, limiterErr := redisrl.NewRedisRateLimiter(ctx, resolved.Redis, resolved.RequestsPerSec, resolved.BurstSize,
 			redisrl.WithLogger(logger),
 			redisrl.WithTracerProvider(tracerProvider),
 			redisrl.WithMetricsProvider(metricsProvider))

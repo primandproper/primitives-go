@@ -1,7 +1,7 @@
 package files
 
 import (
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 var (

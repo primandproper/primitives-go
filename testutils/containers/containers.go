@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	"github.com/shoenig/test/must"
 	"github.com/testcontainers/testcontainers-go"
@@ -80,8 +81,8 @@ func RequireRunning(tb testing.TB) {
 func DefaultRetryConfig() retrycfg.Config {
 	return retrycfg.Config{
 		MaxAttempts:  defaultMaxAttempts,
-		InitialDelay: defaultInitialDelay,
-		UseJitter:    false,
+		InitialDelay: config.Duration(defaultInitialDelay),
+		Jitter:       retrycfg.JitterNone,
 	}
 }
 
@@ -118,10 +119,10 @@ func StartWithRetry[C any](ctx context.Context, start func(context.Context) (C, 
 func readinessRetryConfig() retrycfg.Config {
 	return retrycfg.Config{
 		MaxAttempts:  10,
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     2 * time.Second,
+		InitialDelay: config.Duration(100 * time.Millisecond),
+		MaxDelay:     config.Duration(2 * time.Second),
 		Multiplier:   2,
-		UseJitter:    false,
+		Jitter:       retrycfg.JitterNone,
 	}
 }
 

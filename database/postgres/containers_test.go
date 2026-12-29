@@ -2,13 +2,16 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	stderrors "errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/pgtest"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -36,7 +39,7 @@ func tracedClient(t *testing.T, connectionString string) (*Client, tracing.Provi
 
 	client, err := NewDatabaseClient(
 		t.Context(),
-		&testClientConfig{connectionString: connectionString},
+		&testClientConfig{connectionString: connectionString, logQueries: true},
 		WithTracerProvider(provider),
 	)
 	must.NoError(t, err)
@@ -68,16 +71,17 @@ func spansNamed(
 	return matched
 }
 
-// statementAttribute reads whichever key the span reported the query text under.
-func statementAttribute(span sdktrace.ReadOnlySpan) string {
-	attributes := span.Attributes()
-	for i := range attributes {
-		if attributes[i].Key == "db.statement" || attributes[i].Key == "db.query.text" {
-			return attributes[i].Value.AsString()
-		}
-	}
+// statementAttribute reads the query text the span reported, empty if it reported
+// none, and checks that the superseded db.statement is not on it.
+func statementAttribute(t *testing.T, span sdktrace.ReadOnlySpan) string {
+	t.Helper()
 
-	return ""
+	_, legacy := attributeValue(t, span, "db.statement")
+	test.False(t, legacy)
+
+	statement, _ := attributeValue(t, span, "db.query.text")
+
+	return statement.AsString()
 }
 
 func TestClient_TracesBothSurfaces(T *testing.T) {
@@ -96,7 +100,7 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
 			must.SliceLen(t, 1, spans)
 			test.EqOp(t, tracingName, spans[0].InstrumentationScope().Name)
-			test.EqOp(t, "SELECT 1", statementAttribute(spans[0]))
+			test.EqOp(t, "SELECT 1", statementAttribute(t, spans[0]))
 		})
 
 		T.Run("a native batch is spanned, one event per statement", func(t *testing.T) {
@@ -190,6 +194,77 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			test.EqOp(t, otelsqlScope, prepares[0].InstrumentationScope().Name)
 		})
 
+		T.Run("a derived database/sql query's span is a child of the caller's", func(t *testing.T) {
+			t.Parallel()
+
+			client, provider, recorder := tracedClient(t, pg.ConnectionString)
+
+			ctx, caller := provider.Tracer(t.Name()).Start(t.Context(), "caller")
+
+			var got int
+			must.NoError(t, client.Reader().QueryRowContext(ctx, "SELECT 1").Scan(&got))
+			caller.End()
+
+			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
+			must.SliceLen(t, 1, spans)
+			test.EqOp(t, otelsqlScope, spans[0].InstrumentationScope().Name)
+			test.EqOp(t, caller.SpanContext().TraceID(), spans[0].SpanContext().TraceID())
+			test.EqOp(t, caller.SpanContext().SpanID(), spans[0].Parent().SpanID())
+		})
+
+		T.Run("a native pool query's span is a child of the caller's", func(t *testing.T) {
+			t.Parallel()
+
+			client, provider, recorder := tracedClient(t, pg.ConnectionString)
+
+			ctx, caller := provider.Tracer(t.Name()).Start(t.Context(), "caller")
+
+			var got int
+			must.NoError(t, client.ReadPool().QueryRow(ctx, "SELECT 1").Scan(&got))
+			caller.End()
+
+			spans := spansNamed(t, provider, recorder, pgxQuerySpanName)
+			must.SliceLen(t, 1, spans)
+			test.EqOp(t, tracingName, spans[0].InstrumentationScope().Name)
+			test.EqOp(t, caller.SpanContext().TraceID(), spans[0].SpanContext().TraceID())
+			test.EqOp(t, caller.SpanContext().SpanID(), spans[0].Parent().SpanID())
+		})
+
+		T.Run("a client that does not log queries puts query text on neither surface's spans", func(t *testing.T) {
+			t.Parallel()
+
+			provider, recorder := recordingTracerProvider(t)
+
+			client, err := NewDatabaseClient(
+				t.Context(),
+				&testClientConfig{connectionString: pg.ConnectionString},
+				WithTracerProvider(provider),
+			)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+
+			var got int
+			must.NoError(t, client.ReadDB().QueryRowContext(t.Context(), "SELECT 1").Scan(&got))
+			must.NoError(t, client.ReadPool().QueryRow(t.Context(), "SELECT 1").Scan(&got))
+
+			batch := &pgx.Batch{}
+			batch.Queue("SELECT 1")
+			must.NoError(t, client.WritePool().SendBatch(t.Context(), batch).Close())
+
+			must.SliceLen(t, 2, spansNamed(t, provider, recorder, pgxQuerySpanName))
+			must.SliceLen(t, 1, spansNamed(t, provider, recorder, pgxBatchSpanName))
+
+			for _, span := range recorder.Ended() {
+				test.EqOp(t, "", statementAttribute(t, span))
+
+				for _, event := range span.Events() {
+					for _, attr := range event.Attributes {
+						test.StrNotContains(t, attr.Value.String(), "SELECT 1")
+					}
+				}
+			}
+		})
+
 		T.Run("a client given no tracer provider installs no pgx tracer", func(t *testing.T) {
 			t.Parallel()
 
@@ -198,6 +273,112 @@ func TestClient_TracesBothSurfaces(T *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 
 			test.Nil(t, client.ReadPool().Config().ConnConfig.Tracer)
+		})
+	})
+}
+
+// TestClient_WithTransaction_Options_Container asks the server what the options did,
+// which a mock cannot answer.
+func TestClient_WithTransaction_Options_Container(T *testing.T) {
+	T.Parallel()
+
+	pgtest.Run(T, func(ctx context.Context, pg *pgtest.Instance) {
+		client, err := NewDatabaseClient(ctx, &testClientConfig{connectionString: pg.ConnectionString})
+		must.NoError(T, err)
+		T.Cleanup(func() { _ = client.Close() })
+
+		_, err = client.Writer().ExecContext(ctx, "CREATE TABLE tx_options (id INT PRIMARY KEY, v INT NOT NULL)")
+		must.NoError(T, err)
+
+		show := func(t *testing.T, setting string, opts ...database.TxOption) (got string) {
+			t.Helper()
+
+			must.NoError(t, client.WithTransaction(ctx, func(tx database.Tx) error {
+				return tx.QueryRowContext(ctx, "SHOW "+setting).Scan(&got)
+			}, opts...))
+
+			return got
+		}
+
+		T.Run("WithIsolation sets the level", func(t *testing.T) {
+			t.Parallel()
+
+			test.EqOp(t, "read committed", show(t, "transaction_isolation"))
+			test.EqOp(t, "repeatable read", show(t, "transaction_isolation", database.WithIsolation(sql.LevelRepeatableRead)))
+			test.EqOp(t, "serializable", show(t, "transaction_isolation", database.WithIsolation(sql.LevelSerializable)))
+			test.EqOp(t, "serializable", show(t, "transaction_isolation", database.ReadOnly(), database.WithIsolation(sql.LevelSerializable)))
+		})
+
+		T.Run("a level the driver does not support fails before fn runs", func(t *testing.T) {
+			t.Parallel()
+
+			var ran bool
+
+			test.Error(t, client.WithTransaction(ctx, func(database.Tx) error {
+				ran = true
+
+				return nil
+			}, database.WithIsolation(sql.LevelLinearizable)))
+			test.False(t, ran)
+		})
+
+		T.Run("ReadOnly rejects a write", func(t *testing.T) {
+			t.Parallel()
+
+			txErr := client.WithTransaction(ctx, func(tx database.Tx) error {
+				_, execErr := tx.ExecContext(ctx, "INSERT INTO tx_options (id, v) VALUES (100, 0)")
+
+				return execErr
+			}, database.ReadOnly())
+
+			pgErr, ok := stderrors.AsType[*pgconn.PgError](txErr)
+			must.True(t, ok)
+			// read_only_sql_transaction
+			test.EqOp(t, "25006", pgErr.Code)
+		})
+
+		T.Run("a serialization failure re-runs the whole function at the same level", func(t *testing.T) {
+			t.Parallel()
+
+			_, execErr := client.Writer().ExecContext(ctx, "INSERT INTO tx_options (id, v) VALUES (1, 0)")
+			must.NoError(t, execErr)
+
+			var levels []string
+
+			must.NoError(t, client.WithTransaction(ctx, func(tx database.Tx) error {
+				var (
+					level string
+					v     int
+				)
+
+				if scanErr := tx.QueryRowContext(ctx, "SHOW transaction_isolation").Scan(&level); scanErr != nil {
+					return scanErr
+				}
+
+				levels = append(levels, level)
+
+				if scanErr := tx.QueryRowContext(ctx, "SELECT v FROM tx_options WHERE id = 1").Scan(&v); scanErr != nil {
+					return scanErr
+				}
+
+				// Change the row behind the first attempt's snapshot, so that its own
+				// update cannot be serialized.
+				if len(levels) == 1 {
+					if _, otherErr := client.Writer().ExecContext(ctx, "UPDATE tx_options SET v = 10 WHERE id = 1"); otherErr != nil {
+						return otherErr
+					}
+				}
+
+				_, updateErr := tx.ExecContext(ctx, "UPDATE tx_options SET v = $1 WHERE id = 1", v+1)
+
+				return updateErr
+			}, database.WithIsolation(sql.LevelSerializable), database.RetryOnConflict(3)))
+
+			test.Eq(t, []string{"serializable", "serializable"}, levels)
+
+			var v int
+			must.NoError(t, client.Reader().QueryRowContext(ctx, "SELECT v FROM tx_options WHERE id = 1").Scan(&v))
+			test.EqOp(t, 11, v)
 		})
 	})
 }

@@ -24,12 +24,12 @@ func TestWriteSkippedWarning(T *testing.T) {
 		var out strings.Builder
 
 		writeSkippedWarning(&out, []string{
-			"github.com/primandproper/primitives-go/v2",
+			"github.com/primandproper/primitives-go/v3",
 			"github.com/example/other",
 		})
 
 		got := out.String()
-		test.StrContains(t, got, "github.com/primandproper/primitives-go/v2")
+		test.StrContains(t, got, "github.com/primandproper/primitives-go/v3")
 		test.StrContains(t, got, "github.com/example/other")
 		test.StrContains(t, got, "2 module(s)")
 	})

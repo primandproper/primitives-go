@@ -1,9 +1,9 @@
 package pgvector
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the index this package constructs. The zero
@@ -15,6 +15,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	createSchema    bool
 }
 
 func newOptions(opts []Option) *options {
@@ -43,4 +44,15 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 // and histograms.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
+}
+
+// WithCreateSchema makes NewIndexManager run the statements Schema renders before it
+// verifies them: CREATE EXTENSION, CREATE TABLE and CREATE INDEX, each IF NOT EXISTS.
+//
+// It is for tests and local development. A deployed service puts them in its own
+// migrations, where a change of dimension or metric is a migration too. This option
+// does not make that change: it leaves an existing table as it is, and construction
+// then fails with vectorsearch.ErrIndexMismatch.
+func WithCreateSchema() Option {
+	return func(o *options) { o.createSchema = true }
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -18,11 +20,12 @@ func TestNewDatabaseChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockDBClient{ready: true}
-		checker := NewDatabaseChecker("postgres", client)
+		checker, err := NewDatabaseChecker("postgres", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
 		test.EqOp(t, "postgres", checker.Name())
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.NoError(t, err)
 	})
 
@@ -30,22 +33,30 @@ func TestNewDatabaseChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockDBClient{ready: false}
-		checker := NewDatabaseChecker("postgres", client)
+		checker, err := NewDatabaseChecker("postgres", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.Error(t, err)
 	})
 
 	T.Run("nil client", func(t *testing.T) {
 		t.Parallel()
 
-		checker := NewDatabaseChecker("postgres", nil)
-		ctx := context.Background()
+		checker, err := NewDatabaseChecker("postgres", nil)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
+	})
 
-		err := checker.Check(ctx)
-		must.Error(t, err)
-		test.StrContains(t, err.Error(), "nil")
+	T.Run("typed-nil client", func(t *testing.T) {
+		t.Parallel()
+
+		var client *mockDBClient
+
+		checker, err := NewDatabaseChecker("postgres", client)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
 	})
 }
 
@@ -64,11 +75,12 @@ func TestNewCacheChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockCacheClient{err: nil}
-		checker := NewCacheChecker("redis", client)
+		checker, err := NewCacheChecker("redis", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
 		test.EqOp(t, "redis", checker.Name())
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.NoError(t, err)
 	})
 
@@ -76,22 +88,30 @@ func TestNewCacheChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockCacheClient{err: errStub}
-		checker := NewCacheChecker("redis", client)
+		checker, err := NewCacheChecker("redis", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.Error(t, err)
 	})
 
 	T.Run("nil client", func(t *testing.T) {
 		t.Parallel()
 
-		checker := NewCacheChecker("redis", nil)
-		ctx := context.Background()
+		checker, err := NewCacheChecker("redis", nil)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
+	})
 
-		err := checker.Check(ctx)
-		must.Error(t, err)
-		test.StrContains(t, err.Error(), "nil")
+	T.Run("typed-nil client", func(t *testing.T) {
+		t.Parallel()
+
+		var client *mockCacheClient
+
+		checker, err := NewCacheChecker("redis", client)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
 	})
 }
 
@@ -110,11 +130,12 @@ func TestNewMessageQueueChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockMQClient{err: nil}
-		checker := NewMessageQueueChecker("redis", client)
+		checker, err := NewMessageQueueChecker("redis", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
 		test.EqOp(t, "redis", checker.Name())
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.NoError(t, err)
 	})
 
@@ -122,22 +143,30 @@ func TestNewMessageQueueChecker(T *testing.T) {
 		t.Parallel()
 
 		client := &mockMQClient{err: errStub}
-		checker := NewMessageQueueChecker("redis", client)
+		checker, err := NewMessageQueueChecker("redis", client)
+		must.NoError(t, err)
 		ctx := context.Background()
 
-		err := checker.Check(ctx)
+		err = checker.Check(ctx)
 		must.Error(t, err)
 	})
 
 	T.Run("nil client", func(t *testing.T) {
 		t.Parallel()
 
-		checker := NewMessageQueueChecker("redis", nil)
-		ctx := context.Background()
+		checker, err := NewMessageQueueChecker("redis", nil)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
+	})
 
-		err := checker.Check(ctx)
-		must.Error(t, err)
-		test.StrContains(t, err.Error(), "nil")
+	T.Run("typed-nil client", func(t *testing.T) {
+		t.Parallel()
+
+		var client *mockMQClient
+
+		checker, err := NewMessageQueueChecker("redis", client)
+		test.Nil(t, checker)
+		test.ErrorIs(t, err, platformerrors.ErrNilInputParameter)
 	})
 }
 

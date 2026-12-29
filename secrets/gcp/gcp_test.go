@@ -5,15 +5,14 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
-	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -170,10 +169,10 @@ func TestGCPSecretSource_GetSecret(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("nil payload returns not-found error", func(t *testing.T) {
+	T.Run("a missing secret is reported as not found", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{ProjectID: "test-project"}
-		mc := &mockGCPClient{nilPayload: true}
+		mc := &mockGCPClient{notFound: true}
 		source, obs := newRecordingSource(t, cfg, mc)
 		defer source.Close()
 
@@ -188,7 +187,7 @@ func TestGCPSecretSource_GetSecret(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("full resource name passed through", func(t *testing.T) {
+	T.Run("a full resource name is rejected without a call", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{ProjectID: "test-project"}
 		mc := &mockGCPClient{value: "full-name-secret"}
@@ -197,8 +196,23 @@ func TestGCPSecretSource_GetSecret(T *testing.T) {
 		defer source.Close()
 
 		got, err := source.GetSecret(context.Background(), "projects/other-project/secrets/foo/versions/latest")
+		test.ErrorIs(t, err, secrets.ErrNameOutsideScope)
+		test.False(t, errors.Is(err, secrets.ErrSecretNotFound))
+		test.EqOp(t, "", got)
+		test.EqOp(t, "", mc.lastName)
+	})
+
+	T.Run("short name resolves to the latest version in the project", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{ProjectID: "test-project"}
+		mc := &mockGCPClient{value: "short-name-secret"}
+		source, err := NewSecretSource(context.Background(), cfg, mc)
 		must.NoError(t, err)
-		test.EqOp(t, "full-name-secret", got)
+		defer source.Close()
+
+		_, err = source.GetSecret(context.Background(), "foo")
+		must.NoError(t, err)
+		test.EqOp(t, "projects/test-project/secrets/foo/versions/latest", mc.lastName)
 	})
 }
 
@@ -220,22 +234,22 @@ func TestGCPSecretSource_Close(T *testing.T) {
 }
 
 type mockGCPClient struct {
-	err        error
-	value      string
-	closed     bool
-	nilPayload bool
+	err      error
+	value    string
+	lastName string
+	closed   bool
+	notFound bool
 }
 
-func (m *mockGCPClient) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
+func (m *mockGCPClient) AccessSecretVersion(_ context.Context, name string) ([]byte, error) {
+	m.lastName = name
 	if m.err != nil {
 		return nil, m.err
 	}
-	if m.nilPayload {
-		return &secretmanagerpb.AccessSecretVersionResponse{}, nil
+	if m.notFound {
+		return nil, secrets.ErrSecretNotFound
 	}
-	return &secretmanagerpb.AccessSecretVersionResponse{
-		Payload: &secretmanagerpb.SecretPayload{Data: []byte(m.value)},
-	}, nil
+	return []byte(m.value), nil
 }
 
 func (m *mockGCPClient) Close() error {

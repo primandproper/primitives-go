@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -70,8 +70,6 @@ func (l *recordingLogger) Error(message string, err error) {
 	l.record(logging.ErrorLevel, message, err)
 }
 
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
-
 func (l *recordingLogger) Clone() logging.Logger { return l.with(nil) }
 func (l *recordingLogger) WithName(name string) logging.Logger {
 	return l.with(map[string]any{logging.LoggerNameKey: name})
@@ -95,7 +93,7 @@ func TestCheckerRegistry_LogsTransitions(T *testing.T) {
 
 		logger := newRecordingLogger()
 
-		registry, err := NewRegistry(WithLogger(logger))
+		registry, err := NewRegistry(WithLogger(logger), WithMinInterval(0))
 		must.NoError(t, err)
 
 		failure := platformerrors.New("connection refused")

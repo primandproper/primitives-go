@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/email"
+	"github.com/primandproper/primitives-go/v3/email"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -16,9 +16,7 @@ func TestNewEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
-		test.NotNil(t, e)
+		test.NotNil(t, NewEmailer())
 	})
 }
 
@@ -28,24 +26,25 @@ func TestEmailer_SendEmail(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
+		e := NewEmailer()
 
-		err = e.SendEmail(context.Background(), &email.OutboundEmailMessage{
+		receipt, err := e.SendEmail(context.Background(), &email.OutboundEmailMessage{
 			ToAddress:   "test@example.com",
 			Subject:     "Test",
 			HTMLContent: "<p>hello</p>",
 		})
-		test.NoError(t, err)
+		must.NoError(t, err)
+		must.NotNil(t, receipt)
+		test.EqOp(t, "", receipt.ProviderMessageID)
 	})
 
 	T.Run("with nil message", func(t *testing.T) {
 		t.Parallel()
 
-		e, err := NewEmailer()
-		must.NoError(t, err)
+		e := NewEmailer()
 
-		err = e.SendEmail(context.Background(), nil)
-		test.NoError(t, err)
+		receipt, err := e.SendEmail(context.Background(), nil)
+		must.NoError(t, err)
+		test.NotNil(t, receipt)
 	})
 }

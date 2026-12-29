@@ -1,7 +1,7 @@
 package jobs
 
 import (
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Scheduler sentinels.
@@ -34,6 +34,9 @@ var (
 	// goroutine and take the process with it, then treats it as an ordinary
 	// attempt failure.
 	ErrHandlerPanicked = platformerrors.New("job handler panicked")
+	// ErrConsumerStopped indicates a Pool whose consumer stopped without being
+	// asked to. Pool.Err joins it to the consumer's own reason.
+	ErrConsumerStopped = platformerrors.New("job pool consumer stopped")
 	// ErrNilHandler indicates a nil Handler was passed to NewPool. It wraps
 	// errors.ErrNilInputParameter, so a caller may check either.
 	ErrNilHandler = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil job handler")

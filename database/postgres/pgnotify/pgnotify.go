@@ -7,11 +7,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -89,9 +89,11 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 		return nil, ErrNilConfig
 	}
 
-	cfg.EnsureDefaults()
+	// The listener keeps the defaulted copy; the caller's config is never
+	// written.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating postgres listener config")
 	}
 
@@ -99,18 +101,18 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 	// requirement. The check is what keeps an arbitrary string out of statement
 	// text; the quoting is what makes the name match the producer's, which
 	// binds it as text and compares byte for byte.
-	if !dialect.ValidIdentifier(cfg.Channel) {
-		return nil, platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "postgres notification channel %q", cfg.Channel)
+	if !dialect.ValidIdentifier(resolved.Channel) {
+		return nil, platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "postgres notification channel %q", resolved.Channel)
 	}
-	if len(cfg.Channel) > MaxChannelLength {
-		return nil, platformerrors.Wrapf(ErrChannelTooLong, "postgres notification channel %q", cfg.Channel)
+	if len(resolved.Channel) > MaxChannelLength {
+		return nil, platformerrors.Wrapf(ErrChannelTooLong, "postgres notification channel %q", resolved.Channel)
 	}
 
 	o := newOptions(opts)
 
 	l := &Listener{
-		cfg:    *cfg,
-		listen: "LISTEN " + pgx.Identifier{cfg.Channel}.Sanitize(),
+		cfg:    resolved,
+		listen: "LISTEN " + pgx.Identifier{resolved.Channel}.Sanitize(),
 		signal: make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
@@ -120,7 +122,7 @@ func NewListener(ctx context.Context, cfg *Config, opts ...Option) (*Listener, e
 	// The channel is what every line and every span here is about, and it never
 	// changes, so it is stated once rather than at each of the sites below.
 	l.o11y = observability.NewObserverWithValues(serviceName, o.logger, o.tracerProvider,
-		map[string]any{channelKey: cfg.Channel})
+		map[string]any{channelKey: resolved.Channel})
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -162,11 +164,14 @@ func (l *Listener) Signal() <-chan struct{} {
 // latency of a loop that outlives any single request, and Close is how it
 // stops.
 //
-// Run returns only after Close.
-func (l *Listener) Run() {
-	defer close(l.done)
+// Run returns nil, and only after Close. A Listener runs once: any later call
+// returns ErrAlreadyRun immediately and leaves the first undisturbed.
+func (l *Listener) Run() error {
+	if !l.started.CompareAndSwap(false, true) {
+		return ErrAlreadyRun
+	}
 
-	l.started.Store(true)
+	defer close(l.done)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -181,16 +186,16 @@ func (l *Listener) Run() {
 		}
 	}()
 
-	backoff := l.cfg.MinReconnectBackoff
+	backoff := l.cfg.MinReconnectBackoff.Duration()
 
 	for {
 		if l.stopping() {
-			return
+			return nil
 		}
 
 		connected, err := l.session(ctx)
 		if l.stopping() {
-			return
+			return nil
 		}
 
 		// A session that got as far as LISTEN was healthy, however briefly, so
@@ -198,16 +203,16 @@ func (l *Listener) Run() {
 		// this, a server that drops a connection every few minutes would have
 		// the listener waiting the maximum delay by the end of the day.
 		if connected {
-			backoff = l.cfg.MinReconnectBackoff
+			backoff = l.cfg.MinReconnectBackoff.Duration()
 		}
 
 		l.o11y.Logger().WithValue(backoffKey, backoff).Error("postgres listener session ended, reconnecting", err)
 
 		if !l.sleep(ctx, l.jitter(backoff)) {
-			return
+			return nil
 		}
 
-		backoff = min(backoff*2, l.cfg.MaxReconnectBackoff)
+		backoff = min(backoff*2, l.cfg.MaxReconnectBackoff.Duration())
 	}
 }
 
@@ -286,7 +291,7 @@ func (l *Listener) connect(ctx context.Context) (*pgx.Conn, error) {
 	ctx, op := l.o11y.Begin(ctx)
 	defer op.End()
 
-	conn, err := pgx.Connect(ctx, l.cfg.ConnectionString)
+	conn, err := pgx.Connect(ctx, l.cfg.ConnectionString.Reveal())
 	if err != nil {
 		return nil, op.Error(err, "connecting to postgres for LISTEN")
 	}

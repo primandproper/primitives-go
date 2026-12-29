@@ -7,16 +7,17 @@ import (
 	"io"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	encodingmock "github.com/primandproper/primitives-go/v2/encoding/mock"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/messagequeue/internal/mqmetrics"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	encodingmock "github.com/primandproper/primitives-go/v3/encoding/mock"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/segmentio/kafka-go"
 	"github.com/shoenig/test"
@@ -67,6 +68,7 @@ func buildTestPublisher(t *testing.T) (*kafkaPublisher, *mockKafkaWriter, *obser
 		o11y:        obs,
 		topic:       t.Name(),
 		instruments: instruments,
+		evict:       func() {},
 	}
 
 	return pub, writer, obs
@@ -201,6 +203,18 @@ func Test_kafkaPublisher_Publish(T *testing.T) {
 
 		must.SliceLen(t, 1, writer.written)
 		test.Nil(t, writer.written[0].Key)
+	})
+
+	T.Run("carries attributes as headers", func(t *testing.T) {
+		t.Parallel()
+
+		pub, writer, _ := buildTestPublisher(t)
+
+		must.NoError(t, pub.Publish(t.Context(), []byte("raw"), messagequeue.WithAttributes(map[string]string{"kind": "greeting"})))
+
+		must.SliceLen(t, 1, writer.written)
+		test.Eq(t, []byte("raw"), writer.written[0].Value)
+		test.Eq(t, []kafka.Header{{Key: "kind", Value: []byte("greeting")}}, writer.written[0].Headers)
 	})
 
 	T.Run("with encoding error", func(t *testing.T) {
@@ -350,7 +364,7 @@ func Test_provideKafkaPublisher_balancer(T *testing.T) {
 	T.Run("routes one key to one partition", func(t *testing.T) {
 		t.Parallel()
 
-		pub, err := provideKafkaPublisher(nil, nil, nil, []string{"localhost:9092"}, t.Name())
+		pub, err := provideKafkaPublisher(nil, nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
 		must.NoError(t, err)
 
 		writer, ok := pub.writer.(*kafka.Writer)
@@ -369,7 +383,7 @@ func Test_provideKafkaPublisher_balancer(T *testing.T) {
 	T.Run("separates two keys", func(t *testing.T) {
 		t.Parallel()
 
-		pub, err := provideKafkaPublisher(nil, nil, nil, []string{"localhost:9092"}, t.Name())
+		pub, err := provideKafkaPublisher(nil, nil, nil, nil, []string{"localhost:9092"}, t.Name(), nil)
 		must.NoError(t, err)
 
 		writer, ok := pub.writer.(*kafka.Writer)
@@ -596,18 +610,18 @@ func Test_publisherProvider_Close(T *testing.T) {
 			closeFunc: func() error { return nil },
 		}
 
-		instruments, err := mqmetrics.NewPublisher(metricsnoop.NewMetricsProvider(), t.Name())
-		must.NoError(t, err)
-
-		provider.publisherCache[t.Name()] = &kafkaPublisher{
-			writer:      mw,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: instruments,
+		pub, _, _ := buildTestPublisher(t)
+		pub.writer = mw
+		pub.evict = func() {
+			topics.Evict[messagequeue.Publisher](&provider.publisherCacheHat, provider.publisherCache, t.Name(), pub)
 		}
+		provider.publisherCache[t.Name()] = pub
 
+		// Stopping a publisher takes the lock Close reads the cache under.
 		provider.Close()
 
 		test.EqOp(t, 1, mw.closeCalls)
+		test.MapEmpty(t, provider.publisherCache)
 	})
 
 	T.Run("with empty cache", func(t *testing.T) {

@@ -20,6 +20,33 @@ encode it to fit AWS's string-map encryption context. It is authenticated rather
 than stored: an unwrap with different associated data fails rather than returning
 different bytes.
 
+# Bringing your own client
+
+CryptoKeyClient is the seam, and it is written in this module's types rather
+than the Cloud KMS SDK's, so an SDK release cannot change this package's API. A
+caller that already holds a configured *kms.KeyManagementClient — its own
+credentials, endpoint or dial options — forwards to it:
+
+	type kmsClient struct{ c *kms.KeyManagementClient }
+
+	func (k kmsClient) Encrypt(ctx context.Context, keyName string, plaintext, aad []byte) ([]byte, error) {
+		resp, err := k.c.Encrypt(ctx, &kmspb.EncryptRequest{Name: keyName, Plaintext: plaintext, AdditionalAuthenticatedData: aad})
+		if err != nil {
+			return nil, err
+		}
+		return resp.GetCiphertext(), nil
+	}
+
+	func (k kmsClient) Decrypt(ctx context.Context, keyName string, ciphertext, aad []byte) ([]byte, error) {
+		resp, err := k.c.Decrypt(ctx, &kmspb.DecryptRequest{Name: keyName, Ciphertext: ciphertext, AdditionalAuthenticatedData: aad})
+		if err != nil {
+			return nil, err
+		}
+		return resp.GetPlaintext(), nil
+	}
+
+	func (k kmsClient) Close() error { return k.c.Close() }
+
 # Closing matters here
 
 Absent a client, this package builds one from Application Default Credentials and

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/testutils/containers/pgtest"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	"github.com/XSAM/otelsql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -37,8 +37,8 @@ func (r *spanRecorder) ExportSpans(_ context.Context, spans []sdktrace.ReadOnlyS
 func (r *spanRecorder) Shutdown(context.Context) error { return nil }
 
 // stringValues returns every string-valued attribute across every recorded span.
-// Which key statement text lands under depends on the semantic-convention opt-in
-// otelsql was built with, so this looks at all of them rather than naming one.
+// It looks at all of them rather than naming the one statement text belongs
+// under, since a password is as leaked under any other key.
 func (r *spanRecorder) stringValues() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

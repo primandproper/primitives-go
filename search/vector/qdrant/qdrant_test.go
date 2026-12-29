@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,15 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/testutils/containers"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -34,15 +37,19 @@ type doc struct {
 	Title string `json:"title"`
 }
 
+// collectionBody is the part of qdrant's description of a collection that this package
+// reads, for the one buildStubIndex and its neighbors configure.
+const collectionBody = `{"result":{"config":{"params":{"vectors":{"size":3,"distance":"Cosine"}}}}}`
+
 // qdrantStub is a configurable httptest handler for qdrant REST endpoints.
 type qdrantStub struct {
-	pointsSearchBody       string
-	collectionGetStatus    int
-	collectionPutStatus    int
-	pointsPutStatus        int
-	pointsDeleteStatus     int
-	collectionDeleteStatus int
-	pointsSearchStatus     int
+	pointsSearchBody    string
+	collectionGetBody   string
+	collectionGetStatus int
+	collectionPutStatus int
+	pointsPutStatus     int
+	pointsDeleteStatus  int
+	pointsSearchStatus  int
 }
 
 func (s *qdrantStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +64,11 @@ func (s *qdrantStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(status)
 		if status == http.StatusOK {
-			_, _ = w.Write([]byte(okBody))
+			body := s.collectionGetBody
+			if body == "" {
+				body = collectionBody
+			}
+			_, _ = w.Write([]byte(body))
 		}
 
 	case r.Method == http.MethodPut && strings.Contains(path, "/points"):
@@ -82,16 +93,6 @@ func (s *qdrantStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && strings.Contains(path, "/points/delete"):
 		status := s.pointsDeleteStatus
-		if status == 0 {
-			status = http.StatusOK
-		}
-		w.WriteHeader(status)
-		if status == http.StatusOK {
-			_, _ = w.Write([]byte(okBody))
-		}
-
-	case r.Method == http.MethodDelete && strings.Contains(path, "/collections/"):
-		status := s.collectionDeleteStatus
 		if status == 0 {
 			status = http.StatusOK
 		}
@@ -129,9 +130,9 @@ func buildStubIndex(t *testing.T, stub *qdrantStub, cb circuitbreaking.CircuitBr
 		cb = cbnoop.NewCircuitBreaker()
 	}
 
-	idx, err := NewIndex[doc](
+	idx, err := NewIndexManager[doc](
 		t.Context(),
-		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 		"test",
 		cb,
 	)
@@ -196,26 +197,17 @@ func TestStringifyID(T *testing.T) {
 		test.EqOp(t, "abc", s)
 	})
 
-	T.Run("float", func(t *testing.T) {
-		t.Parallel()
-		s, err := stringifyID(float64(42))
-		must.NoError(t, err)
-		test.EqOp(t, "42", s)
-	})
-
-	T.Run("large float does not use scientific notation", func(t *testing.T) {
-		t.Parallel()
-		// JSON numbers decode into float64; 10000000 must not become "1e+07".
-		s, err := stringifyID(float64(10000000))
-		must.NoError(t, err)
-		test.EqOp(t, "10000000", s)
-	})
-
 	T.Run("number", func(t *testing.T) {
 		t.Parallel()
-		s, err := stringifyID(json.Number("17"))
+		s, err := stringifyID(json.Number("9007199254740993"))
 		must.NoError(t, err)
-		test.EqOp(t, "17", s)
+		test.EqOp(t, "9007199254740993", s)
+	})
+
+	T.Run("a float may already have been rounded", func(t *testing.T) {
+		t.Parallel()
+		_, err := stringifyID(float64(42))
+		must.Error(t, err)
 	})
 
 	T.Run("unsupported", func(t *testing.T) {
@@ -230,35 +222,118 @@ func TestPointID(T *testing.T) {
 
 	T.Run("unsigned integer becomes a uint64", func(t *testing.T) {
 		t.Parallel()
-		got, err := pointID("10000000")
+		got, hashed, err := pointID("10000000")
 		must.NoError(t, err)
+		test.False(t, hashed)
 		test.EqOp(t, uint64(10000000), got.(uint64))
 	})
 
 	T.Run("uuid is passed through as a string", func(t *testing.T) {
 		t.Parallel()
-		got, err := pointID("11111111-1111-1111-1111-111111111111")
+		got, hashed, err := pointID("11111111-1111-1111-1111-111111111111")
 		must.NoError(t, err)
+		test.False(t, hashed)
 		test.EqOp(t, "11111111-1111-1111-1111-111111111111", got.(string))
 	})
 
 	T.Run("empty id is rejected", func(t *testing.T) {
 		t.Parallel()
-		_, err := pointID("")
+		_, _, err := pointID("")
 		must.ErrorIs(t, err, platformerrors.ErrInvalidIDProvided)
 	})
 
-	T.Run("xid identifier is rejected up front", func(t *testing.T) {
+	T.Run("anything else is hashed, the same way every time", func(t *testing.T) {
 		t.Parallel()
-		// identifiers.New() returns a 20-char xid, which qdrant cannot accept.
-		_, err := pointID(identifiers.New())
-		must.ErrorIs(t, err, ErrUnsupportedID)
+		// Pinned, because points already stored are found by it.
+		got, hashed, err := pointID("not-a-valid-id")
+		must.NoError(t, err)
+		test.True(t, hashed)
+		test.EqOp(t, "0c88b541-310b-594d-b129-c8a7718e9c9e", got.(string))
 	})
 
-	T.Run("arbitrary string is rejected", func(t *testing.T) {
+	T.Run("the largest unsigned integer is passed through", func(t *testing.T) {
 		t.Parallel()
-		_, err := pointID("not-a-valid-id")
-		must.ErrorIs(t, err, ErrUnsupportedID)
+		got, hashed, err := pointID("18446744073709551615")
+		must.NoError(t, err)
+		test.False(t, hashed)
+		test.EqOp(t, uint64(math.MaxUint64), got.(uint64))
+	})
+
+	T.Run("a spelling qdrant would not give back is hashed", func(t *testing.T) {
+		t.Parallel()
+		for _, id := range []string{
+			"007",
+			"00",
+			"6F0B8A5E-3C1D-4E57-9A42-D7B1C05E8F36",
+			"6f0b8a5e-3c1d-4e57-9a42-d7b1c05e8F36",
+			"6f0b8a5e3c1d4e579a42d7b1c05e8f36",
+		} {
+			got, hashed, err := pointID(id)
+			must.NoError(t, err)
+			test.True(t, hashed, test.Sprint(id))
+			test.EqOp(t, hashedID(id), got.(string))
+		}
+	})
+}
+
+func TestOriginalID(T *testing.T) {
+	T.Parallel()
+
+	roundTrip := func(t *testing.T, id string, metadata *doc) (gotID, rest string) {
+		t.Helper()
+
+		payload, err := payloadWithOriginalID(metadata, id)
+		must.NoError(t, err)
+		encoded, err := json.Marshal(payload)
+		must.NoError(t, err)
+
+		gotID, restored, err := restoreOriginalID(hashedID(id), encoded)
+		must.NoError(t, err)
+
+		return gotID, string(restored)
+	}
+
+	T.Run("round-trips, leaving the metadata as it was", func(t *testing.T) {
+		t.Parallel()
+
+		id := identifiers.New()
+		got, rest := roundTrip(t, id, &doc{Kind: "k", Title: "t"})
+		test.EqOp(t, id, got)
+		test.EqJSON(t, `{"kind":"k","title":"t"}`, rest)
+	})
+
+	T.Run("without metadata", func(t *testing.T) {
+		t.Parallel()
+
+		got, rest := roundTrip(t, "a", nil)
+		test.EqOp(t, "a", got)
+		test.EqOp(t, "{}", rest)
+	})
+
+	T.Run("metadata that encodes to null", func(t *testing.T) {
+		t.Parallel()
+
+		var metadata map[string]any
+		payload, err := payloadWithOriginalID(&metadata, "a")
+		must.NoError(t, err)
+		test.MapLen(t, 1, payload.(map[string]json.RawMessage))
+	})
+
+	T.Run("metadata that is not an object", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := payloadWithOriginalID(new("text"), "a")
+		must.Error(t, err)
+	})
+
+	T.Run("a field this package did not write is metadata", func(t *testing.T) {
+		t.Parallel()
+
+		payload := json.RawMessage(`{"` + originalIDKey + `":"a"}`)
+		got, rest, err := restoreOriginalID("42", payload)
+		must.NoError(t, err)
+		test.EqOp(t, "42", got)
+		test.EqOp(t, string(payload), string(rest))
 	})
 }
 
@@ -370,18 +445,18 @@ func TestCollectionPath(T *testing.T) {
 	})
 }
 
-func TestNewIndex(T *testing.T) {
+func TestNewIndexManager(T *testing.T) {
 	T.Parallel()
 
 	T.Run("nil config", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, vectorsearch.ErrNilConfig)
 	})
 
 	T.Run("empty collection", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
 			Metric:    vectorsearch.DistanceCosine,
@@ -391,7 +466,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid metric", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 3,
 			Metric:    "weird",
@@ -401,7 +476,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid dimension", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			BaseURL:   "http://example",
 			Dimension: 0,
 			Metric:    vectorsearch.DistanceCosine,
@@ -411,7 +486,7 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("invalid config missing base URL", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](t.Context(), &Config{
+		_, err := NewIndexManager[doc](t.Context(), &Config{
 			Dimension: 3,
 			Metric:    vectorsearch.DistanceCosine,
 		}, "test", cbnoop.NewCircuitBreaker())
@@ -425,14 +500,46 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
 		must.NoError(t, err)
 		must.NotNil(t, idx)
+	})
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "another dimension", body: `{"result":{"config":{"params":{"vectors":{"size":4,"distance":"Cosine"}}}}}`, want: []string{"dimension 4", "dimension 3"}},
+		{name: "another distance", body: `{"result":{"config":{"params":{"vectors":{"size":3,"distance":"Dot"}}}}}`, want: []string{"Dot", "Cosine"}},
+		{name: "only named vectors", body: `{"result":{"config":{"params":{"vectors":{"image":{"size":3,"distance":"Cosine"}}}}}}`, want: []string{"no unnamed vector"}},
+	} {
+		T.Run("existing collection has "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(&qdrantStub{collectionGetBody: tc.body})
+			t.Cleanup(srv.Close)
+
+			idx, err := NewIndexManager[doc](t.Context(), &Config{BaseURL: srv.URL, Dimension: 3}, "test", cbnoop.NewCircuitBreaker())
+			must.ErrorIs(t, err, vectorsearch.ErrIndexMismatch)
+			test.Nil(t, idx)
+			for _, want := range tc.want {
+				test.StrContains(t, err.Error(), want)
+			}
+		})
+	}
+
+	T.Run("ensureCollection GET is answered with something else", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(&qdrantStub{collectionGetBody: `<html>`})
+		t.Cleanup(srv.Close)
+
+		_, err := NewIndexManager[doc](t.Context(), &Config{BaseURL: srv.URL, Dimension: 3}, "test", cbnoop.NewCircuitBreaker())
+		must.Error(t, err)
 	})
 
 	T.Run("ensureCollection GET fails with unexpected status", func(t *testing.T) {
@@ -441,9 +548,9 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -459,9 +566,9 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -470,9 +577,9 @@ func TestNewIndex(T *testing.T) {
 
 	T.Run("ensureCollection unreachable server", func(t *testing.T) {
 		t.Parallel()
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: "http://127.0.0.1:1", Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: 100 * time.Millisecond},
+			&Config{BaseURL: "http://127.0.0.1:1", Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(100 * time.Millisecond)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -485,14 +592,31 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(stub)
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		cfg := &Config{BaseURL: srv.URL, Dimension: 3, Timeout: 0}
+		before := *cfg
+
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: 0},
+			cfg,
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
 		must.NoError(t, err)
 		must.NotNil(t, idx)
+		test.EqOp(t, DefaultTimeout, idx.httpClient.Timeout)
+
+		// The defaults went into the index, not back into the caller's config.
+		test.EqOp(t, before, *cfg)
+	})
+
+	T.Run("negative timeout is refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewIndexManager[doc](t.Context(), &Config{
+			BaseURL:   "http://example",
+			Dimension: 3,
+			Timeout:   config.Duration(-time.Second),
+		}, "test", cbnoop.NewCircuitBreaker())
+		must.Error(t, err)
 	})
 
 	T.Run("sets api key header", func(t *testing.T) {
@@ -501,13 +625,13 @@ func TestNewIndex(T *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotAPIKey = r.Header.Get("api-key")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"result":true,"status":"ok","time":0}`))
+			_, _ = w.Write([]byte(collectionBody))
 		}))
 		t.Cleanup(srv.Close)
 
-		_, err := NewIndex[doc](
+		_, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, APIKey: "secret", Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, APIKey: "secret", Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -517,7 +641,7 @@ func TestNewIndex(T *testing.T) {
 }
 
 // httptest-based test verifies the request shape we send to qdrant without needing a real qdrant.
-func TestNewIndex_StubsCollectionCreation(T *testing.T) {
+func TestNewIndexManager_StubsCollectionCreation(T *testing.T) {
 	T.Parallel()
 
 	var (
@@ -542,9 +666,9 @@ func TestNewIndex_StubsCollectionCreation(T *testing.T) {
 	}))
 	defer srv.Close()
 
-	idx, err := NewIndex[doc](
+	idx, err := NewIndexManager[doc](
 		T.Context(),
-		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+		&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 		"stub",
 		cbnoop.NewCircuitBreaker(),
 	)
@@ -604,15 +728,6 @@ func TestUpsert(T *testing.T) {
 		must.ErrorIs(t, err, vectorsearch.ErrDimensionMismatch)
 	})
 
-	T.Run("rejects unsupported ID format", func(t *testing.T) {
-		t.Parallel()
-		idx := buildStubIndex(t, &qdrantStub{}, nil)
-		// An xid — what identifiers.New() produces — is neither a uint nor a UUID, so
-		// qdrant would reject it. We must fail up front rather than on a late 4xx.
-		err := idx.Upsert(t.Context(), vectorsearch.Vector[doc]{ID: identifiers.New(), Embedding: []float32{1, 0, 0}})
-		must.ErrorIs(t, err, ErrUnsupportedID)
-	})
-
 	T.Run("successful upsert", func(t *testing.T) {
 		t.Parallel()
 		idx, obs := buildRecordingIndex(t, &qdrantStub{}, nil)
@@ -646,9 +761,9 @@ func TestUpsert(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -690,11 +805,11 @@ func TestDelete(T *testing.T) {
 		must.NoError(t, idx.Delete(t.Context(), "1", "11111111-1111-1111-1111-111111111111"))
 	})
 
-	T.Run("rejects unsupported ID format", func(t *testing.T) {
+	T.Run("rejects empty ID", func(t *testing.T) {
 		t.Parallel()
 		idx := buildStubIndex(t, &qdrantStub{}, nil)
-		err := idx.Delete(t.Context(), identifiers.New())
-		must.ErrorIs(t, err, ErrUnsupportedID)
+		err := idx.Delete(t.Context(), "")
+		must.ErrorIs(t, err, platformerrors.ErrInvalidIDProvided)
 	})
 
 	T.Run("server returns error status", func(t *testing.T) {
@@ -709,9 +824,9 @@ func TestDelete(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -746,68 +861,20 @@ func TestWipe(T *testing.T) {
 		must.NoError(t, idx.Wipe(t.Context()))
 	})
 
-	T.Run("delete collection fails", func(t *testing.T) {
+	T.Run("server returns error status", func(t *testing.T) {
 		t.Parallel()
-		idx := buildStubIndex(t, &qdrantStub{collectionDeleteStatus: http.StatusForbidden}, nil)
+		idx := buildStubIndex(t, &qdrantStub{pointsDeleteStatus: http.StatusForbidden}, nil)
 		err := idx.Wipe(t.Context())
-		must.Error(t, err)
 		must.ErrorIs(t, err, ErrUnexpectedStatus)
-	})
-
-	T.Run("delete returns 404 still succeeds", func(t *testing.T) {
-		t.Parallel()
-		idx := buildStubIndex(t, &qdrantStub{collectionDeleteStatus: http.StatusNotFound}, nil)
-		must.NoError(t, idx.Wipe(t.Context()))
-	})
-
-	T.Run("recreate collection fails after delete", func(t *testing.T) {
-		t.Parallel()
-		callCount := 0
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			// Initial GET during NewIndex — collection exists
-			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/collections/"):
-				if callCount == 0 {
-					// First GET (NewIndex ensureCollection) — exists
-					callCount++
-					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`{"result":true}`))
-				} else {
-					// Second GET (Wipe recreate ensureCollection) — not found so it tries to PUT
-					w.WriteHeader(http.StatusNotFound)
-				}
-			case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/collections/"):
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`{"result":true}`))
-			case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/collections/"):
-				// Recreate fails
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"status":"error"}`))
-			default:
-				http.Error(w, "unexpected", http.StatusBadRequest)
-			}
-		}))
-		t.Cleanup(srv.Close)
-
-		idx, err := NewIndex[doc](
-			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
-			"test",
-			cbnoop.NewCircuitBreaker(),
-		)
-		must.NoError(t, err)
-
-		err = idx.Wipe(t.Context())
-		must.Error(t, err)
 	})
 
 	T.Run("unreachable server", func(t *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -862,13 +929,13 @@ func TestQuery(T *testing.T) {
 			}
 			// ensureCollection
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"result":true}`))
+			_, _ = w.Write([]byte(collectionBody))
 		}))
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -927,13 +994,13 @@ func TestQuery(T *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"result":true}`))
+			_, _ = w.Write([]byte(collectionBody))
 		}))
 		t.Cleanup(srv.Close)
 
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -944,14 +1011,14 @@ func TestQuery(T *testing.T) {
 		im.o11y = obs
 
 		filter := map[string]any{"must": []any{map[string]any{"key": "kind", "match": map[string]any{"value": "doc"}}}}
-		_, err = im.Query(t.Context(), vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 5, Filter: filter})
+		_, err = im.Query(t.Context(), vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 5, Filter: searchfilter.Eq("kind", "doc")})
 		must.NoError(t, err)
 		must.NotNil(t, gotBody)
-		test.NotNil(t, gotBody["filter"])
+		test.Eq(t, any(filter), gotBody["filter"])
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey:   im.collection,
-			keys.SearchQueryKey: filter,
+			keys.IndexNameKey:         im.collection,
+			keys.SearchFilterShapeKey: "kind[1]",
 		})
 	})
 
@@ -996,9 +1063,9 @@ func TestQuery(T *testing.T) {
 		t.Parallel()
 		stub := &qdrantStub{}
 		srv := httptest.NewServer(stub)
-		idx, err := NewIndex[doc](
+		idx, err := NewIndexManager[doc](
 			t.Context(),
-			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: time.Second},
+			&Config{BaseURL: srv.URL, Dimension: 3, Metric: vectorsearch.DistanceCosine, Timeout: config.Duration(time.Second)},
 			"test",
 			cbnoop.NewCircuitBreaker(),
 		)
@@ -1048,13 +1115,13 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		must.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
-	T.Run("missing metric", func(t *testing.T) {
+	T.Run("missing metric takes the default", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{
 			BaseURL:   "http://localhost:6333",
 			Dimension: 128,
 		}
-		must.Error(t, cfg.ValidateWithContext(t.Context()))
+		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
 
 	T.Run("invalid metric value", func(t *testing.T) {
@@ -1111,19 +1178,51 @@ func runWithContainerBackedQdrant(tb testing.TB, fn func(cfg *Config)) {
 				BaseURL:   "http://" + net.JoinHostPort(host, port.Port()),
 				Dimension: 3,
 				Metric:    vectorsearch.DistanceCosine,
-				Timeout:   30 * time.Second,
+				Timeout:   config.Duration(30 * time.Second),
 			})
 		},
 	)
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3}.WithDefaults()
+
+		test.EqOp(t, DefaultMetric, cfg.Metric)
+		test.EqOp(t, DefaultTimeout, cfg.Timeout.Duration())
+	})
+
+	T.Run("keeps what is set", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{BaseURL: "http://localhost:6333", Dimension: 3, Metric: vectorsearch.DistanceDotProduct, Timeout: config.Duration(time.Second)}
+
+		test.EqOp(t, cfg, cfg.WithDefaults())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{Dimension: 3}, cfg)
+	})
 }
 
 func TestQdrantIndex_Container(T *testing.T) {
 	T.Parallel()
 
 	runWithContainerBackedQdrant(T, func(cfg *Config) {
+		runFilterTests(T, cfg)
+
 		provide := func(t *testing.T, name string) vectorsearch.Index[doc] {
 			t.Helper()
-			idx, err := NewIndex[doc](t.Context(), cfg, name, cbnoop.NewCircuitBreaker())
+			idx, err := NewIndexManager[doc](t.Context(), cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
 			return idx
 		}
@@ -1168,6 +1267,110 @@ func TestQdrantIndex_Container(T *testing.T) {
 			test.SliceEmpty(t, after)
 		})
 
+		T.Run("numeric IDs past 2^53 round-trip exactly", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			idx := provide(t, "bignum_"+identifiers.New())
+			const id = "9007199254740993"
+
+			must.NoError(t, idx.Upsert(ctx, vectorsearch.Vector[doc]{ID: id, Embedding: []float32{1, 0, 0}}))
+
+			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 1})
+			must.NoError(t, err)
+			must.SliceLen(t, 1, results)
+			test.EqOp(t, id, results[0].ID)
+
+			must.NoError(t, idx.Delete(ctx, results[0].ID))
+			after, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 1})
+			must.NoError(t, err)
+			test.SliceEmpty(t, after)
+		})
+
+		T.Run("string IDs are found and deleted under the original", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			idx := provide(t, "xid_"+identifiers.New())
+			id, bare := identifiers.New(), identifiers.New()
+
+			must.NoError(t, idx.Upsert(ctx,
+				vectorsearch.Vector[doc]{ID: id, Embedding: []float32{1, 0, 0}, Metadata: &doc{Kind: "doc", Title: "alpha"}},
+				vectorsearch.Vector[doc]{ID: bare, Embedding: []float32{0, 1, 0}},
+			))
+			// A second upsert of the same ID replaces the point.
+			must.NoError(t, idx.Upsert(ctx, vectorsearch.Vector[doc]{ID: id, Embedding: []float32{1, 0, 0}, Metadata: &doc{Kind: "doc", Title: "beta"}}))
+
+			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+			must.NoError(t, err)
+			must.SliceLen(t, 2, results)
+			test.EqOp(t, id, results[0].ID)
+			test.Eq(t, &doc{Kind: "doc", Title: "beta"}, results[0].Metadata)
+			test.EqOp(t, bare, results[1].ID)
+
+			must.NoError(t, idx.Delete(ctx, id))
+			after, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+			must.NoError(t, err)
+			must.SliceLen(t, 1, after)
+			test.EqOp(t, bare, after[0].ID)
+		})
+
+		T.Run("two spellings of one integer or UUID are two points", func(t *testing.T) {
+			t.Parallel()
+
+			for name, ids := range map[string][2]string{
+				"integer": {"7", "007"},
+				"uuid":    {"6f0b8a5e-3c1d-4e57-9a42-d7b1c05e8f36", "6F0B8A5E-3C1D-4E57-9A42-D7B1C05E8F36"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					ctx := t.Context()
+					idx := provide(t, "spelling_"+identifiers.New())
+					canonical, other := ids[0], ids[1]
+
+					must.NoError(t, idx.Upsert(ctx,
+						vectorsearch.Vector[doc]{ID: canonical, Embedding: []float32{1, 0, 0}},
+						vectorsearch.Vector[doc]{ID: other, Embedding: []float32{0, 1, 0}},
+					))
+
+					results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+					must.NoError(t, err)
+					must.SliceLen(t, 2, results)
+					test.EqOp(t, canonical, results[0].ID)
+					test.EqOp(t, other, results[1].ID)
+
+					must.NoError(t, idx.Delete(ctx, other))
+					after, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10})
+					must.NoError(t, err)
+					must.SliceLen(t, 1, after)
+					test.EqOp(t, canonical, after[0].ID)
+				})
+			}
+		})
+
+		T.Run("an existing collection of another shape is refused", func(t *testing.T) {
+			t.Parallel()
+			name := "shape_" + identifiers.New()
+			provide(t, name)
+
+			wider := *cfg
+			wider.Dimension = 4
+			_, err := NewIndexManager[doc](t.Context(), &wider, name, cbnoop.NewCircuitBreaker())
+			must.ErrorIs(t, err, vectorsearch.ErrIndexMismatch)
+			test.StrContains(t, err.Error(), "has dimension 3, config has dimension 4")
+
+			for _, metric := range []vectorsearch.DistanceMetric{vectorsearch.DistanceDotProduct, vectorsearch.DistanceEuclidean} {
+				other := *cfg
+				other.Metric = metric
+				_, err = NewIndexManager[doc](t.Context(), &other, name, cbnoop.NewCircuitBreaker())
+				test.ErrorIs(t, err, vectorsearch.ErrIndexMismatch)
+
+				// And every metric this package can create is one it recognizes.
+				for range 2 {
+					_, err = NewIndexManager[doc](t.Context(), &other, name+string(metric), cbnoop.NewCircuitBreaker())
+					test.NoError(t, err)
+				}
+			}
+		})
+
 		T.Run("TopK is respected", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -1194,15 +1397,7 @@ func TestQdrantIndex_Container(T *testing.T) {
 				vectorsearch.Vector[doc]{ID: "22222222-bbbb-bbbb-bbbb-222222222222", Embedding: []float32{1, 0, 0}, Metadata: &doc{Kind: "image"}},
 			))
 
-			filter := map[string]any{
-				"must": []any{
-					map[string]any{
-						"key":   "kind",
-						"match": map[string]any{"value": "doc"},
-					},
-				},
-			}
-			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10, Filter: filter})
+			results, err := idx.Query(ctx, vectorsearch.QueryRequest{Embedding: []float32{1, 0, 0}, TopK: 10, Filter: searchfilter.Eq("kind", "doc")})
 			must.NoError(t, err)
 			must.SliceLen(t, 1, results)
 			must.NotNil(t, results[0].Metadata)
@@ -1245,7 +1440,7 @@ func TestQdrantIndex_Container(T *testing.T) {
 			test.EqOp(t, "22222222-cccc-cccc-cccc-222222222222", results[0].ID)
 		})
 
-		T.Run("Wipe drops and recreates", func(t *testing.T) {
+		T.Run("Wipe empties the collection", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			idx := provide(t, "wipe_"+identifiers.New())
@@ -1265,13 +1460,13 @@ func TestQdrantIndex_Container(T *testing.T) {
 			))
 		})
 
-		T.Run("NewIndex is idempotent", func(t *testing.T) {
+		T.Run("NewIndexManager is idempotent", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			name := "idem_" + identifiers.New()
-			idx1, err := NewIndex[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
+			idx1, err := NewIndexManager[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
-			idx2, err := NewIndex[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
+			idx2, err := NewIndexManager[doc](ctx, cfg, name, cbnoop.NewCircuitBreaker())
 			must.NoError(t, err)
 
 			must.NoError(t, idx1.Upsert(ctx, vectorsearch.Vector[doc]{ID: "11111111-eeee-eeee-eeee-111111111111", Embedding: []float32{1, 0, 0}}))

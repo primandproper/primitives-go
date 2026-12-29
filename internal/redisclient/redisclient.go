@@ -19,9 +19,11 @@
 package redisclient
 
 import (
+	"slices"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -45,6 +47,9 @@ type Config struct {
 	Username string
 	Password string
 
+	// TLS encrypts the connection. The zero value is a plaintext one.
+	TLS config.ClientTLS
+
 	// Addresses is the server or servers to connect to. It must hold at least
 	// one entry; New reports an error otherwise.
 	Addresses []string
@@ -57,6 +62,27 @@ type Config struct {
 	// single-node fails multi-key commands with CROSSSLOT rather than routing
 	// them.
 	Cluster bool
+
+	// DB is the index of the database to select. A cluster has only database 0;
+	// see ValidateDB.
+	DB int
+}
+
+// ValidateDB reports whether db can be selected on the server or servers at
+// addresses. It is here, rather than in each package's validation, because the
+// answer depends on what New takes for a cluster: go-redis drops the index for
+// one without saying so, which would put a cache or a lock in a database its
+// config does not name.
+func ValidateDB(db int, addresses []string, cluster bool) error {
+	if db < 0 {
+		return errors.Newf("redis database index %d is negative", db)
+	}
+
+	if db != 0 && (cluster || len(addresses) > 1) {
+		return errors.Newf("redis database index %d cannot be used with a cluster, which has only database 0", db)
+	}
+
+	return nil
 }
 
 // New opens a Redis client for cfg: a cluster client when cfg describes a
@@ -66,15 +92,30 @@ type Config struct {
 // address that means "no Redis", so a config that named none is one nobody
 // finished writing, and the honest moment to say so is here — at construction,
 // where the caller still has somewhere to return it to.
+//
+//nolint:gocritic // hugeParam: every caller builds Config as a literal, once per client
 func New(cfg Config) (redis.UniversalClient, error) {
 	if len(cfg.Addresses) == 0 {
 		return nil, errors.Wrap(errors.ErrEmptyInputParameter, "at least one redis address is required")
 	}
 
+	if err := ValidateDB(cfg.DB, cfg.Addresses, cfg.Cluster); err != nil {
+		return nil, err
+	}
+
+	tlsConfig, err := cfg.TLS.Build()
+	if err != nil {
+		return nil, err
+	}
+
 	return redis.NewUniversalClient(&redis.UniversalOptions{
-		Addrs:         cfg.Addresses,
+		// Cloned because a cluster client appends the nodes it discovers to the
+		// slice it is given, which would write to the caller's config.
+		Addrs:         slices.Clone(cfg.Addresses),
 		Username:      cfg.Username,
 		Password:      cfg.Password,
+		DB:            cfg.DB,
+		TLSConfig:     tlsConfig,
 		IsClusterMode: cfg.Cluster,
 		DialTimeout:   defaultTimeout,
 		ReadTimeout:   defaultTimeout,

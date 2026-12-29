@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	httperrors "github.com/primandproper/primitives-go/v2/errors/http"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -61,7 +62,7 @@ func (r *recordingVerifier) VerifyRequest(_ context.Context, req *http.Request) 
 	return nil
 }
 
-// testVerifier is the v1 verifier pinned to signingTime, which is what every
+// testVerifier is the default verifier pinned to signingTime, which is what every
 // signed fixture below is stamped with.
 func testVerifier(t *testing.T) requestsigning.Verifier {
 	t.Helper()
@@ -79,13 +80,25 @@ func testVerifier(t *testing.T) requestsigning.Verifier {
 func signedRequest(t *testing.T, body []byte) *http.Request {
 	t.Helper()
 
-	signature, err := requestsigning.Sign(testKeyring, body, signingTime)
-	must.NoError(t, err)
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/callbacks/payments", bytes.NewReader(body))
-	req.Header.Set(requestsigning.SignatureHeader, signature)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/callbacks/payments?attempt=1", bytes.NewReader(body))
+	sign(t, req, body)
 
 	return req
+}
+
+// sign stamps req with the default scheme, and leaves its body unread.
+func sign(t *testing.T, req *http.Request, body []byte, opts ...requestsigning.Option) {
+	t.Helper()
+
+	signer, err := requestsigning.NewSigner(requestsigning.StaticKeyring(testKeyring),
+		append([]requestsigning.Option{
+			requestsigning.WithClock(&clockmock.ClockMock{NowFunc: func() time.Time { return signingTime }}),
+		}, opts...)...)
+	must.NoError(t, err)
+
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	must.NoError(t, signer.SignRequest(t.Context(), req))
+	req.GetBody = nil
 }
 
 // serve runs one request through mw and reports what the client saw, whether
@@ -131,9 +144,9 @@ func TestNewMiddleware(T *testing.T) {
 		test.Eq(t, body, seen)
 	})
 
-	// Nothing here is specific to v1. A scheme carrying its proof in some other
+	// Nothing here is specific to our own schemes. A scheme carrying its proof in some other
 	// header finds it for itself, and the middleware neither knows nor cares —
-	// which is what stops this package from being a v1-shaped hole that every
+	// which is what stops this package from being a hole of our own shape that every
 	// other scheme has to be bent through.
 	T.Run("hands the verifier a request it can read for itself", func(t *testing.T) {
 		t.Parallel()
@@ -195,6 +208,47 @@ func TestNewMiddleware(T *testing.T) {
 
 		test.EqOp(t, http.StatusUnauthorized, rec.Code)
 		test.False(t, reached)
+	})
+
+	T.Run("rejects a signature moved to another request", func(t *testing.T) {
+		t.Parallel()
+
+		mw, err := NewMiddleware(testVerifier(t))
+		must.NoError(t, err)
+
+		body := []byte(`{"amount":4200}`)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/accounts/1?force=true", bytes.NewReader(body))
+		req.Header.Set(requestsigning.SignatureHeader, signedRequest(t, body).Header.Get(requestsigning.SignatureHeader))
+
+		rec, reached, _ := serve(t, mw, req)
+
+		test.EqOp(t, http.StatusUnauthorized, rec.Code)
+		test.False(t, reached)
+	})
+
+	T.Run("rejects v1 unless the verifier accepts it", func(t *testing.T) {
+		t.Parallel()
+
+		v1 := requestsigning.WithScheme(requestsigning.SchemeV1)
+
+		webhooks, err := requestsigning.NewVerifier(requestsigning.StaticKeyring(testKeyring),
+			requestsigning.WithVerificationTime(signingTime), v1)
+		must.NoError(t, err)
+
+		for verifier, want := range map[requestsigning.Verifier]int{
+			testVerifier(t): http.StatusUnauthorized,
+			webhooks:        http.StatusNoContent,
+		} {
+			mw, mwErr := NewMiddleware(verifier)
+			must.NoError(t, mwErr)
+
+			body := []byte(`{"amount":4200}`)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/callbacks/payments", bytes.NewReader(body))
+			sign(t, req, body, v1)
+
+			rec, _, _ := serve(t, mw, req)
+			test.EqOp(t, want, rec.Code)
+		}
 	})
 
 	// Stale is a 401 like any other rejection, but the message names the one
@@ -284,14 +338,11 @@ func TestNewMiddleware(T *testing.T) {
 	T.Run("a request with no body verifies against no bytes", func(t *testing.T) {
 		t.Parallel()
 
-		signature, err := requestsigning.Sign(testKeyring, nil, signingTime)
-		must.NoError(t, err)
-
 		mw, err := NewMiddleware(testVerifier(t))
 		must.NoError(t, err)
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/callbacks/ping", http.NoBody)
-		req.Header.Set(requestsigning.SignatureHeader, signature)
+		sign(t, req, nil)
 
 		rec, reached, _ := serve(t, mw, req)
 

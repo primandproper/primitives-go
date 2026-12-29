@@ -18,11 +18,15 @@ only for plain strings is unaffected.
 
 # Names and the prefix
 
-Parameter names are '/'-delimited hierarchies. A name starting with "/" is
-absolute and used as given. Otherwise Config.Prefix is joined to it with exactly
-one separator, so Prefix "/app" and name "db_password" resolve to
+Parameter names are '/'-delimited hierarchies. Config.Prefix is joined to a name
+with exactly one separator, so Prefix "/app" and name "db_password" resolve to
 "/app/db_password" rather than "/appdb_password". An empty prefix leaves the
 name alone.
+
+A name starting with "/" is absolute. It is used as given when no prefix is
+configured, and rejected with secrets.ErrNameOutsideScope when one is, because it
+would reach past the prefix. IAM is still what decides which parameters the
+process can read.
 
 # Caching
 
@@ -32,6 +36,29 @@ resolving everything at boot and holding the values for the life of the process
 secrets.NewCachingSource is the decorator that gives it a TTL, single-flight,
 background refresh, and an OnChange callback; see the secrets package for the
 argument.
+
+# Bringing your own client
+
+GetParameterAPI is written in this module's types, not the AWS SDK's, so an SDK
+release cannot change this package's API. A caller that already holds a
+configured *ssm.Client (a custom endpoint, LocalStack, a credential provider of
+its own) forwards to it, keeping the decryption and the not-found mapping:
+
+	type ssmClient struct{ c *ssm.Client }
+
+	func (s ssmClient) GetParameter(ctx context.Context, name string) (string, error) {
+		out, err := s.c.GetParameter(ctx, &ssm.GetParameterInput{Name: &name, WithDecryption: aws.Bool(true)})
+		if _, ok := errors.AsType[*types.ParameterNotFound](err); ok {
+			return "", errors.Join(secrets.ErrSecretNotFound, err)
+		}
+		if err != nil {
+			return "", err
+		}
+		if out.Parameter == nil {
+			return "", secrets.ErrSecretNotFound
+		}
+		return aws.ToString(out.Parameter.Value), nil
+	}
 
 # Errors
 

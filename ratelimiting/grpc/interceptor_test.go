@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	grpcerrors "github.com/primandproper/primitives-go/v2/errors/grpc"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	grpcerrors "github.com/primandproper/primitives-go/v3/errors/grpc"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -22,11 +22,15 @@ const testMethod = "/things.v1.Things/GetThing"
 // stubLimiter answers however the test tells it to, and records the keys it was
 // asked about.
 type stubLimiter struct {
-	allow func(key string) (bool, error)
+	allow func(key string) (ratelimiting.Decision, error)
 	keys  []string
 }
 
-func (s *stubLimiter) Allow(_ context.Context, key string) (bool, error) {
+func (s *stubLimiter) Allow(
+	_ context.Context,
+	key string,
+	_ ...ratelimiting.AllowOption,
+) (ratelimiting.Decision, error) {
 	s.keys = append(s.keys, key)
 
 	return s.allow(key)
@@ -34,24 +38,22 @@ func (s *stubLimiter) Allow(_ context.Context, key string) (bool, error) {
 
 func (s *stubLimiter) Close() error { return nil }
 
-// hintingLimiter is a stubLimiter that also answers RetryHinter.
-type hintingLimiter struct {
-	*stubLimiter
-
-	delay time.Duration
-	ok    bool
+// deciding returns a limiter that always reaches the same decision.
+func deciding(decision ratelimiting.Decision) *stubLimiter {
+	return &stubLimiter{allow: func(string) (ratelimiting.Decision, error) { return decision, nil }}
 }
 
-func (h hintingLimiter) RetryAfter(context.Context, string) (time.Duration, bool) {
-	return h.delay, h.ok
+// refuseFor returns a limiter that refuses everything and estimates delay.
+func refuseFor(delay time.Duration) *stubLimiter {
+	return deciding(ratelimiting.Decision{RetryAfter: delay})
 }
 
 func alwaysAllow() *stubLimiter {
-	return &stubLimiter{allow: func(string) (bool, error) { return true, nil }}
+	return deciding(ratelimiting.Decision{Allowed: true})
 }
 
 func alwaysRefuse() *stubLimiter {
-	return &stubLimiter{allow: func(string) (bool, error) { return false, nil }}
+	return deciding(ratelimiting.Decision{})
 }
 
 // invoke runs one RPC through the interceptor and reports what the caller saw,
@@ -225,7 +227,7 @@ func TestInterceptor_RetryInfo(T *testing.T) {
 	T.Run("attaches the limiter's own estimate", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), delay: 3 * time.Second, ok: true}
+		limiter := refuseFor(3 * time.Second)
 
 		interceptor, err := NewUnaryServerInterceptor(limiter, staticKey("caller"))
 		must.NoError(t, err)
@@ -265,7 +267,7 @@ func TestInterceptor_RetryInfo(T *testing.T) {
 	T.Run("still attaches a real estimate with the fallback suppressed", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := hintingLimiter{stubLimiter: alwaysRefuse(), delay: 2 * time.Second, ok: true}
+		limiter := refuseFor(2 * time.Second)
 
 		interceptor, err := NewUnaryServerInterceptor(limiter, staticKey("caller"),
 			WithoutFallbackRetryAfter())
@@ -285,7 +287,7 @@ func TestInterceptor_LimiterFailure(T *testing.T) {
 	boom := platformerrors.New("redis is having a moment")
 
 	failing := func() *stubLimiter {
-		return &stubLimiter{allow: func(string) (bool, error) { return false, boom }}
+		return &stubLimiter{allow: func(string) (ratelimiting.Decision, error) { return ratelimiting.Decision{}, boom }}
 	}
 
 	T.Run("lets the RPC through by default", func(t *testing.T) {

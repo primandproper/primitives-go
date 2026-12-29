@@ -1,7 +1,7 @@
 package pgnotify
 
 import (
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 var (
@@ -14,4 +14,8 @@ var (
 	// silently — and truncate the producer's name to something that may or may
 	// not still match.
 	ErrChannelTooLong = platformerrors.New("postgres notification channel name is too long")
+
+	// ErrAlreadyRun indicates a second call to Run. A Listener runs once: after
+	// Close, build another.
+	ErrAlreadyRun = platformerrors.New("postgres listener has already been run")
 )

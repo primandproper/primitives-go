@@ -1,9 +1,9 @@
 package cache
 
 import (
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // ErrNilCache indicates NewSessionStore was called without a cache. It wraps
@@ -22,6 +22,7 @@ type (
 	options struct {
 		logger         logging.Logger
 		tracerProvider tracing.Provider
+		ownsCache      bool
 	}
 )
 
@@ -35,6 +36,15 @@ func newOptions(opts []Option) *options {
 	}
 
 	return o
+}
+
+// WithOwnedCache hands the store its cache to close: Close closes it.
+//
+// It is for a caller that builds the cache solely for this store and keeps no
+// handle of its own, which is what webauthncfg.NewSessionStore does. Without it
+// the cache stays its builder's to close, since it may be shared.
+func WithOwnedCache() Option {
+	return func(o *options) { o.ownsCache = true }
 }
 
 // WithLogger attaches a logger. An absent logger logs nowhere.

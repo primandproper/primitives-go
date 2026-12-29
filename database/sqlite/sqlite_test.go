@@ -2,16 +2,17 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/observability"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/observability"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"
@@ -25,6 +26,8 @@ type testClientConfig struct {
 	connectionString      string
 	maxPingAttempts       uint64
 	pingWaitPeriod        time.Duration
+	connMaxLifetime       time.Duration
+	logQueries            bool
 }
 
 var _ database.ClientConfig = (*testClientConfig)(nil)
@@ -60,18 +63,13 @@ func (c *testClientConfig) GetMaxOpenConns() int {
 }
 
 func (c *testClientConfig) GetConnMaxLifetime() time.Duration {
+	if c.connMaxLifetime != 0 {
+		return c.connMaxLifetime
+	}
 	return 30 * time.Minute
 }
 
-// loggingClientConfig adds the optional GetLogQueries method NewDatabaseClient
-// probes for. testClientConfig deliberately lacks it, so the two types together
-// cover both sides of that type assertion.
-type loggingClientConfig struct {
-	testClientConfig
-	logQueries bool
-}
-
-func (c *loggingClientConfig) GetLogQueries() bool {
+func (c *testClientConfig) GetLogQueries() bool {
 	return c.logQueries
 }
 
@@ -348,9 +346,9 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		ctx := t.Context()
 
-		// A config exposing GetLogQueries() == false suppresses db.statement on
+		// GetLogQueries() == false suppresses db.query.text on
 		// spans, so query text does not leak into traces.
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: filepath.Join(t.TempDir(), "test.db"),
 			maxPingAttempts:  1,
 		}
@@ -365,7 +363,7 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		ctx := t.Context()
 
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: filepath.Join(t.TempDir(), "test.db"),
 			maxPingAttempts:  1,
 			logQueries:       true,
@@ -442,6 +440,79 @@ func TestNewDatabaseClient(T *testing.T) {
 		test.NoError(t, err)
 	})
 
+	T.Run("a shared-cache in-memory database outlives the connection lifetime", func(t *testing.T) {
+		t.Parallel()
+
+		const lifetime = 100 * time.Millisecond
+
+		for name, tc := range map[string]struct {
+			cfg  *testClientConfig
+			wait time.Duration
+		}{
+			// An expired connection is closed when it is next asked for, which with
+			// one pool is enough to destroy the database.
+			"one pool": {
+				cfg:  &testClientConfig{writeConnectionString: "file:one_pool?mode=memory&cache=shared", connMaxLifetime: lifetime},
+				wait: time.Second,
+			},
+			// With two, each pool's idle connection keeps the database alive for the
+			// other until database/sql sweeps both, which it does at most once a second.
+			"two pools": {
+				cfg:  &testClientConfig{connectionString: "file:two_pools?mode=memory&cache=shared", connMaxLifetime: lifetime},
+				wait: 3 * time.Second,
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := t.Context()
+
+				client, err := NewDatabaseClient(ctx, tc.cfg)
+				must.NoError(t, err)
+				t.Cleanup(func() { test.NoError(t, client.Close()) })
+
+				_, err = client.writeDB.ExecContext(ctx, `CREATE TABLE things (id INTEGER PRIMARY KEY)`)
+				must.NoError(t, err)
+
+				time.Sleep(tc.wait)
+
+				_, err = client.writeDB.ExecContext(ctx, `INSERT INTO things (id) VALUES (1)`)
+				must.NoError(t, err)
+
+				var count int
+				must.NoError(t, client.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM things`).Scan(&count))
+				test.EqOp(t, 1, count)
+			})
+		}
+	})
+
+	T.Run("a file database waits for a lock unless the DSN says otherwise", func(t *testing.T) {
+		t.Parallel()
+
+		for params, want := range map[string]int64{
+			"":                             busyTimeout.Milliseconds(),
+			"?_pragma=synchronous(1)":      busyTimeout.Milliseconds(),
+			"?_pragma=busy_timeout(1234)":  1234,
+			"?_pragma=BUSY_TIMEOUT%3D1234": 1234,
+			"?_busy_timeout=1234":          1234,
+			"?_fk=1&_timeout=1234":         1234,
+		} {
+			client, err := NewDatabaseClient(t.Context(), &testClientConfig{
+				connectionString: filepath.Join(t.TempDir(), "busy.db") + params,
+				maxPingAttempts:  1,
+			})
+			must.NoError(t, err, must.Sprintf("params %q", params))
+
+			for _, db := range []*sql.DB{client.readDB, client.writeDB} {
+				var got int64
+				must.NoError(t, db.QueryRowContext(t.Context(), `PRAGMA busy_timeout`).Scan(&got))
+				test.EqOp(t, want, got, test.Sprintf("params %q", params))
+			}
+
+			test.NoError(t, client.Close())
+		}
+	})
+
 	T.Run("enforces foreign keys on a fresh connection", func(t *testing.T) {
 		t.Parallel()
 
@@ -469,6 +540,26 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		_, err = actual.writeDB.ExecContext(ctx, `INSERT INTO child (id, parent_id) VALUES (1, 999)`)
 		test.Error(t, err)
+	})
+}
+
+func TestEnableWALOrClose(T *testing.T) {
+	T.Parallel()
+
+	T.Run("closes the pool when the pragma fails", func(t *testing.T) {
+		t.Parallel()
+
+		db, mock, err := sqlmock.New()
+		must.NoError(t, err)
+
+		pragmaErr, closeErr := errors.New("pragma"), errors.New("close")
+		mock.ExpectExec("PRAGMA journal_mode=WAL").WillReturnError(pragmaErr)
+		mock.ExpectClose().WillReturnError(closeErr)
+
+		err = enableWALOrClose(t.Context(), db)
+		test.ErrorIs(t, err, pragmaErr)
+		test.ErrorIs(t, err, closeErr)
+		test.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 
@@ -743,5 +834,135 @@ func TestClient_WithTransaction(T *testing.T) {
 
 		test.Error(t, err)
 		test.False(t, ran)
+	})
+}
+
+// The driver takes sql.TxOptions.ReadOnly and ignores it, so these run against a real
+// database: a mock would agree that the option had been passed and miss that it did
+// nothing.
+func TestClient_WithTransaction_ReadOnly(T *testing.T) {
+	T.Parallel()
+
+	const insert = "INSERT INTO things (id) VALUES (?)"
+
+	newClient := func(t *testing.T, cfg *testClientConfig) *Client {
+		t.Helper()
+
+		c, err := NewDatabaseClient(t.Context(), cfg)
+		must.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		return c
+	}
+
+	// sharedClient has a single connection serving reads and writes, which is where a
+	// setting left behind on it would show.
+	sharedClient := func(t *testing.T) *Client {
+		t.Helper()
+
+		c := newClient(t, &testClientConfig{writeConnectionString: filepath.Join(t.TempDir(), "test.db")})
+		must.True(t, c.readDB == c.writeDB)
+
+		_, err := c.Writer().ExecContext(t.Context(), "CREATE TABLE things (id INTEGER PRIMARY KEY)")
+		must.NoError(t, err)
+
+		return c
+	}
+
+	assertWritable := func(t *testing.T, c *Client) {
+		t.Helper()
+
+		_, err := c.Writer().ExecContext(t.Context(), insert, 99)
+		test.NoError(t, err)
+	}
+
+	T.Run("reads, and leaves the connection writable", func(t *testing.T) {
+		t.Parallel()
+
+		c := sharedClient(t)
+
+		must.NoError(t, c.WithTransaction(t.Context(), func(tx database.Tx) error {
+			var n int
+
+			return tx.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM things").Scan(&n)
+		}, database.ReadOnly(), database.WithIsolation(sql.LevelSerializable)))
+
+		assertWritable(t, c)
+	})
+
+	T.Run("rejects a write, and leaves the connection writable", func(t *testing.T) {
+		t.Parallel()
+
+		c := sharedClient(t)
+
+		err := c.WithTransaction(t.Context(), func(tx database.Tx) error {
+			_, execErr := tx.ExecContext(t.Context(), insert, 1)
+
+			return execErr
+		}, database.ReadOnly())
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "readonly")
+
+		assertWritable(t, c)
+	})
+
+	T.Run("a canceled context leaves the pool writable", func(t *testing.T) {
+		t.Parallel()
+
+		c := sharedClient(t)
+		ctx, cancel := context.WithCancel(t.Context())
+
+		test.Error(t, c.WithTransaction(ctx, func(database.Tx) error {
+			cancel()
+
+			return ctx.Err()
+		}, database.ReadOnly()))
+
+		assertWritable(t, c)
+	})
+
+	T.Run("a panic leaves the pool writable", func(t *testing.T) {
+		t.Parallel()
+
+		c := sharedClient(t)
+
+		func() {
+			defer func() { test.EqOp(t, any("boom"), recover()) }()
+
+			_ = c.WithTransaction(t.Context(), func(database.Tx) error { panic("boom") }, database.ReadOnly())
+		}()
+
+		assertWritable(t, c)
+	})
+
+	T.Run("a connection the DSN made read-only stays read-only", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "test.db")
+		newClient(t, &testClientConfig{writeConnectionString: path})
+
+		c := newClient(t, &testClientConfig{readConnectionString: path + "?_pragma=query_only(1)", writeConnectionString: path})
+		must.NoError(t, c.WithTransaction(t.Context(), func(database.Tx) error { return nil }, database.ReadOnly()))
+
+		var queryOnly bool
+		must.NoError(t, c.Reader().QueryRowContext(t.Context(), "PRAGMA query_only").Scan(&queryOnly))
+		test.True(t, queryOnly)
+	})
+
+	T.Run("a connection that cannot be restored is discarded", func(t *testing.T) {
+		t.Parallel()
+
+		c, db := buildTestClient(t)
+
+		db.ExpectQuery("PRAGMA query_only").WillReturnRows(sqlmock.NewRows([]string{"query_only"}).AddRow(0))
+		db.ExpectExec("PRAGMA query_only = ON").WillReturnResult(sqlmock.NewResult(0, 0))
+		db.ExpectBegin()
+		db.ExpectCommit()
+		db.ExpectExec("PRAGMA query_only = OFF").WillReturnError(errors.New("cannot restore"))
+		db.ExpectClose()
+
+		must.NoError(t, c.WithTransaction(t.Context(), func(database.Tx) error { return nil }, database.ReadOnly()))
+		test.EqOp(t, 0, c.readDB.Stats().OpenConnections)
+		test.NoError(t, db.ExpectationsWereMet())
 	})
 }

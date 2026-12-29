@@ -1,12 +1,12 @@
 package revenuecat
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
-// Option configures the PaymentManager this package constructs. The zero
+// Option configures the WebhookHandler this package constructs. The zero
 // configuration works: an absent logger logs nowhere, an absent tracer provider
 // traces nowhere, and an absent metrics provider records nothing.
 type Option func(*options)

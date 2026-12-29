@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/cache/memory"
-	cachemock "github.com/primandproper/primitives-go/v2/cache/mock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/authorization"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/cache/memory"
+	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -201,6 +201,28 @@ func TestResolver_Caching(T *testing.T) {
 		_, err = r.PermissionsForRoles(t.Context(), "member", "admin")
 		must.NoError(t, err)
 
+		test.EqOp(t, int64(1), inner.calls.Load())
+	})
+
+	T.Run("repeated roles share a cache entry", func(t *testing.T) {
+		t.Parallel()
+
+		inner := &countingResolver{set: authorization.NewPermissionSet(permRead)}
+		c := newEncodingCache()
+		r, err := NewResolver(inner, c, WithLogger(loggingnoop.NewLogger()))
+		must.NoError(t, err)
+
+		for _, roles := range [][]string{
+			{"member"},
+			{"member", "member"},
+			{"member", "member", "member"},
+		} {
+			set, resolveErr := r.PermissionsForRoles(t.Context(), roles...)
+			must.NoError(t, resolveErr)
+			test.True(t, set.Equal(inner.set))
+		}
+
+		test.SliceLen(t, 1, c.SetCalls())
 		test.EqOp(t, int64(1), inner.calls.Load())
 	})
 

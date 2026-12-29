@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/async"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	ablyrest "github.com/ably/ably-go/ably"
 )
@@ -51,7 +51,7 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 
 	o := newOptions(opts)
 
-	client, err := ablyrest.NewREST(ablyrest.WithKey(cfg.APIKey))
+	client, err := ablyrest.NewREST(ablyrest.WithKey(cfg.APIKey.Reveal()))
 	if err != nil {
 		return nil, errors.Wrap(err, "creating ably client")
 	}
@@ -108,4 +108,9 @@ func (n *Notifier) Publish(ctx context.Context, channel string, event *async.Eve
 // Close is a no-op for the Ably notifier (REST client, no persistent connection).
 func (n *Notifier) Close() error {
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (n *Notifier) Shutdown(context.Context) error {
+	return n.Close()
 }

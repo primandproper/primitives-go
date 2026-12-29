@@ -3,11 +3,11 @@ package http
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/clientaddr"
 )
 
 // ErrNilKeyFunc indicates NewMiddleware was called without a key function.
@@ -35,17 +35,64 @@ const (
 	headerKeyPrefix = "hdr:"
 )
 
-// KeyByRemoteAddr keys on the address the connection actually came from,
-// ignoring every forwarding header.
+// DefaultIPv6PrefixLength is how much of an IPv6 address the address-based key
+// functions keep.
+const DefaultIPv6PrefixLength = clientaddr.DefaultIPv6PrefixLength
+
+// AddressOption configures KeyByRemoteAddr and KeyByForwardedFor.
+type AddressOption func(*addressConfig)
+
+type addressConfig struct {
+	ipv6PrefixLength int
+}
+
+func newAddressConfig(opts []AddressOption) addressConfig {
+	cfg := addressConfig{ipv6PrefixLength: DefaultIPv6PrefixLength}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return cfg
+}
+
+// WithIPv6PrefixLength sets how many leading bits of an IPv6 address identify a
+// client, in place of DefaultIPv6PrefixLength. All addresses that share those
+// bits share a bucket.
+//
+// Use a smaller length, such as 56 or 48, where clients are routed more than a
+// /64 and rotate through it. 128 gives every address its own bucket, which any
+// client with a /64 can use to avoid the limit. IPv4 addresses are not affected.
+//
+// A length outside 1 to 128 means DefaultIPv6PrefixLength.
+func WithIPv6PrefixLength(bits int) AddressOption {
+	return func(c *addressConfig) { c.ipv6PrefixLength = bits }
+}
+
+// KeyByRemoteAddr keys on the request's RemoteAddr and reads no header itself.
+//
+// Under net/http, and under this module's routing backends by default, that is
+// the address the connection actually came from. A backend configured with
+// trusted proxy hops has already replaced it with the client address those
+// proxies recorded, so this is the right extractor there too.
 //
 // This is the safe default, and the only one that is safe with nothing in front
 // of the server: X-Forwarded-For is written by the client on a direct
 // connection, so a limiter keyed on it can be defeated by sending a different
 // value each request — which is precisely the traffic a limiter exists to
-// catch. Use KeyByForwardedFor only behind a proxy you control.
-func KeyByRemoteAddr() KeyFunc {
+// catch. Use KeyByForwardedFor only behind a proxy you control, when the router
+// has not been told about it.
+//
+// An IPv6 address is reduced to its /64, because a client is usually routed at
+// least that much and can send each request from a different address in it. See
+// WithIPv6PrefixLength.
+func KeyByRemoteAddr(opts ...AddressOption) KeyFunc {
+	cfg := newAddressConfig(opts)
+
 	return func(req *http.Request) (string, error) {
-		return ipKeyPrefix + remoteIP(req), nil
+		return ipKeyPrefix + clientaddr.MaskIPv6(clientaddr.Host(req.RemoteAddr), cfg.ipv6PrefixLength), nil
 	}
 }
 
@@ -55,7 +102,7 @@ func KeyByRemoteAddr() KeyFunc {
 // trustedProxies is a count, not a list, and getting it right is the whole
 // security of this extractor. Each proxy in the chain appends the address it
 // received the request from, so the rightmost trustedProxies entries were
-// written by infrastructure you control and the one before them is the client.
+// written by infrastructure you control and the leftmost of those is the client.
 // A client that sends its own X-Forwarded-For only pushes its forged entries
 // further left, where this never looks.
 //
@@ -63,22 +110,23 @@ func KeyByRemoteAddr() KeyFunc {
 // one. Counting too high reads an entry the client wrote and hands it the
 // ability to mint a fresh bucket per request; counting too low pools everyone
 // behind one proxy into a single bucket. A header with fewer entries than
-// expected falls back to the connection's own address rather than guessing.
+// expected, or an entry that is not an IP address, falls back to RemoteAddr
+// rather than guessing.
 //
 // trustedProxies below 1 is a misconfiguration — there is no proxy to trust —
 // and is treated as 1.
-func KeyByForwardedFor(trustedProxies int) KeyFunc {
+//
+// IPv6 addresses are reduced to their /64, as in KeyByRemoteAddr.
+func KeyByForwardedFor(trustedProxies int, opts ...AddressOption) KeyFunc {
+	cfg := newAddressConfig(opts)
 	hops := max(trustedProxies, 1)
 
 	return func(req *http.Request) (string, error) {
-		parts := forwardedFor(req)
-
-		index := len(parts) - hops
-		if index < 0 || parts[index] == "" {
-			return ipKeyPrefix + remoteIP(req), nil
+		if addr, ok := clientaddr.FromForwardedFor(req, hops); ok {
+			return ipKeyPrefix + clientaddr.MaskIPv6(addr, cfg.ipv6PrefixLength), nil
 		}
 
-		return ipKeyPrefix + parts[index], nil
+		return ipKeyPrefix + clientaddr.MaskIPv6(clientaddr.Host(req.RemoteAddr), cfg.ipv6PrefixLength), nil
 	}
 }
 
@@ -94,6 +142,11 @@ func KeyByForwardedFor(trustedProxies int) KeyFunc {
 // A request without the header is exempted rather than pooled under one empty
 // key, which would count every anonymous caller against a single bucket.
 // Compose with FirstNonEmpty to fall through to an address instead.
+//
+// Install the middleware after whatever authenticates the header, and have that
+// reject a value it does not recognize. Before then the value is only what the
+// client chose to send, and a different one on each request is a fresh bucket on
+// each request.
 func KeyByHeader(name string) KeyFunc {
 	return func(req *http.Request) (string, error) {
 		value := strings.TrimSpace(req.Header.Get(name))
@@ -113,6 +166,9 @@ func KeyByHeader(name string) KeyFunc {
 // caller by principal, an API client by its key, and everyone else by address:
 //
 //	FirstNonEmpty(keyByPrincipal, KeyByHeader("X-API-Key"), KeyByRemoteAddr())
+//
+// That ladder is only safe after the API key has been authenticated. See
+// KeyByHeader.
 //
 // An error from any extractor stops the ladder and is returned. An extractor
 // that fails has not established that the caller is unidentified, so falling
@@ -137,29 +193,4 @@ func FirstNonEmpty(fns ...KeyFunc) KeyFunc {
 
 		return "", nil
 	}
-}
-
-// remoteIP returns the host portion of the connection's address, falling back
-// to the raw value when it carries no port to split off.
-func remoteIP(req *http.Request) string {
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
-	if err != nil {
-		return req.RemoteAddr
-	}
-
-	return host
-}
-
-// forwardedFor returns the trimmed entries of every X-Forwarded-For header on
-// the request, in order. Multiple header lines are equivalent to one
-// comma-joined line, and proxies emit both spellings.
-func forwardedFor(req *http.Request) []string {
-	var parts []string
-	for _, header := range req.Header.Values("X-Forwarded-For") {
-		for part := range strings.SplitSeq(header, ",") {
-			parts = append(parts, strings.TrimSpace(part))
-		}
-	}
-
-	return parts
 }

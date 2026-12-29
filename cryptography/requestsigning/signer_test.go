@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	clockmock "github.com/primandproper/primitives-go/v2/clock/mock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/clock"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -38,6 +38,15 @@ func outboundRequest(t *testing.T, body []byte) *http.Request {
 	return req
 }
 
+// assertVerifies checks req against a default verifier holding keyring.
+func assertVerifies(t *testing.T, keyring Keyring, req *http.Request) {
+	t.Helper()
+
+	verifier, err := NewVerifier(StaticKeyring(keyring), WithVerificationTime(signingTime))
+	must.NoError(t, err)
+	test.NoError(t, verifier.VerifyRequest(t.Context(), req))
+}
+
 func TestNewSigner(T *testing.T) {
 	T.Parallel()
 
@@ -47,19 +56,14 @@ func TestNewSigner(T *testing.T) {
 		signer, err := NewSigner(StaticKeyring(Keyring{Current: []byte("secret")}), WithClock(fixedClock(signingTime)))
 		must.NoError(t, err)
 
-		test.EqOp(t, SchemeV1, signer.Scheme())
+		test.EqOp(t, SchemeV2, signer.Scheme())
 
 		req := outboundRequest(t, testBody)
 		must.NoError(t, signer.SignRequest(t.Context(), req))
 
-		// What was stamped is what Verify accepts, which is the only property
-		// worth asserting about a signer.
-		test.NoError(t, Verify(
-			Keyring{Current: []byte("secret")},
-			testBody,
-			req.Header.Get(SignatureHeader),
-			WithVerificationTime(signingTime),
-		))
+		// What was stamped is what a verifier accepts, which is the only
+		// property worth asserting about a signer.
+		assertVerifies(t, Keyring{Current: []byte("secret")}, req)
 
 		// The timestamp header is the same instant as the one inside the
 		// signature, so a receiver that sheds stale requests before hashing
@@ -125,12 +129,7 @@ func TestNewSigner(T *testing.T) {
 		req := outboundRequest(t, testBody)
 		must.NoError(t, signer.SignRequest(t.Context(), req))
 
-		test.NoError(t, Verify(
-			Keyring{Current: []byte("second")},
-			testBody,
-			req.Header.Get(SignatureHeader),
-			WithVerificationTime(signingTime),
-		))
+		assertVerifies(t, Keyring{Current: []byte("second")}, req)
 	})
 
 	// A request with no body signs over no bytes, and the two sides agree about
@@ -144,12 +143,73 @@ func TestNewSigner(T *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ping", http.NoBody)
 		must.NoError(t, signer.SignRequest(t.Context(), req))
 
-		test.NoError(t, Verify(
-			Keyring{Current: []byte("secret")},
-			nil,
-			req.Header.Get(SignatureHeader),
-			WithVerificationTime(signingTime),
-		))
+		assertVerifies(t, Keyring{Current: []byte("secret")}, req)
+	})
+
+	// The option is what a webhook sender uses, and what it mints is exactly
+	// what the v1 functions speak.
+	T.Run("mints v1 when told to", func(t *testing.T) {
+		t.Parallel()
+
+		keyring := Keyring{Current: []byte("secret")}
+
+		signer, err := NewSigner(StaticKeyring(keyring), WithClock(fixedClock(signingTime)), WithScheme(SchemeV1))
+		must.NoError(t, err)
+		test.EqOp(t, SchemeV1, signer.Scheme())
+
+		req := outboundRequest(t, testBody)
+		must.NoError(t, signer.SignRequest(t.Context(), req))
+
+		want, err := Sign(keyring, testBody, signingTime)
+		must.NoError(t, err)
+		test.EqOp(t, want, req.Header.Get(SignatureHeader))
+	})
+
+	T.Run("signs under both keys during a rotation", func(t *testing.T) {
+		t.Parallel()
+
+		signer, err := NewSigner(
+			StaticKeyring(Keyring{Current: []byte("new"), Previous: []byte("old")}),
+			WithClock(fixedClock(signingTime)),
+		)
+		must.NoError(t, err)
+
+		req := outboundRequest(t, testBody)
+		must.NoError(t, signer.SignRequest(t.Context(), req))
+
+		assertVerifies(t, Keyring{Current: []byte("new")}, req)
+		assertVerifies(t, Keyring{Current: []byte("old")}, req)
+	})
+
+	T.Run("refuses a request with no target to sign", func(t *testing.T) {
+		t.Parallel()
+
+		signer, err := NewSigner(StaticKeyring(Keyring{Current: []byte("secret")}))
+		must.NoError(t, err)
+
+		noURL := outboundRequest(t, testBody)
+		noURL.URL = nil
+		test.ErrorIs(t, signer.SignRequest(t.Context(), noURL), platformerrors.ErrNilInputParameter)
+
+		noHost := outboundRequest(t, testBody)
+		noHost.Host, noHost.URL.Host = "", ""
+		test.ErrorIs(t, signer.SignRequest(t.Context(), noHost), platformerrors.ErrEmptyInputParameter)
+		test.EqOp(t, "", noHost.Header.Get(SignatureHeader))
+	})
+
+	T.Run("rejects a scheme it cannot mint", func(t *testing.T) {
+		t.Parallel()
+
+		keys := StaticKeyring(Keyring{Current: []byte("secret")})
+
+		for name, opt := range map[string]Option{
+			"unknown": WithScheme("v3"),
+			"none":    WithScheme(),
+			"two":     WithScheme(SchemeV2, SchemeV1),
+		} {
+			_, err := NewSigner(keys, opt)
+			test.ErrorIs(t, err, ErrInvalidScheme, test.Sprint(name))
+		}
 	})
 
 	T.Run("reports a key source it could not read", func(t *testing.T) {

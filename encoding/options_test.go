@@ -3,8 +3,8 @@ package encoding
 import (
 	"testing"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -87,5 +87,21 @@ func TestWithTracerProvider(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.tracerProvider)
+	})
+}
+
+func TestWithAcceptedContentTypes(T *testing.T) {
+	T.Parallel()
+
+	T.Run("repeated uses add up", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{
+			WithAcceptedContentTypes(ContentTypeYAML),
+			WithAcceptedContentTypes(ContentTypeXML, ContentTypeCBOR),
+		})
+
+		must.NotNil(t, o)
+		test.Eq(t, []ContentType{ContentTypeYAML, ContentTypeXML, ContentTypeCBOR}, o.acceptedContentTypes)
 	})
 }

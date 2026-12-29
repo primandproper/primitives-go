@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/healthcheck"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/healthcheck"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -25,10 +27,10 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, (*routing.Router)(nil))
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue(i, testRouter(t))
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterHTTPServer(i, "test_service")
 
@@ -42,10 +44,10 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, (*routing.Router)(nil))
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue(i, testRouter(t))
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterHTTPServer(i, "test_service")
 
@@ -68,10 +70,10 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, router)
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue[healthcheck.Registry](i, registry)
 
 		RegisterHTTPServer(i, "test_service")
@@ -92,10 +94,10 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, router)
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 
 		RegisterHTTPServer(i, "test_service")
 
@@ -114,10 +116,10 @@ func TestRegisterHTTPServer(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
-		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: time.Second})
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue(i, Config{Port: 8080, StartupDeadline: config.Duration(time.Second)})
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 		do.ProvideValue(i, testRouter(t))
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.Provide(i, func(do.Injector) (healthcheck.Registry, error) { return nil, errBuild })
 
 		RegisterHTTPServer(i, "test_service")

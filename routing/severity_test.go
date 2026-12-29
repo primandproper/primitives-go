@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -86,8 +86,6 @@ func (l *recordingLogger) Warn(message string)  { l.record(logging.WarnLevel, me
 func (l *recordingLogger) Error(message string, err error) {
 	l.record(logging.ErrorLevel, message, err)
 }
-
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc) {}
 
 func (l *recordingLogger) Clone() logging.Logger { return l.with(nil) }
 func (l *recordingLogger) WithName(name string) logging.Logger {

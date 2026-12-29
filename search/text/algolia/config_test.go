@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -16,7 +18,7 @@ func TestConfig(T *testing.T) {
 		cfg := &Config{}
 		test.EqOp(t, "", cfg.AppID)
 		test.EqOp(t, "", cfg.APIKey)
-		test.EqOp(t, time.Duration(0), cfg.Timeout)
+		test.EqOp(t, time.Duration(0), cfg.Timeout.Duration())
 	})
 
 	T.Run("with values", func(t *testing.T) {
@@ -25,11 +27,11 @@ func TestConfig(T *testing.T) {
 		cfg := &Config{
 			AppID:   "test-app-id",
 			APIKey:  "test-api-key",
-			Timeout: 5 * time.Second,
+			Timeout: config.Duration(5 * time.Second),
 		}
 
 		test.EqOp(t, "test-app-id", cfg.AppID)
 		test.EqOp(t, "test-api-key", cfg.APIKey)
-		test.EqOp(t, 5*time.Second, cfg.Timeout)
+		test.EqOp(t, 5*time.Second, cfg.Timeout.Duration())
 	})
 }

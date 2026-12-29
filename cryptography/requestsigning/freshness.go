@@ -3,15 +3,15 @@ package requestsigning
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/clock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Freshness is how a verifier decides whether a signed timestamp is recent
 // enough: what "now" is, and how far from it a timestamp may sit.
 //
 // It is exported because it is not this scheme's. Every signature scheme that
-// binds a timestamp into the signed material — this package's v1, Stripe's
+// binds a timestamp into the signed material — this package's, Stripe's
 // t=…,v1=…, the next vendor's — needs the same three-source resolution of
 // "now" and the same symmetric window around it, and the copies of that in this
 // module had already begun to differ in whether a skew was rounded and which

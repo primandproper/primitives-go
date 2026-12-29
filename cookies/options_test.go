@@ -2,9 +2,11 @@ package cookies
 
 import (
 	"testing"
+	"time"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/clock"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -13,13 +15,14 @@ import (
 func TestNewOptions(T *testing.T) {
 	T.Parallel()
 
-	T.Run("no options leaves every field unset", func(t *testing.T) {
+	T.Run("no options leaves the pillars unset and reads the wall clock", func(t *testing.T) {
 		t.Parallel()
 
 		o := newOptions(nil)
 
 		must.NotNil(t, o)
 		test.Nil(t, o.tracerProvider)
+		test.Eq[clock.Clock](t, clock.NewClock(), o.clock)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -84,5 +87,26 @@ func TestWithLogger(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.logger)
+	})
+}
+
+func TestWithClock(T *testing.T) {
+	T.Parallel()
+
+	T.Run("sets the clock", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, time.August, 3, 12, 0, 0, 0, time.UTC)
+		o := newOptions([]Option{WithClock(clockAt(&now))})
+
+		test.EqOp(t, now, o.clock.Now())
+	})
+
+	T.Run("ignores nil", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithClock(nil)})
+
+		test.Eq[clock.Clock](t, clock.NewClock(), o.clock)
 	})
 }

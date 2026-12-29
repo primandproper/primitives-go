@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -22,8 +23,8 @@ func TestRegisterPolicy(T *testing.T) {
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, &Config{
 			MaxAttempts:  2,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(time.Millisecond),
 			Multiplier:   2,
 		})
 

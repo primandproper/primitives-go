@@ -2,13 +2,14 @@ package httpclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"maps"
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // codecs is every encoding an exchange can speak, one client-side codec per
@@ -77,7 +78,7 @@ type NoContent struct{}
 // # The encoding is a choice, and JSON is only its default
 //
 // WithContentType names the encoding, over any content type the encoding
-// package implements — JSON, XML, TOML, YAML, CBOR, Ecoji. Unnamed, it is
+// package implements — JSON, XML, TOML, YAML, CBOR. Unnamed, it is
 // DefaultContentType, which is JSON because that is what the overwhelming
 // majority of these calls speak, not because this package treats JSON as the
 // encoding and the rest as exceptions.
@@ -111,6 +112,11 @@ type NoContent struct{}
 // decodes nothing, so there is no half-populated value to mistake for an
 // answer.
 //
+// A 2xx body is read whole before it is decoded, up to a limit: past
+// DefaultMaxResponseBody, or whatever WithMaxResponseBody or the client's
+// WithDefaultMaxResponseBody says instead, the exchange is a
+// *ResponseTooLargeError.
+//
 // # It adds no resilience of its own
 //
 // Retrying, circuit breaking, rate limiting, and caching belong to the
@@ -136,7 +142,9 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 		return out, err
 	}
 
-	req, err := buildRequest(ctx, cfg, method, url, in)
+	reqCtx, clientLimit := withClientLimit(ctx)
+
+	req, err := buildRequest(reqCtx, cfg, method, url, in)
 	if err != nil {
 		return out, err
 	}
@@ -145,7 +153,7 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 	if err != nil {
 		// The error a client returns is a *url.Error already naming the method
 		// and the URL, so restating either here would only say it twice.
-		return out, platformerrors.Wrap(err, "sending the request")
+		return out, platformerrors.Wrap(redactURLError(req, err), "sending the request")
 	}
 
 	defer func() {
@@ -162,7 +170,7 @@ func Exchange[Out any](ctx context.Context, doer Doer, method, url string, in an
 		return out, nil
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readResponseBody(req, resp, cmp.Or(cfg.maxResponseBody, clientLimit.Load(), DefaultMaxResponseBody))
 	if err != nil {
 		return out, platformerrors.Wrapf(err, "reading the %s %s response", req.Method, req.URL.Path)
 	}

@@ -5,18 +5,19 @@ import (
 	"net/http"
 	"testing"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/email/mailgun"
-	"github.com/primandproper/primitives-go/v2/email/mailjet"
-	"github.com/primandproper/primitives-go/v2/email/postmark"
-	"github.com/primandproper/primitives-go/v2/email/resend"
-	"github.com/primandproper/primitives-go/v2/email/sendgrid"
-	"github.com/primandproper/primitives-go/v2/email/ses"
-	"github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/email/mailgun"
+	"github.com/primandproper/primitives-go/v3/email/mailjet"
+	"github.com/primandproper/primitives-go/v3/email/postmark"
+	"github.com/primandproper/primitives-go/v3/email/resend"
+	"github.com/primandproper/primitives-go/v3/email/sendgrid"
+	"github.com/primandproper/primitives-go/v3/email/ses"
+	"github.com/primandproper/primitives-go/v3/errors"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -32,7 +33,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSendgrid,
-			Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+			Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
 		}
 
 		must.NoError(t, cfg.ValidateWithContext(ctx))
@@ -106,15 +107,23 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 		test.NotEq(t, "", cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderNoop}, cfg)
 	})
 }
 
@@ -134,18 +143,24 @@ func TestConfig_NewEmailer(T *testing.T) {
 			t.Parallel()
 
 			logger := loggingnoop.NewLogger()
-			cfg := &Config{
-				Provider: provider,
-				Sendgrid: &sendgrid.Config{APIToken: t.Name()},
-				Mailgun:  &mailgun.Config{PrivateAPIKey: t.Name(), Domain: t.Name()},
-				Mailjet:  &mailjet.Config{APIKey: t.Name(), SecretKey: t.Name()},
-				Resend:   &resend.Config{APIToken: t.Name()},
-				Postmark: &postmark.Config{ServerToken: t.Name()},
+			newConfig := func() *Config {
+				return &Config{
+					Provider: provider,
+					Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
+					Mailgun:  &mailgun.Config{PrivateAPIKey: config.Secret(t.Name()), Domain: t.Name()},
+					Mailjet:  &mailjet.Config{APIKey: config.Secret(t.Name()), SecretKey: config.Secret(t.Name())},
+					Resend:   &resend.Config{APIToken: config.Secret(t.Name())},
+					Postmark: &postmark.Config{ServerToken: config.Secret(t.Name())},
+				}
 			}
+			cfg := newConfig()
 
 			actual, err := NewEmailer(t.Context(), cfg, &http.Client{}, WithCircuitBreaker(cbnoop.NewCircuitBreaker()), nil, WithLogger(logger))
 			test.NotNil(t, actual)
 			test.NoError(t, err)
+
+			// Built from a defaulted copy; the caller's config is as written.
+			test.Eq(t, newConfig(), cfg)
 		})
 	}
 
@@ -222,7 +237,7 @@ func TestNewEmailer(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderSendgrid,
-			Sendgrid: &sendgrid.Config{APIToken: t.Name()},
+			Sendgrid: &sendgrid.Config{APIToken: config.Secret(t.Name())},
 		}
 		cfg.CircuitBreaker.Name = t.Name()
 

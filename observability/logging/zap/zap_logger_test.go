@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -122,28 +122,6 @@ func Test_zapLogger_SetLevel(T *testing.T) {
 		must.True(t, ok)
 
 		l.SetLevel("")
-	})
-}
-
-func Test_zapLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		l := mustZapLogger(t, logging.DebugLevel)
-
-		l.SetRequestIDFunc(func(*http.Request) string {
-			return ""
-		})
-	})
-
-	T.Run("with nil function", func(t *testing.T) {
-		t.Parallel()
-
-		l := mustZapLogger(t, logging.DebugLevel)
-
-		l.SetRequestIDFunc(nil)
 	})
 }
 
@@ -373,27 +351,5 @@ func Test_zapLogger_NewZapLoggerLevelMapping(T *testing.T) {
 		must.True(t, ok)
 
 		test.EqOp(t, zap.ErrorLevel, l.atomicLevel.Level())
-	})
-}
-
-func Test_zapLogger_requestIDFuncSurvivesDerivation(T *testing.T) {
-	T.Parallel()
-
-	T.Run("WithName-derived logger still emits the request ID", func(t *testing.T) {
-		t.Parallel()
-
-		var buf bytes.Buffer
-		core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&buf), zapcore.DebugLevel)
-		root := &Logger{logger: zap.New(core), atomicLevel: zap.NewAtomicLevel()}
-		root.SetRequestIDFunc(func(*http.Request) string { return "req-123" })
-
-		u, err := url.ParseRequestURI("https://example.com/path?things=stuff")
-		must.NoError(t, err)
-
-		root.WithName(t.Name()).
-			WithRequest(&http.Request{Method: http.MethodGet, URL: u}).
-			Info("hello")
-
-		test.StrContains(t, buf.String(), "req-123")
 	})
 }

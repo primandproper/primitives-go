@@ -2,16 +2,20 @@ package posthog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/analytics"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
+	"github.com/goccy/go-json"
 	"github.com/posthog/posthog-go"
 )
 
@@ -22,6 +26,12 @@ const (
 var (
 	// ErrEmptyAPIToken indicates an empty API token was provided.
 	ErrEmptyAPIToken = platformerrors.New("empty Posthog API token")
+	// ErrInvalidFlushInterval is returned for a WithFlushInterval that is zero
+	// or negative.
+	ErrInvalidFlushInterval = platformerrors.New("PostHog flush interval must be positive")
+	// ErrInvalidBatchSize is returned for a WithBatchSize that is zero or
+	// negative.
+	ErrInvalidBatchSize = platformerrors.New("PostHog batch size must be positive")
 )
 
 var _ analytics.EventReporter = (*EventReporter)(nil)
@@ -37,6 +47,7 @@ type (
 		eventCounter   metrics.Int64Counter
 		errorCounter   metrics.Int64Counter
 		circuitBreaker circuitbreaking.CircuitBreaker
+		closing        teardown.Once
 	}
 )
 
@@ -47,6 +58,9 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	o := newOptions(opts)
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
 
@@ -61,19 +75,17 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	logger := logging.EnsureLogger(o.logger)
+	circuitBreaker = circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(logger))
 
-	phc := posthog.Config{Endpoint: "https://app.posthog.com"}
-	for _, f := range o.configModifiers {
-		f(&phc)
-	}
-	// Drive the breaker from delivery outcomes (Enqueue only buffers), unless a
-	// config modifier already installed its own callback.
-	if phc.Callback == nil {
-		phc.Callback = &breakerCallback{
-			circuitBreaker: circuitBreaker,
-			errorCounter:   errorCounter,
-			logger:         logger,
-		}
+	// Drive the breaker from delivery outcomes, because Enqueue only buffers.
+	// No option reaches the callback, so nothing can disconnect the breaker.
+	phc := o.sdkConfig(&breakerCallback{
+		circuitBreaker: circuitBreaker,
+		errorCounter:   errorCounter,
+		logger:         logger,
+	})
+	if o.sdkConfigObserver != nil {
+		o.sdkConfigObserver(phc)
 	}
 
 	client, err := posthog.NewWithConfig(apiKey, phc)
@@ -90,6 +102,41 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	return c, nil
+}
+
+// validate refuses a delivery setting the SDK would misread: it takes zero for
+// "use the default" and rejects a negative value, and neither is what a caller
+// who named one meant.
+func (o *options) validate() error {
+	if o.flushInterval != nil && *o.flushInterval <= 0 {
+		return platformerrors.Wrapf(ErrInvalidFlushInterval, "got %s", *o.flushInterval)
+	}
+
+	if o.batchSize != nil && *o.batchSize <= 0 {
+		return platformerrors.Wrapf(ErrInvalidBatchSize, "got %d", *o.batchSize)
+	}
+
+	return nil
+}
+
+// sdkConfig translates the options into the SDK's config. A setting left unset
+// stays at its zero value, which the SDK replaces with its own default: for the
+// endpoint, PostHog US Cloud.
+func (o *options) sdkConfig(callback posthog.Callback) posthog.Config {
+	phc := posthog.Config{
+		Endpoint: o.endpoint,
+		Callback: callback,
+	}
+
+	if o.flushInterval != nil {
+		phc.Interval = *o.flushInterval
+	}
+
+	if o.batchSize != nil {
+		phc.BatchSize = *o.batchSize
+	}
+
+	return phc
 }
 
 // breakerCallback bridges the PostHog client's asynchronous delivery outcomes to
@@ -127,6 +174,29 @@ func messageIdentity(msg posthog.APIMessage) map[string]any {
 	return values
 }
 
+// isUnsendable accepts, for circuitbreaking.Report, the errors the SDK gives for a
+// message it dropped without sending: one that will not serialize, or is too big.
+// The SDK serializes with goccy/go-json, whose error types are not encoding/json's.
+//
+// ErrTooManyRequests is not among them. The SDK gives it when earlier batches
+// are still in flight, which is what a slow PostHog looks like from here.
+func isUnsendable(err error) bool {
+	if errors.Is(err, posthog.ErrMessageTooBig) {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedTypeError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedValueError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*json.MarshalerError](err)
+	return ok
+}
+
 // Failure records a delivery the background flush could not complete.
 //
 // The message is named rather than discarded. This is the only notification a
@@ -136,20 +206,29 @@ func messageIdentity(msg posthog.APIMessage) map[string]any {
 func (cb *breakerCallback) Failure(msg posthog.APIMessage, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err, isUnsendable)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("posthog event delivery failed", err)
 }
 
-// Close wraps the internal client's Close method.
+// Close is Shutdown under the name this reporter had for it first.
 func (c *EventReporter) Close(ctx context.Context) error {
-	_, op := c.o11y.Begin(ctx)
+	return c.Shutdown(ctx)
+}
+
+// Shutdown flushes the client's buffer and closes the client. It returns when
+// that finishes or when ctx is done, whichever is first; an error matching ctx's
+// means the flush was still running, and buffered events may not arrive.
+//
+// Calling it again waits for the same flush and reports the same result.
+func (c *EventReporter) Shutdown(ctx context.Context) error {
+	ctx, op := c.o11y.Begin(ctx)
 	defer op.End()
 
 	// The error is returned rather than only logged: this is the final flush of
 	// whatever is still buffered, and a caller shutting down is the last chance
 	// anyone has to notice those events did not make it.
-	if err := c.client.Close(); err != nil {
+	if err := c.closing.Do(ctx, c.client.Close); err != nil {
 		return observability.PrepareError(err, op.Span(), "closing connection")
 	}
 
@@ -179,7 +258,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -214,7 +293,7 @@ func (c *EventReporter) EventOccurred(ctx context.Context, event, userID string,
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing capture event")
 	}
 
@@ -249,7 +328,7 @@ func (c *EventReporter) EventOccurredAnonymous(ctx context.Context, event, anony
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing capture event")
 	}
 

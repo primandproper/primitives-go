@@ -3,8 +3,8 @@ package embeddingscfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/embeddings"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/embeddings"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/samber/do/v2"
 )

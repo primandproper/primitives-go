@@ -8,8 +8,8 @@ delivery — which is exactly what the self-hosted sse and websocket providers
 cannot do. See notifications/async for the topology argument in full.
 
 Choosing it commits a deployment to a Pusher Channels app and to four values,
-all required: the app ID, key, secret, and cluster. Config.Secure selects HTTPS
-for the API calls this package makes.
+all required: the app ID, key, secret, and cluster. The API calls this package
+makes use HTTPS; Config.Insecure selects plain HTTP, for a local emulator.
 
 # Publish only
 

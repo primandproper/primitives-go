@@ -10,13 +10,13 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	httperrors "github.com/primandproper/primitives-go/v2/errors/http"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -28,10 +28,11 @@ var ErrNilManager = platformerrors.New("nil idempotency manager for the HTTP mid
 
 // middleware holds what every request needs, built once at construction.
 type middleware struct {
-	manager *idempotency.Manager[Response]
-	cfg     *config
-	o11y    observability.Observer
-	enc     encoding.ServerEncoderDecoder
+	manager   *idempotency.Manager[Response]
+	principal func(*http.Request) (string, error)
+	cfg       *config
+	o11y      observability.Observer
+	enc       encoding.ServerEncoderDecoder
 
 	bodyOmittedCounter metrics.Int64Counter
 }
@@ -42,21 +43,37 @@ type middleware struct {
 // Requests without the header pass through completely untouched — the body is
 // not even read — so installing this can only affect clients that opted in.
 //
+// principal identifies the caller, and is required: each principal has its own
+// key space, so one caller can never be replayed another's response. There is no
+// platform-wide notion of a principal to read from, and no safe default, so a
+// deployment that has one global key space says so with idempotency.NoPrincipal.
+// An error from it refuses the request; see the idempotency package on what
+// makes a good principal.
+//
 // Prefer installing it per route with routing.WithMiddleware rather than
 // globally with Router.Use. It caps request bodies in order to fingerprint
 // them, and a global install would impose that cap on upload routes that never
 // asked for it.
-func NewMiddleware(manager *idempotency.Manager[Response], opts ...Option) (routing.Middleware, error) {
+func NewMiddleware(
+	manager *idempotency.Manager[Response],
+	principal func(*http.Request) (string, error),
+	opts ...Option,
+) (routing.Middleware, error) {
 	if manager == nil {
 		return nil, ErrNilManager
 	}
 
+	if principal == nil {
+		return nil, idempotency.ErrNilPrincipalExtractor
+	}
+
 	cfg := newConfig(opts...)
 	m := &middleware{
-		manager: manager,
-		cfg:     cfg,
-		o11y:    observability.NewObserver(serviceName, cfg.logger, cfg.tracerProvider),
-		enc:     encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON, encoding.WithLogger(cfg.logger), encoding.WithTracerProvider(cfg.tracerProvider)),
+		manager:   manager,
+		principal: principal,
+		cfg:       cfg,
+		o11y:      observability.NewObserver(serviceName, cfg.logger, cfg.tracerProvider),
+		enc:       encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON, encoding.WithLogger(cfg.logger), encoding.WithTracerProvider(cfg.tracerProvider)),
 	}
 
 	// The one instrument this layer owns. Everything else worth watching is
@@ -130,7 +147,7 @@ func (m *middleware) serve(res http.ResponseWriter, req *http.Request, next http
 		next.ServeHTTP(wrapped, inner)
 
 		return rec.response(m.cfg.replayedHeaders), nil
-	})
+	}, idempotency.WithPrincipal(principal))
 	if err != nil {
 		// Safe to write a status here because the handler cannot have written
 		// one: the closure above never returns an error, so every error Do can
@@ -160,20 +177,11 @@ func (m *middleware) serve(res http.ResponseWriter, req *http.Request, next http
 	}
 }
 
-// principal resolves the caller identity folded into the fingerprint.
-func (m *middleware) principal(req *http.Request) (string, error) {
-	if m.cfg.principal == nil {
-		return "", nil
-	}
-
-	return m.cfg.principal(req)
-}
-
 // fingerprint resolves the request fingerprint, deferring to a caller-supplied
 // function when one was configured.
 func (m *middleware) fingerprint(req *http.Request, principal string, body []byte) (idempotency.Fingerprint, error) {
 	if m.cfg.fingerprint != nil {
-		return m.cfg.fingerprint(req, body)
+		return m.cfg.fingerprint(req, principal, body)
 	}
 
 	return fingerprint(req, principal, body), nil

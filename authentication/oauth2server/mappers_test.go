@@ -3,10 +3,10 @@ package oauth2server_test
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	grpcerrors "github.com/primandproper/primitives-go/v2/errors/grpc"
-	httperrors "github.com/primandproper/primitives-go/v2/errors/http"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	grpcerrors "github.com/primandproper/primitives-go/v3/errors/grpc"
+	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
 
 	"github.com/shoenig/test"
 	"google.golang.org/grpc/codes"

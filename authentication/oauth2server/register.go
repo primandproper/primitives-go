@@ -159,6 +159,7 @@ func (s *Server) register(ctx context.Context, request *RegistrationRequest) (*R
 		ResponseTypes:           []string{ResponseTypeCode},
 		Scopes:                  s.narrowScopes(request.Scope),
 		TokenEndpointAuthMethod: authMethod,
+		DynamicallyRegistered:   true,
 	}
 
 	if s.registrationTTL > 0 {

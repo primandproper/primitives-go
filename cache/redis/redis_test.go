@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	"github.com/primandproper/primitives-go/v2/observability"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/redistest"
+	"github.com/primandproper/primitives-go/v3/cache"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	"github.com/primandproper/primitives-go/v3/observability"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/redistest"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
@@ -405,6 +405,7 @@ func Test_Cache_Get_Unit(T *testing.T) {
 		impl, client, cb, _ := buildTestImpl(t)
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		client.GetFunc = func(_ context.Context, key string) *redis.StringCmd {
 			test.EqOp(t, exampleKey, key)
@@ -418,6 +419,8 @@ func Test_Cache_Get_Unit(T *testing.T) {
 		test.Nil(t, actual)
 
 		test.SliceLen(t, 1, client.GetCalls())
+		// Redis answered, so an undecodable value is not held against it.
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -878,6 +881,7 @@ func Test_Cache_GetMany_Unit(T *testing.T) {
 		impl, client, cb, _ := buildTestImpl(t)
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		client.MGetFunc = func(_ context.Context, _ ...string) *redis.SliceCmd {
 			cmd := redis.NewSliceCmd(ctx)
@@ -888,33 +892,7 @@ func Test_Cache_GetMany_Unit(T *testing.T) {
 		out, err := impl.GetMany(ctx, []string{"a"})
 		test.Error(t, err)
 		test.Nil(t, out)
-	})
-
-	T.Run("cluster mode issues one MGET per slot", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		impl, client, cb, _ := buildTestImpl(t)
-		impl.isCluster = true
-
-		cb.CannotProceedFunc = func() bool { return false }
-		cb.SucceededFunc = func() {}
-
-		// Distinct hashtags spread the keys across more than one slot.
-		keys := []string{"{alpha}1", "{beta}2", "{alpha}3"}
-		expectedGroups := len(groupBySlot(keys))
-		must.Greater(t, 1, expectedGroups)
-
-		client.MGetFunc = func(_ context.Context, mgetKeys ...string) *redis.SliceCmd {
-			cmd := redis.NewSliceCmd(ctx)
-			vals := make([]any, len(mgetKeys))
-			cmd.SetVal(vals)
-			return cmd
-		}
-
-		_, err := impl.GetMany(ctx, keys)
-		test.NoError(t, err)
-		test.SliceLen(t, expectedGroups, client.MGetCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 
@@ -993,38 +971,6 @@ func Test_Cache_SetMany_Unit(T *testing.T) {
 		err := impl.SetMany(ctx, map[string]*example{"a": {Name: "a"}})
 		test.Error(t, err)
 		test.SliceLen(t, 1, cb.FailedCalls())
-	})
-
-	T.Run("cluster mode issues one EVAL per slot", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-		impl, client, cb, _ := buildTestImpl(t)
-		impl.isCluster = true
-
-		cb.CannotProceedFunc = func() bool { return false }
-		cb.SucceededFunc = func() {}
-
-		items := map[string]*example{
-			"{alpha}1": {Name: "1"},
-			"{beta}2":  {Name: "2"},
-			"{alpha}3": {Name: "3"},
-		}
-		keys := make([]string, 0, len(items))
-		for k := range items {
-			keys = append(keys, k)
-		}
-		expectedGroups := len(groupBySlot(keys))
-		must.Greater(t, 1, expectedGroups)
-
-		client.EvalFunc = func(_ context.Context, _ string, keys []string, _ ...any) *redis.Cmd {
-			cmd := redis.NewCmd(ctx)
-			cmd.SetVal(int64(len(keys)))
-			return cmd
-		}
-
-		test.NoError(t, impl.SetMany(ctx, items))
-		test.SliceLen(t, expectedGroups, client.EvalCalls())
 	})
 }
 
@@ -1307,9 +1253,11 @@ func Test_Cache_CodecFailures_Unit(T *testing.T) {
 		impl.codec = brokenCodec{}
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		test.Error(t, impl.Set(t.Context(), exampleKey, &example{Name: "spot"}))
 		test.SliceLen(t, 0, client.SetCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("SetMany fails the whole batch before any write", func(t *testing.T) {
@@ -1319,9 +1267,11 @@ func Test_Cache_CodecFailures_Unit(T *testing.T) {
 		impl.codec = brokenCodec{}
 
 		cb.CannotProceedFunc = func() bool { return false }
+		cb.SucceededFunc = func() {}
 
 		test.Error(t, impl.SetMany(t.Context(), map[string]*example{"a": {Name: "spot"}}))
 		test.SliceLen(t, 0, client.EvalCalls())
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 }
 

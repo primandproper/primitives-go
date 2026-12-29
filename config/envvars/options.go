@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	reflast "github.com/primandproper/primitives-go/v2/reflection/ast"
+	"github.com/primandproper/primitives-go/v3/errors"
+	reflast "github.com/primandproper/primitives-go/v3/reflection/ast"
 )
 
 // Options configures Collect and Generate.
@@ -55,6 +55,25 @@ type Options struct {
 	// when there is no constraint to derive them from; unlike UnionKey it goes
 	// stale silently, which is the failure this package exists to remove.
 	Roots []string
+
+	// Defaults are values of the configuration structs being walked, usually
+	// their zero values, from which the defaults the generated documentation
+	// states are read. Pass them from the generator's main package, which can
+	// import the configuration package it describes even though this package
+	// cannot:
+	//
+	//	Defaults: []any{config.APIServiceConfig{}, config.WorkerConfig{}},
+	//
+	// A default declared in an `envDefault:` tag is read from the source and
+	// needs nothing here. A default applied by a WithDefaults method — which is
+	// how this module's own configuration structs declare every one of theirs —
+	// is code, and the only way to learn it is to run it: each value is walked,
+	// every struct along the way that has a `WithDefaults() T` method is
+	// replaced by what it returns, a nil pointer to a struct is walked as that
+	// struct's zero value, and every field left non-zero is stated as that
+	// field's default. A value is matched to a configuration struct by its type
+	// name. Without them, only tag defaults are stated.
+	Defaults []any
 
 	// Dependencies bounds which dependency modules are parsed alongside Dir's
 	// own source, as module path prefixes ("github.com/primandproper/platform-go").

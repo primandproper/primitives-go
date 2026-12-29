@@ -14,11 +14,12 @@ cookie-backed session, and both are wrong the moment there is a second replica:
 the challenge is issued by one instance and verified by another, and the login
 fails intermittently in a way that looks like a client bug.
 
-[SessionStore] is that state, behind an interface with two implementations —
-authentication/webauthn/database, which is a table, and
-authentication/webauthn/cache, which is a cache.Cache. Both survive a second
-replica as long as what backs them does; a memory cache does not, and its doc
-says so.
+[SessionStore] is that state, behind an interface with two implementations. This
+module ships authentication/webauthn/cache, which is a cache.Cache. The other is
+a SQL table, and because nothing here owns a table it lives in platform-go
+(github.com/primandproper/platform-go), as authentication/webauthnsessions. Both
+survive a second replica as long as what backs them does; a memory cache does
+not, and its doc says so.
 
 # The user is yours
 
@@ -32,12 +33,21 @@ Storing credentials is likewise the application's: a [Credential] returned by
 FinishRegistration is a value to persist, and the sign count on the one
 returned by FinishLogin is a value to write back.
 
+# A cloned authenticator is a warning unless you say otherwise
+
+A signature counter that fails to advance past the stored one suggests the
+credential's private key has been copied. By default such a login succeeds, with
+Authenticator.CloneWarning set on the returned [Credential], a logged warning,
+and a count on webauthn_clone_warnings. A caller either reads that flag and acts
+on it or builds the relying party with [WithCloneRejection], which fails the
+login with [ErrClonedAuthenticator].
+
 # One deadline
 
 Config.CeremonyTimeout is the only expiry knob, and it lands in three places
 that would otherwise be three settings able to disagree: the timeout the
 browser is asked to honor, the expiry the library enforces server-side when it
-verifies, and the TTL the ceremony's row is stored under. A ceremony that has
+verifies, and the TTL the ceremony's state is stored under. A ceremony that has
 run out of time therefore fails the same way wherever it is noticed.
 
 # A challenge is used once
@@ -48,10 +58,34 @@ interface's whole reason for having Consume rather than a Get and a Delete: a
 store that hands the same challenge to two callers is a store that has to be
 remembered about, and this one cannot be forgotten.
 
+# What a Begin asked for is not what a Finish got
+
+The options passed to a Begin shape the challenge the client is offered. They
+are not a guarantee about the assertion that comes back. A finish call finds its
+ceremony by the challenge the client echoes, and the client may echo any
+outstanding challenge it holds: a step-up endpoint that began its login with
+user verification required, and one credential allowed, can be sent an answer to
+a plain login begun a moment earlier that asked for neither.
+
+Each session records its [Ceremony], so a challenge issued for one kind is
+refused by the finish of another with [ErrCeremonyMismatch]. That does not tell
+one login from another. An endpoint whose policy depends on user verification,
+or on which credential answered, says so where it finishes, with the matching
+[FinishOption]:
+
+	credential, err := rp.FinishLogin(ctx, user, req,
+		webauthn.RequireUserVerification(),
+		webauthn.RequireCredential(pinned.ID))
+
+These are checked against the assertion itself, so they hold whichever challenge
+was answered. "Preferred" user verification in particular checks nothing: a
+caller that did not require it reads Flags.UserVerified on the returned
+[Credential] to learn whether it happened.
+
 # Usage
 
-	store, err := webauthndatabase.NewSessionStore(&webauthndatabase.Config{}, db,
-		webauthndatabase.WithSweeper(ctx, 5*time.Minute))
+	// c is a cache.Cache[webauthn.SessionData], backed by redis.
+	store, err := webauthncache.NewSessionStore(c)
 	// ...
 
 	rp, err := webauthn.NewRelyingParty(ctx, &webauthn.Config{
@@ -70,9 +104,8 @@ remembered about, and this one cannot be forgotten.
 	// ... store credential against the user.
 
 authentication/webauthn/config assembles all of that from environment
-configuration, and registers it with a do.Injector — over a cache. The provider
-string that chooses between a cache and the SQL table above lives one level down
-from the table, in authentication/webauthn/database/config, and that package's
-doc.go says why.
+configuration, and registers it with a do.Injector — over a cache. Choosing
+between a cache and the SQL table above is done in platform-go, by
+authentication/webauthnsessions/config, and that package's doc.go says why.
 */
 package webauthn

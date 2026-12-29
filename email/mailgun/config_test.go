@@ -3,6 +3,8 @@ package mailgun
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -13,7 +15,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			PrivateAPIKey: t.Name(),
+			PrivateAPIKey: config.Secret(t.Name()),
 			Domain:        t.Name(),
 		}
 
@@ -33,7 +35,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			PrivateAPIKey: t.Name(),
+			PrivateAPIKey: config.Secret(t.Name()),
 			Domain:        t.Name(),
 		}
 
@@ -44,7 +46,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			PrivateAPIKey: t.Name(),
+			PrivateAPIKey: config.Secret(t.Name()),
 			Domain:        t.Name(),
 			BaseURL:       BaseURLEU,
 		}
@@ -58,7 +60,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			PrivateAPIKey: t.Name(),
+			PrivateAPIKey: config.Secret(t.Name()),
 			Domain:        t.Name(),
 			BaseURL:       "api.eu.mailgun.net/v3",
 		}
@@ -70,7 +72,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			PrivateAPIKey: t.Name(),
+			PrivateAPIKey: config.Secret(t.Name()),
 			Domain:        t.Name(),
 			BaseURL:       string([]byte{0x7f}),
 		}

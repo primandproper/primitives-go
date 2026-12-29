@@ -6,7 +6,7 @@ PWD := $(shell pwd)
 # The full module path, major-version suffix included. format_imports.sh
 # strips the suffix before taking the org prefix, so this is the same fact
 # spelled one way rather than two.
-THIS          := github.com/primandproper/primitives-go/v2
+THIS          := github.com/primandproper/primitives-go/v3
 ARTIFACTS_DIR := artifacts
 SCRIPTS_DIR   := .scripts
 

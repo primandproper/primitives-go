@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server/mcp"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/mcp"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,7 +24,8 @@ const (
 	otherResource = "https://other.example/"
 	testIssuer    = "https://auth.example"
 	testBearer    = "a-live-token"
-	testMetadata  = "/mcp" + oauth2server.PathProtectedResourceMetadata
+	testMetadata  = oauth2server.PathProtectedResourceMetadata + "/mcp"
+	oldMetadata   = "/mcp" + oauth2server.PathProtectedResourceMetadata
 )
 
 var errStoreDown = platformerrors.New("store is down")
@@ -188,7 +189,7 @@ func TestTokenVerifier_RequireBearerToken(T *testing.T) {
 
 		res := serve(compose(t, liveToken(otherResource)), http.MethodPost, "/mcp", testBearer)
 		test.EqOp(t, http.StatusUnauthorized, res.Code)
-		test.StrContains(t, res.Header().Get("WWW-Authenticate"), `resource_metadata="https://api.example/mcp/.well-known/oauth-protected-resource"`)
+		test.StrContains(t, res.Header().Get("WWW-Authenticate"), `resource_metadata="https://api.example/.well-known/oauth-protected-resource/mcp"`)
 	})
 
 	T.Run("a missing scope is a 403", func(t *testing.T) {
@@ -288,7 +289,7 @@ func TestProtect(T *testing.T) {
 		challenge := res.Header().Get("WWW-Authenticate")
 		test.StrContains(t, challenge, `error="insufficient_scope"`)
 		test.StrContains(t, challenge, `scope="write"`)
-		test.StrContains(t, challenge, `resource_metadata="https://api.example/mcp/.well-known/oauth-protected-resource"`)
+		test.StrContains(t, challenge, `resource_metadata="https://api.example/.well-known/oauth-protected-resource/mcp"`)
 		test.Nil(t, *seen)
 	})
 
@@ -306,13 +307,16 @@ func TestProtect(T *testing.T) {
 
 		h, _, _ := protect(t, tokens{token: liveToken(testResource)})
 
-		res := serve(h, http.MethodGet, testMetadata, "")
-		test.EqOp(t, http.StatusOK, res.Code)
+		// And at the address earlier releases pointed to.
+		for _, path := range []string{testMetadata, oldMetadata} {
+			res := serve(h, http.MethodGet, path, "")
+			test.EqOp(t, http.StatusOK, res.Code)
 
-		var doc oauth2server.ProtectedResourceMetadata
-		must.NoError(t, json.Unmarshal(res.Body.Bytes(), &doc))
-		test.EqOp(t, testResource, doc.Resource)
-		test.Eq(t, []string{testIssuer}, doc.AuthorizationServers)
+			var doc oauth2server.ProtectedResourceMetadata
+			must.NoError(t, json.Unmarshal(res.Body.Bytes(), &doc))
+			test.EqOp(t, testResource, doc.Resource)
+			test.Eq(t, []string{testIssuer}, doc.AuthorizationServers)
+		}
 	})
 
 	T.Run("the document is read-only", func(t *testing.T) {

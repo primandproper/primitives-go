@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	httpx "github.com/primandproper/primitives-go/v2/errors/http"
-	"github.com/primandproper/primitives-go/v2/routing"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	httpx "github.com/primandproper/primitives-go/v3/errors/http"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

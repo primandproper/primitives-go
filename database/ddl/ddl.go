@@ -59,9 +59,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/charset"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/charset"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Placeholder is the token every schema in this module uses for its table
@@ -88,8 +88,9 @@ var placeholderToken = regexp.MustCompile(regexp.QuoteMeta(Placeholder) + `[A-Za
 // rather than "this schema names one". An index names its table too, and a
 // foreign key names another package's — so the tables cannot be read off
 // placeholderToken's matches, and the statement keyword is what separates them.
+// The name may be quoted, for a schema whose table names keep their case.
 var createTableToken = regexp.MustCompile(
-	`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?` + regexp.QuoteMeta(Placeholder) + `([A-Za-z0-9_]+)`)
+	`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["\x60]?` + regexp.QuoteMeta(Placeholder) + `([A-Za-z0-9_]+)`)
 
 // ErrPrefixTooLong indicates a prefix that renders an identifier longer than the
 // supported engines accept. It is distinct from dialect.ErrInvalidIdentifier
@@ -247,6 +248,13 @@ func sorted(seen map[string]struct{}) []string {
 // every rendered name has to be legal too, and a prefix that is fine on its own
 // can still push an index name past the length limit.
 func (s Schema) ValidatePrefix(namespace string) error {
+	// Asked of the prefix itself, because the rendered names cannot answer it: a
+	// dotted prefix renders schema-qualified names, which are valid identifiers
+	// for tables in a schema this module does not create.
+	if !ValidNamespace(namespace) {
+		return platformerrors.Wrapf(dialect.ErrInvalidIdentifier, "%s table prefix %q", s.Component, namespace)
+	}
+
 	// An empty namespace is the ordinary case, not a missing value: it renders
 	// the component's own names, which is what a consumer with one application
 	// per database wants.

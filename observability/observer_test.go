@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -57,7 +57,6 @@ func (l *recordingLogger) Info(string)                                {}
 func (l *recordingLogger) Debug(string)                               {}
 func (l *recordingLogger) Warn(string)                                {}
 func (l *recordingLogger) Error(string, error)                        {}
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 
 // recordingExporter captures finished spans so tests can assert the span half of
 // the dual-write contract.

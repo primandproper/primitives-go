@@ -3,6 +3,8 @@ package objectstorage
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -11,9 +13,9 @@ type (
 	R2Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		AccountID       string `env:"ACCOUNT_ID"        json:"accountID,omitempty"       yaml:"accountID,omitempty"`
-		AccessKeyID     string `env:"ACCESS_KEY_ID"     json:"accessKeyID,omitempty"     yaml:"accessKeyID,omitempty"`
-		SecretAccessKey string `env:"SECRET_ACCESS_KEY" json:"secretAccessKey,omitempty" yaml:"secretAccessKey,omitempty"`
+		AccountID       string        `env:"ACCOUNT_ID"        json:"accountID,omitempty"      yaml:"accountID,omitempty"`
+		AccessKeyID     string        `env:"ACCESS_KEY_ID"     json:"accessKeyID,omitempty"    yaml:"accessKeyID,omitempty"`
+		SecretAccessKey config.Secret `env:"SECRET_ACCESS_KEY" json:"secretAccessKey,omitzero" yaml:"secretAccessKey,omitempty"`
 	}
 )
 

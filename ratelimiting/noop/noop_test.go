@@ -18,9 +18,9 @@ func TestRateLimiter_Allow(T *testing.T) {
 		ctx := context.Background()
 
 		for range 100 {
-			allowed, err := limiter.Allow(ctx, "any")
+			decision, err := limiter.Allow(ctx, "any")
 			must.NoError(t, err)
-			test.True(t, allowed)
+			test.True(t, decision.Allowed)
 		}
 	})
 }

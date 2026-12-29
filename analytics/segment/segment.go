@@ -2,15 +2,19 @@ package segment
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/analytics"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	segment "github.com/segmentio/analytics-go/v3"
 )
@@ -37,6 +41,7 @@ type (
 		eventCounter   metrics.Int64Counter
 		errorCounter   metrics.Int64Counter
 		circuitBreaker circuitbreaking.CircuitBreaker
+		closing        teardown.Once
 	}
 
 	// breakerCallback bridges the Segment client's asynchronous delivery outcomes
@@ -78,6 +83,25 @@ func messageIdentity(msg segment.Message) map[string]any {
 	return values
 }
 
+// isUnsendable accepts, for circuitbreaking.Report, the errors the SDK gives for a
+// message it dropped without sending: one that will not serialize, or is too big.
+//
+// ErrTooManyRequests is not among them. The SDK gives it when earlier batches
+// are still in flight, which is what a slow Segment looks like from here.
+func isUnsendable(err error) bool {
+	if errors.Is(err, segment.ErrMessageTooBig) {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedTypeError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*json.UnsupportedValueError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*json.MarshalerError](err)
+	return ok
+}
+
 // Failure records a delivery the background flush could not complete.
 //
 // The message is named rather than discarded. This is the only notification a
@@ -87,7 +111,7 @@ func messageIdentity(msg segment.Message) map[string]any {
 func (cb *breakerCallback) Failure(msg segment.Message, err error) {
 	cb.errorCounter.Add(context.Background(), 1)
 	if cb.circuitBreaker != nil {
-		cb.circuitBreaker.Failed()
+		circuitbreaking.Report(cb.circuitBreaker, err, isUnsendable)
 	}
 	cb.logger.WithValues(messageIdentity(msg)).Error("segment event delivery failed", err)
 }
@@ -113,6 +137,7 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	}
 
 	logger := logging.EnsureLogger(o.logger)
+	circuitBreaker = circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(logger))
 
 	client, err := segment.NewWithConfig(apiKey, segment.Config{
 		Callback: &breakerCallback{
@@ -136,15 +161,24 @@ func NewEventReporter(apiKey string, circuitBreaker circuitbreaking.CircuitBreak
 	return c, nil
 }
 
-// Close wraps the internal client's Close method.
+// Close is Shutdown under the name this reporter had for it first.
 func (c *EventReporter) Close(ctx context.Context) error {
-	_, op := c.o11y.Begin(ctx)
+	return c.Shutdown(ctx)
+}
+
+// Shutdown flushes the client's buffer and closes the client. It returns when
+// that finishes or when ctx is done, whichever is first; an error matching ctx's
+// means the flush was still running, and buffered events may not arrive.
+//
+// Calling it again waits for the same flush and reports the same result.
+func (c *EventReporter) Shutdown(ctx context.Context) error {
+	ctx, op := c.o11y.Begin(ctx)
 	defer op.End()
 
 	// The error is returned rather than only logged: this is the final flush of
 	// whatever is still buffered, and a caller shutting down is the last chance
 	// anyone has to notice those events did not make it.
-	if err := c.client.Close(); err != nil {
+	if err := c.closing.Do(ctx, c.client.Close); err != nil {
 		return observability.PrepareError(err, op.Span(), "closing connection")
 	}
 
@@ -177,7 +211,7 @@ func (c *EventReporter) AddUser(ctx context.Context, userID string, properties m
 	})
 	if err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing identify event")
 	}
 
@@ -229,7 +263,7 @@ func (c *EventReporter) eventOccurred(ctx context.Context, event, userID string,
 
 	if err := c.client.Enqueue(track); err != nil {
 		c.errorCounter.Add(ctx, 1)
-		c.circuitBreaker.Failed()
+		c.circuitBreaker.Succeeded() // hands the call back: Enqueue only validates and buffers
 		return op.Error(err, "enqueueing track event")
 	}
 

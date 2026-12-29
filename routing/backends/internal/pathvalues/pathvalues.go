@@ -1,5 +1,6 @@
-// Package pathvalues holds the one decode step every routing backend that
-// matches on the escaped path owes its callers.
+// Package pathvalues holds what a routing backend that matches on the escaped
+// path owes its callers: one spelling to match on (Canonical), and one decode of
+// what was captured (Decode).
 //
 // A path parameter whose value carries a reserved character has to travel
 // percent-escaped — "{slug}" is a single segment, so a slug of "a/b" means
@@ -8,8 +9,8 @@
 // routing.Backend.PathValue promises a decoded value.
 //
 // net/http's ServeMux does this for itself, so the stdlib backend has no use
-// for this package; chi, gin, and httprouter do not, and share Decode so the
-// four agree on what a path value is.
+// for this package; chi, gin, and httprouter do not, and share it so the four
+// agree on which route a path names and what a path value is.
 package pathvalues
 
 import "net/url"
@@ -28,10 +29,9 @@ import "net/url"
 // for "a%252Fb" carries the value "a%2Fb", and net/url leaves URL.RawPath empty
 // for it, because escaping the decoded path reproduces what arrived — so a
 // backend that reads URL.Path in that case is already holding the answer, and
-// running it through Decode would quietly turn it into "a/b". Backends that
-// always match on the escaped path (gin here, and httprouter for the requests it
-// routes escaped) can call Decode unconditionally; chi, which falls back to the
-// decoded path, decodes only when URL.RawPath is set.
+// running it through Decode would quietly turn it into "a/b". Every backend here
+// matches on a Canonical path, which leaves that value as "a%252Fb", so a segment
+// taken from one is always owed its decode.
 func Decode(raw string) string {
 	decoded, err := url.PathUnescape(raw)
 	if err != nil {

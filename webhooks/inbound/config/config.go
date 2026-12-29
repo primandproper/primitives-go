@@ -22,9 +22,10 @@ import (
 	"strings"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -39,6 +40,9 @@ const (
 	// not the Authorization header RevenueCat also offers; see
 	// inbound.RevenueCatSignatureHeader.
 	ProviderRevenueCat = "revenuecat"
+	// ProviderTwilio verifies Twilio's X-Twilio-Signature. It signs the webhook
+	// URL, so Config.PublicURL is required with it.
+	ProviderTwilio = "twilio"
 	// ProviderHMAC verifies a configurable single-header HMAC over the raw
 	// body, for providers this package does not name. It must be selected
 	// deliberately — it is never what an unrecognized provider falls back to.
@@ -47,7 +51,7 @@ const (
 
 // providers are every provider this package implements. Validation and the
 // dispatch switch both read it, so they cannot drift apart.
-var providers = []string{ProviderStripe, ProviderGitHub, ProviderRevenueCat, ProviderHMAC}
+var providers = []string{ProviderStripe, ProviderGitHub, ProviderRevenueCat, ProviderTwilio, ProviderHMAC}
 
 type (
 	// HMACConfig describes the generic single-header HMAC scheme. It is read
@@ -86,25 +90,38 @@ type (
 		HMAC HMACConfig `env:",init" envPrefix:"HMAC_" json:"hmac,omitzero" yaml:"hmac,omitempty"`
 
 		// Provider selects the signing scheme: "stripe", "github",
-		// "revenuecat", or "hmac".
+		// "revenuecat", "twilio", or "hmac".
 		Provider string `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
 
 		// Topic is the queue topic verified deliveries are published to.
 		// Required.
 		Topic string `env:"TOPIC" json:"topic,omitempty" yaml:"topic,omitempty"`
 
-		// Secret is the provider's webhook signing secret. Required.
+		// PublicURL is the webhook URL exactly as it is configured at the
+		// provider, query string included. Required for ProviderTwilio, which
+		// signs it, and read by no other; see inbound.NewTwilioVerifier.
+		PublicURL string `env:"PUBLIC_URL" json:"publicURL,omitempty" yaml:"publicURL,omitempty"`
+
+		// Secret is the provider's webhook signing secret. For Twilio it is the
+		// account's auth token. Required.
 		//
-		// It is json:"-" and yaml:"-" so that a config dump — a debug endpoint,
-		// a startup log line, an error message rendering the struct — cannot
-		// print the one value that makes this endpoint's verification mean
-		// anything.
-		Secret string `env:"SECRET" json:"-" yaml:"-"`
+		// inbound.WithSecretSource, passed through WithVerifierOptions, replaces
+		// this and AdditionalSecrets. Validation cannot see that option and
+		// still requires a value here, which is then never used.
+		//
+		// It is a config.Secret, as every credential in the module is, so that
+		// a config dump — a debug endpoint, a startup log line, an error
+		// message rendering the struct — cannot print the one value that makes
+		// this endpoint's verification mean anything, while a file can still
+		// set it.
+		Secret config.Secret `env:"SECRET" json:"secret,omitzero" yaml:"secret,omitempty"`
 
 		// AdditionalSecrets are further secrets a delivery may be signed
 		// under, held while a secret is being rotated. Comma-separated in the
-		// environment.
-		AdditionalSecrets []string `env:"ADDITIONAL_SECRETS" json:"-" yaml:"-"`
+		// environment. Marshaled directly, each is written as "" — a slice
+		// cannot omit its elements — and an empty entry is ignored by the
+		// verifier; a rendered file leaves the field out altogether.
+		AdditionalSecrets []config.Secret `env:"ADDITIONAL_SECRETS" json:"additionalSecrets,omitempty" yaml:"additionalSecrets,omitempty"`
 
 		// ForwardedHeaders narrows the headers a Delivery carries to those
 		// named. Empty forwards everything but credential headers.
@@ -113,7 +130,7 @@ type (
 		// Tolerance is how far a signed timestamp may sit from the receiver's
 		// clock. Defaults to inbound.DefaultTolerance; read only by schemes
 		// that sign a timestamp.
-		Tolerance time.Duration `env:"TOLERANCE" json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
+		Tolerance config.Duration `env:"TOLERANCE" json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
 
 		// MaxBodyBytes bounds how much of a request body the receiver reads.
 		// Defaults to inbound.DefaultMaxBodyBytes.
@@ -128,23 +145,30 @@ func normalize(provider string) string {
 	return strings.TrimSpace(strings.ToLower(provider))
 }
 
-// EnsureDefaults fills in zero fields.
-func (cfg *Config) EnsureDefaults() {
-	if cfg.Tolerance <= 0 {
-		cfg.Tolerance = inbound.DefaultTolerance
+// WithDefaults returns a copy of cfg with every unset field given its default.
+// It never modifies cfg. A negative Tolerance or MaxBodyBytes is left for
+// validation to refuse rather than quietly replaced.
+func (cfg Config) WithDefaults() Config {
+	if cfg.Tolerance == 0 {
+		cfg.Tolerance = config.Duration(inbound.DefaultTolerance)
 	}
 
-	if cfg.MaxBodyBytes <= 0 {
+	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = inbound.DefaultMaxBodyBytes
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a Config.
+// ValidateWithContext validates a Config with its defaults applied.
 //
 // It checks the normalized provider, not the raw string, because dispatch
 // lowercases and trims — validating the raw value would reject "Stripe" and
 // " stripe " that the factory happily accepts.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
+
 	return validation.ValidateStructWithContext(ctx, cfg,
 		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
 			if !slices.Contains(providers, normalize(cfg.Provider)) {
@@ -154,7 +178,10 @@ func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 			return nil
 		})),
 		validation.Field(&cfg.Topic, validation.Required),
+		validation.Field(&cfg.PublicURL, validation.When(normalize(cfg.Provider) == ProviderTwilio, validation.Required)),
 		validation.Field(&cfg.Secret, validation.Required),
+		validation.Field(&cfg.Tolerance, validation.Min(time.Duration(0))),
+		validation.Field(&cfg.MaxBodyBytes, validation.Min(int64(0))),
 		validation.Field(&cfg.HMAC, validation.By(func(any) error {
 			if normalize(cfg.Provider) != ProviderHMAC {
 				return nil
@@ -192,7 +219,10 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 		return nil, platformerrors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written to.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
 
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "validating inbound webhook config")
@@ -201,28 +231,35 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 	o := newOptions(opts)
 
 	base := []inbound.VerifierOption{
-		inbound.WithAdditionalSecrets(cfg.AdditionalSecrets...),
-		inbound.WithTolerance(cfg.Tolerance),
+		inbound.WithAdditionalSecrets(revealAll(cfg.AdditionalSecrets)...),
+		inbound.WithTolerance(cfg.Tolerance.Duration()),
 	}
 	base = append(base, o.verifier...)
 
 	switch normalize(cfg.Provider) {
 	case ProviderStripe:
-		v, verifierErr := inbound.NewStripeVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewStripeVerifier(cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
 
 		return v, nil
 	case ProviderGitHub:
-		v, verifierErr := inbound.NewGitHubVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewGitHubVerifier(cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
 
 		return v, nil
 	case ProviderRevenueCat:
-		v, verifierErr := inbound.NewRevenueCatVerifier(cfg.Secret, base...)
+		v, verifierErr := inbound.NewRevenueCatVerifier(cfg.Secret.Reveal(), base...)
+		if verifierErr != nil {
+			return nil, verifierErr
+		}
+
+		return v, nil
+	case ProviderTwilio:
+		v, verifierErr := inbound.NewTwilioVerifier(cfg.Secret.Reveal(), cfg.PublicURL, base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
@@ -235,7 +272,7 @@ func NewVerifier(ctx context.Context, cfg *Config, opts ...Option) (inbound.Veri
 			Prefix:   cfg.HMAC.Prefix,
 			Digest:   inbound.Digest(normalize(cfg.HMAC.Digest)),
 			Encoding: inbound.Encoding(normalize(cfg.HMAC.Encoding)),
-		}, cfg.Secret, base...)
+		}, cfg.Secret.Reveal(), base...)
 		if verifierErr != nil {
 			return nil, verifierErr
 		}
@@ -268,6 +305,10 @@ func NewReceiver(ctx context.Context, cfg *Config, publishers messagequeue.Publi
 		return nil, err
 	}
 
+	// NewVerifier has refused a nil config, and validated this one.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
+
 	publisher, err := publishers.NewPublisher(ctx, cfg.Topic)
 	if err != nil {
 		return nil, platformerrors.Wrapf(err, "building the publisher for topic %q", cfg.Topic)
@@ -290,4 +331,15 @@ func NewReceiver(ctx context.Context, cfg *Config, publishers messagequeue.Publi
 	}
 
 	return inbound.NewReceiver(verifier, publisher, append(base, o.receiver...)...)
+}
+
+// revealAll returns the values of secrets, for the verifier options that take
+// them as strings.
+func revealAll(secrets []config.Secret) []string {
+	revealed := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		revealed = append(revealed, s.Reveal())
+	}
+
+	return revealed
 }

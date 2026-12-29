@@ -17,7 +17,7 @@ package noop
 import (
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -45,9 +45,6 @@ func (*Logger) Warn(string) {}
 
 // Error is a no-op.
 func (*Logger) Error(string, error) {}
-
-// SetRequestIDFunc is a no-op.
-func (*Logger) SetRequestIDFunc(logging.RequestIDFunc) {}
 
 // Clone returns the same no-op Logger.
 func (l *Logger) Clone() logging.Logger { return l }

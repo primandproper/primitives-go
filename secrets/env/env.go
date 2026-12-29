@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/secrets"
 )
 
 const name = "env_secret_source"
@@ -85,4 +85,9 @@ func (e *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 func (e *SecretSource) Close() error {
 	e.o11y.Logger().Debug("closing env secret source")
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (e *SecretSource) Shutdown(context.Context) error {
+	return e.Close()
 }

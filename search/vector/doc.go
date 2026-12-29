@@ -5,9 +5,8 @@
 //
 // The atom is intentionally narrow: upsert, query, delete, and wipe. Index management
 // (creation, dimension, distance metric) is handled at construction time via each
-// provider's Config. Cross-provider filter portability is explicitly out of scope —
-// QueryRequest.Filter is opaque any, interpreted per-provider, and callers that need
-// portability are expected to translate at the call site.
+// provider's Config. A query is restricted by metadata through QueryRequest.Filter, a
+// search/filter value that means the same thing to every provider.
 //
 // Higher-level concerns such as retrieval-augmented generation, hybrid sparse+dense
 // search, and reranking pipelines are compositions of this atom with embeddings, llm,

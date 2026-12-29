@@ -3,9 +3,8 @@
 //
 // It is one of the four pillar config packages, none of which offer the
 // WithPillars option their siblings do — observability imports them to build a
-// Pillars, so they cannot take one. This one goes further and declares no
-// Option type at all: the thing it builds is the logger every other constructor
-// would have been handed.
+// Pillars, so they cannot take one. This one has no WithLogger either: the thing
+// it builds is the logger every other constructor would have been handed.
 //
 // The empty provider and "noop" both select no logging, and that opt-out stays
 // supported. What is not supported is a provider name this package does not
@@ -17,14 +16,14 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/logging/otelgrpc"
-	"github.com/primandproper/primitives-go/v2/observability/logging/slog"
-	"github.com/primandproper/primitives-go/v2/observability/logging/zap"
-	"github.com/primandproper/primitives-go/v2/observability/logging/zerolog"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/logging/otelgrpc"
+	"github.com/primandproper/primitives-go/v3/observability/logging/slog"
+	"github.com/primandproper/primitives-go/v3/observability/logging/zap"
+	"github.com/primandproper/primitives-go/v3/observability/logging/zerolog"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -71,6 +70,12 @@ type (
 // unselected provider's own rules were enforced and a service logging with slog
 // could not load.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	// Validate a shallow copy: releasing the unconfigured sub-configs below is
+	// a reading of the config, not a change the caller asked for, and a
+	// validator that rewrote its input changed what a later Render* wrote out.
+	copied := *cfg
+	cfg = &copied
+
 	// Release the sub-config env parsing's ",init" allocated and nothing filled
 	// in, so the rule below reads "the operator configured this" rather than
 	// "env parsing ran". Without it a logger naming no provider at all fails
@@ -123,7 +128,7 @@ func validateLevel(value any) error {
 // It is a free function and not also a method on Config. Two exported names
 // for one behavior is two places for a caller to read a different contract,
 // and this is the spelling every sibling seam's constructor uses.
-func NewLogger(ctx context.Context, cfg *Config) (logging.Logger, error) {
+func NewLogger(ctx context.Context, cfg *Config, opts ...Option) (logging.Logger, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter
 	}
@@ -137,20 +142,22 @@ func NewLogger(ctx context.Context, cfg *Config) (logging.Logger, error) {
 		return nil, errors.Wrap(err, "validating logging config")
 	}
 
+	o := newOptions(opts)
+
 	switch provider {
 	case ProviderZerolog:
-		return zerolog.NewZerologLogger(cfg.Level), nil
+		return zerolog.NewZerologLogger(cfg.Level, zerolog.WithRequestIDFunc(o.requestIDFunc)), nil
 	case ProviderZap:
-		logger, zapErr := zap.NewZapLogger(cfg.Level)
+		logger, zapErr := zap.NewZapLogger(cfg.Level, zap.WithRequestIDFunc(o.requestIDFunc))
 		if zapErr != nil {
 			return nil, zapErr
 		}
 
 		return logger, nil
 	case ProviderSlog:
-		return slog.NewSlogLogger(cfg.Level), nil
+		return slog.NewSlogLogger(cfg.Level, slog.WithRequestIDFunc(o.requestIDFunc)), nil
 	case ProviderOtelSlog:
-		logger, otelErr := otelgrpc.NewOtelSlogLogger(ctx, cfg.Level, cfg.ServiceName, cfg.OtelSlog)
+		logger, otelErr := otelgrpc.NewOtelSlogLogger(ctx, cfg.Level, cfg.ServiceName, cfg.OtelSlog, otelgrpc.WithRequestIDFunc(o.requestIDFunc))
 		if otelErr != nil {
 			return nil, otelErr
 		}

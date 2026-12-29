@@ -3,7 +3,7 @@ package config
 import (
 	"os"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -14,8 +14,10 @@ import (
 type OnSetFunc func(tag string, value any, isDefault bool)
 
 type options struct {
-	onSet  OnSetFunc
-	prefix string
+	onSet   OnSetFunc
+	prefix  string
+	allowed []string
+	strict  bool
 }
 
 // Option configures how environment variables are applied.
@@ -59,8 +61,17 @@ func newOptions(opts ...Option) *options {
 //
 // The LoadFrom* file loaders do not overlay this way: they let a file's value
 // stand over an envDefault. LoadFromJSONFile carries how.
+//
+// If WithStrict refuses a variable, cfg is left as it was.
 func ApplyEnvironmentVariables(cfg any, opts ...Option) error {
-	return applyEnvironment(cfg, newOptions(opts...), env.ToMap(os.Environ()))
+	o := newOptions(opts...)
+	environment := env.ToMap(os.Environ())
+
+	if err := checkEnvironment(cfg, o, environment); err != nil {
+		return err
+	}
+
+	return applyEnvironment(cfg, o, environment)
 }
 
 func applyEnvironment(cfg any, o *options, environment map[string]string) error {

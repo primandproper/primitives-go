@@ -4,10 +4,10 @@ import (
 	"context"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
-	analyticscfg "github.com/primandproper/primitives-go/v2/analytics/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/analytics"
+	analyticscfg "github.com/primandproper/primitives-go/v3/analytics/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 )
 
 // NewMultiSourceEventReporterFromConfig builds a MultiSourceEventReporter from proxy sources config.
@@ -44,8 +44,8 @@ func NewMultiSourceEventReporterFromConfig(
 		// Deduplicate PostHog reporters by API key: sources sharing a key reuse one client,
 		// distinct keys each get their own so credentials and circuit breakers aren't discarded.
 		var postHogKey string
-		if provider == analyticscfg.ProviderPostHog && sourceCfg.Posthog != nil && sourceCfg.Posthog.APIKey != "" {
-			postHogKey = sourceCfg.Posthog.APIKey
+		if provider == analyticscfg.ProviderPostHog && sourceCfg.Posthog != nil && sourceCfg.Posthog.APIKey.Reveal() != "" {
+			postHogKey = sourceCfg.Posthog.APIKey.Reveal()
 			if existing, ok := postHogReportersByKey[postHogKey]; ok {
 				log.WithValue("source", source).Info("reusing PostHog reporter for proxy source with matching API key")
 				reporters[source] = existing

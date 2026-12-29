@@ -16,17 +16,16 @@ import (
 // It is the third channel, and the one the other two could not be. The status
 // message is client-safe prose — a registered sentinel's own words, which are
 // written for a person and may be reworded, localized or shortened at any time.
-// The status details carry the whole encoded chain, which is for a peer this
-// process trusts and which a client-facing edge is supposed to strip. Neither
-// gives a client something to switch on: a caller that must show a TOTP prompt
+// The encoded chain, which WithPeerDetail puts in the status details, is for a
+// peer this process trusts and is not sent to anybody else. Neither gives a
+// client something to switch on: a caller that must show a TOTP prompt
 // for one Unauthenticated and a password field for another has, today, only the
 // English sentence, so the sentence becomes a public interface that cannot be
 // reworded and that every client reinvents its own match against.
 //
 // Reason is that switch. It is emitted in a google.rpc.ErrorInfo detail, which
 // is distinct from the encoded-error detail on purpose: "strip the peer detail,
-// keep the client detail" is then something an edge can express, rather than the
-// all-or-nothing judgement call stripping is now.
+// keep the client detail" is then something an edge can express.
 //
 // Nothing here widens what a client can learn. Anything that can read a reason
 // can already read the message saying the same thing in prose; this only narrows
@@ -209,10 +208,10 @@ func ClientReasonFromStatus(err error) (*errdetails.ErrorInfo, bool) {
 // every other detail left alone.
 //
 // This is what the third channel bought. The encoded chain is meant for a peer
-// this process trusts, so a server reachable by untrusted clients has to strip
-// it — and until there was a detail worth keeping, "strip it" and "strip the
-// details" were the same sentence, so an edge either dropped everything or read
-// the type URLs itself. This drops exactly the one detail that carries internal
+// this process trusts, so an edge that receives one from an inner service built
+// with WithPeerDetail has to strip it before answering — and until there was a
+// detail worth keeping, "strip it" and "strip the details" were the same
+// sentence, so an edge either dropped everything or read the type URLs itself. This drops exactly the one detail that carries internal
 // text, so the reason a client branches on goes through.
 //
 // An error that is not a status, or a status with nothing to strip, comes back
@@ -269,8 +268,11 @@ func StripEncodedErrorDetail(err error) error {
 }
 
 // StripEncodedErrorDetailUnaryServerInterceptor applies StripEncodedErrorDetail
-// to every error a unary RPC returns, which is how a server reachable by
-// untrusted clients strips at its own edge.
+// to every error a unary RPC returns, which is how a gateway forwarding errors
+// from an inner service keeps that service's peer detail from its own clients.
+//
+// A server whose encoding interceptor was not given WithPeerDetail attaches no
+// encoded chain of its own, and needs this only for statuses it forwards.
 //
 // Chain it outside UnaryErrorEncodingInterceptor — earlier in the list, since
 // grpc-go runs the first interceptor outermost — or there is nothing yet to

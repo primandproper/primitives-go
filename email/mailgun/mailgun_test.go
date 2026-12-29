@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/email"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/email"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -32,7 +32,7 @@ type sendMessageResponse struct {
 func newRecordingEmailer(t *testing.T, cfg *Config, client *http.Client) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	c, err := NewMailgunEmailer(cfg, client, cbnoop.NewCircuitBreaker())
+	c, err := NewMailgunEmailer(cfg, client)
 	must.NotNil(t, c)
 	must.NoError(t, err)
 
@@ -61,9 +61,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{})
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -71,7 +71,7 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing config", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewMailgunEmailer(nil, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(nil, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -79,9 +79,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing config domain", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{PrivateAPIKey: t.Name()}
+		cfg := &Config{PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -89,9 +89,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing config private key", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain}
+		cfg := &Config{Domain: exampleDomain}
 
-		client, err := NewMailgunEmailer(config, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, &http.Client{})
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -99,9 +99,9 @@ func TestNewMailgunEmailer(T *testing.T) {
 	T.Run("with missing HTTP client", func(t *testing.T) {
 		t.Parallel()
 
-		config := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
-		client, err := NewMailgunEmailer(config, nil, cbnoop.NewCircuitBreaker())
+		client, err := NewMailgunEmailer(cfg, nil)
 		must.Nil(t, client)
 		must.Error(t, err)
 	})
@@ -123,12 +123,13 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			}))
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 
 		c, obs := newRecordingEmailer(t, cfg, ts.Client())
 
 		details := testEmailMessage(t)
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		details.TextContent = "the text body"
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Assert the outbound request carried the right fields — not just that no error
 		// came back. This is the effect C-08 corrupted: sender/recipient swapped and HTML
@@ -140,7 +141,7 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 		test.EqOp(t, `"Recipient Name" <recipient@example.com>`, gotForm.Get("to"))
 		test.EqOp(t, details.Subject, gotForm.Get("subject"))
 		test.EqOp(t, details.HTMLContent, gotForm.Get("html"))
-		test.EqOp(t, "", gotForm.Get("text"))
+		test.EqOp(t, details.TextContent, gotForm.Get("text"))
 
 		// The ID Mailgun assigned is what ties this send to the provider's own
 		// logs, and it goes on the span under the key the postmark, resend, and
@@ -162,16 +163,16 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			must.NoError(t, json.NewEncoder(res).Encode(sendMessageResponse{Message: "Queued. Thank you.", Id: t.Name()}))
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 		c, _ := newRecordingEmailer(t, cfg, ts.Client())
 
 		details := testEmailMessage(t)
 		details.ReplyToAddress = "owner@example.com"
 		details.ReplyToName = "Owner, Studio"
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		test.EqOp(t, `"Owner, Studio" <owner@example.com>`, gotForm.Get("h:Reply-To"))
 
-		must.NoError(t, c.SendEmail(t.Context(), testEmailMessage(t)))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), testEmailMessage(t))))
 		test.SliceEmpty(t, gotForm["h:Reply-To"])
 	})
 
@@ -193,11 +194,11 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 
 		// The trailing slash is deliberate: the SDK joins the base to each path
 		// with a separator of its own, so it must be trimmed off.
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4/"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4/"}
 
 		c, _ := newRecordingEmailer(t, cfg, ts.Client())
 
-		must.NoError(t, c.SendEmail(t.Context(), testEmailMessage(t)))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), testEmailMessage(t))))
 		test.EqOp(t, fmt.Sprintf("/v4/%s/messages", exampleDomain), gotPath)
 	})
 
@@ -211,12 +212,12 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name()}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name())}
 
 		c, obs := newRecordingEmailer(t, cfg, client)
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed,
 		// and the failure itself recorded on the operation.
@@ -234,12 +235,12 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: t.Name(), BaseURL: ts.URL + "/v4"}
+		cfg := &Config{Domain: exampleDomain, PrivateAPIKey: config.Secret(t.Name()), BaseURL: ts.URL + "/v4"}
 
 		c, obs := newRecordingEmailer(t, cfg, ts.Client())
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailSubjectKey:   details.Subject,
@@ -248,3 +249,6 @@ func TestMailgunEmailer_SendEmail(T *testing.T) {
 		must.SliceLen(t, 1, op.Errors)
 	})
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

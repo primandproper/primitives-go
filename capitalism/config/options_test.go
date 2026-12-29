@@ -3,11 +3,12 @@ package capitalismcfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 )
@@ -19,7 +20,7 @@ func TestOptions(T *testing.T) {
 		t.Parallel()
 
 		var logger logging.Logger = loggingnoop.NewLogger()
-		tracerProvider := tracingnoop.NewTracerProvider()
+		var tracerProvider tracing.Provider = tracingnoop.NewTracerProvider()
 
 		o := newOptions([]Option{
 			WithLogger(logger),

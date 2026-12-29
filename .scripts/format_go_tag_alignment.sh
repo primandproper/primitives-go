@@ -17,7 +17,7 @@ MAX_PASSES="${1:-5}"
 # and leads because it sorts there, not by preference; the JSON Schema
 # constraint keys are here because filtering's QueryFilter carries its schema in
 # its tags.
-TAG_ORDER="additionalProperties,audit,default,description,enum,env,envDefault,envPrefix,json,mapstructure,maximum,minimum,nullable,toml,yaml"
+TAG_ORDER="additionalProperties,audit,default,description,enum,env,envDefault,envPrefix,json,mapstructure,maximum,minimum,nullable,toml,xml,yaml"
 
 marker="$(mktemp)"
 # shellcheck disable=SC2064

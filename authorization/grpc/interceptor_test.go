@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	errorsgrpc "github.com/primandproper/primitives-go/v2/errors/grpc"
+	"github.com/primandproper/primitives-go/v3/authorization"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	errorsgrpc "github.com/primandproper/primitives-go/v3/errors/grpc"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

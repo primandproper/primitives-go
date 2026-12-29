@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	cachecfg "github.com/primandproper/primitives-go/v2/cache/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -81,7 +81,7 @@ func TestRegisterRelyingParty(T *testing.T) {
 		i := do.New()
 		do.ProvideValue[context.Context](i, t.Context())
 		do.ProvideValue(i, testConfig())
-		do.ProvideValue(i, loggingnoop.NewLogger())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
 
 		RegisterSessionStore(i)
 		RegisterRelyingParty(i)

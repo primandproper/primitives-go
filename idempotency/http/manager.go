@@ -3,9 +3,10 @@ package http
 import (
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	httperrors "github.com/primandproper/primitives-go/v3/errors/http"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 )
 
 // Store is the record store an HTTP manager reads and writes. It is spelled
@@ -20,11 +21,16 @@ type Store = cache.Cache[idempotency.Record[Response]]
 // whole TTL would leave a client unable to ever succeed with that key — so the
 // claim is released and the next attempt runs the handler.
 //
+// A 499 is refused with the 5xxs although it is numbered among the 4xxs. It is
+// what a handler answers when its client went away, which says nothing about the
+// request, and the client's next attempt is entitled to run.
+//
 // The cost of that choice is the one hole in the guarantee: a handler that has
 // its effect and then fails will repeat the effect on retry. Recording 5xx
 // instead trades that rare case for a common and worse one.
 func Recordable(res *Response) bool {
-	return res.StatusCode < http.StatusInternalServerError
+	return res.StatusCode < http.StatusInternalServerError &&
+		res.StatusCode != httperrors.StatusClientClosedRequest
 }
 
 // NewManager builds a manager for HTTP responses with Recordable already

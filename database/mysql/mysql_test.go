@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/observability"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/observability"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -26,6 +26,7 @@ type testClientConfig struct {
 	connectionString      string
 	maxPingAttempts       uint64
 	pingWaitPeriod        time.Duration
+	logQueries            bool
 }
 
 var _ database.ClientConfig = (*testClientConfig)(nil)
@@ -64,15 +65,7 @@ func (c *testClientConfig) GetConnMaxLifetime() time.Duration {
 	return 30 * time.Minute
 }
 
-// loggingClientConfig adds the optional GetLogQueries method NewDatabaseClient
-// probes for. testClientConfig deliberately lacks it, so the two types together
-// cover both sides of that type assertion.
-type loggingClientConfig struct {
-	testClientConfig
-	logQueries bool
-}
-
-func (c *loggingClientConfig) GetLogQueries() bool {
+func (c *testClientConfig) GetLogQueries() bool {
 	return c.logQueries
 }
 
@@ -349,9 +342,9 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		ctx := t.Context()
 
-		// A config exposing GetLogQueries() == false suppresses db.statement on
+		// GetLogQueries() == false suppresses db.query.text on
 		// spans, so query text does not leak into traces.
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: "test:test@tcp(localhost:3306)/test",
 			maxPingAttempts:  1,
 		}
@@ -366,7 +359,7 @@ func TestNewDatabaseClient(T *testing.T) {
 
 		ctx := t.Context()
 
-		exampleConfig := &loggingClientConfig{
+		exampleConfig := &testClientConfig{
 			connectionString: "test:test@tcp(localhost:3306)/test",
 			maxPingAttempts:  1,
 			logQueries:       true,

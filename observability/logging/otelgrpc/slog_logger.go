@@ -3,7 +3,7 @@
 //
 // It is the backend for a deployment that wants its logs correlated with its
 // traces in one system rather than scraped from container output. Both
-// destinations always receive the record — stdout is not a fallback for a
+// destinations receive every record at or above the configured level — stdout is not a fallback for a
 // collector that is down — so a collector outage costs the correlated copy and
 // nothing else.
 //
@@ -36,21 +36,21 @@ package otelgrpc
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	o11yutils "github.com/primandproper/primitives-go/v2/observability/utils"
-	"github.com/primandproper/primitives-go/v2/version"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
+	"github.com/primandproper/primitives-go/v3/version"
 
 	slogmulti "github.com/samber/slog-multi"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
-	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -69,6 +69,9 @@ type Logger struct {
 
 // NewOtelSlogLogger builds an OTLP-over-gRPC Logger.
 //
+// It sets no OpenTelemetry global: the logger provider it builds is reached only
+// through the Logger returned.
+//
 // It reports nothing about its own construction. It used to announce the
 // collector endpoint through log/slog's global default — a destination, format
 // and level belonging to whatever else in the process had claimed that global,
@@ -77,28 +80,9 @@ type Logger struct {
 // the collector receives is then one about having configured the collector, and
 // on an unreachable endpoint it is a record Shutdown has to block trying to
 // flush.
-func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName string, cfg *Config) (*Logger, error) {
+func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName string, cfg *Config, opts ...Option) (*Logger, error) {
 	if cfg == nil {
 		return nil, errors.ErrNilInputParameter
-	}
-
-	var level slog.Leveler
-	switch lvl {
-	case logging.DebugLevel:
-		level = slog.LevelDebug
-	case logging.InfoLevel:
-		level = slog.LevelInfo
-	case logging.WarnLevel:
-		level = slog.LevelWarn
-	case logging.ErrorLevel:
-		level = slog.LevelError
-	}
-
-	logHandlers := []slog.Handler{
-		slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-			AddSource: lvl == logging.DebugLevel,
-			Level:     level,
-		}),
 	}
 
 	var loggerProvider *log.LoggerProvider
@@ -111,7 +95,7 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 		// Only override the library's default timeout when one is actually configured;
 		// passing a zero Timeout disables the timeout entirely.
 		if cfg.Timeout > 0 {
-			options = append(options, otlploggrpc.WithTimeout(cfg.Timeout))
+			options = append(options, otlploggrpc.WithTimeout(cfg.Timeout.Duration()))
 		}
 
 		if cfg.Insecure {
@@ -136,24 +120,41 @@ func NewOtelSlogLogger(ctx context.Context, lvl logging.Level, serviceName strin
 			log.WithAttributeCountLimit(128),
 			log.WithAttributeValueLengthLimit(-1),
 		)
-
-		// Set the logger provider globally
-		global.SetLoggerProvider(loggerProvider)
-
-		logHandlers = append(logHandlers, otelslog.NewHandler(
-			serviceName,
-			otelslog.WithLoggerProvider(loggerProvider),
-			otelslog.WithVersion(version.Get().Version),
-			otelslog.WithSource(true),
-		))
 	}
 
-	logger := &Logger{
+	return newLogger(os.Stdout, lvl, serviceName, loggerProvider, opts...), nil
+}
+
+// newLogger builds the Logger that writes to out and, if loggerProvider is not nil,
+// exports through it. Both get the records at or above lvl.
+func newLogger(out io.Writer, lvl logging.Level, serviceName string, loggerProvider *log.LoggerProvider, opts ...Option) *Logger {
+	level := slogLevel(lvl)
+
+	logHandlers := []slog.Handler{
+		slog.NewJSONHandler(out, &slog.HandlerOptions{
+			AddSource: lvl == logging.DebugLevel,
+			Level:     level,
+		}),
+	}
+
+	if loggerProvider != nil {
+		logHandlers = append(logHandlers, &levelHandler{
+			level: level,
+			// The bridge has no level of its own: it exports whatever it is handed.
+			next: otelslog.NewHandler(
+				serviceName,
+				otelslog.WithLoggerProvider(loggerProvider),
+				otelslog.WithVersion(version.Get().Version),
+				otelslog.WithSource(true),
+			),
+		})
+	}
+
+	return &Logger{
+		requestIDFunc:  newOptions(opts).requestIDFunc,
 		logger:         slog.New(slogmulti.Fanout(logHandlers...)),
 		loggerProvider: loggerProvider,
 	}
-
-	return logger, nil
 }
 
 // Shutdown flushes buffered log records and stops the batch processor's exporter
@@ -173,13 +174,6 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 func (l *Logger) WithName(name string) logging.Logger {
 	l2 := l.logger.With(slog.String(logging.LoggerNameKey, name))
 	return &Logger{requestIDFunc: l.requestIDFunc, logger: l2}
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // logAt emits a record whose source PC points at the caller of the exported
@@ -281,8 +275,8 @@ func (l *Logger) attachRequestToLog(req *http.Request) *slog.Logger {
 	if ri.Path != "" {
 		l2 = l2.With(slog.String("path", ri.Path))
 	}
-	if ri.Query != "" {
-		l2 = l2.With(slog.String(keys.URLQueryKey, ri.Query))
+	if len(ri.QueryKeys) > 0 {
+		l2 = l2.With(slog.Any(keys.URLQueryKeysKey, ri.QueryKeys))
 	}
 	if ri.RequestID != "" {
 		l2 = l2.With(slog.String(keys.RequestIDKey, ri.RequestID))

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/shoenig/test"
@@ -65,7 +65,6 @@ func (l *captureLogger) capturedRequests() []*http.Request {
 func (l *captureLogger) Info(string)                                {}
 func (l *captureLogger) Debug(string)                               {}
 func (l *captureLogger) Warn(string)                                {}
-func (l *captureLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 func (l *captureLogger) Clone() logging.Logger                      { return l }
 func (l *captureLogger) WithName(string) logging.Logger             { return l }
 func (l *captureLogger) WithValues(map[string]any) logging.Logger   { return l }
@@ -82,7 +81,7 @@ func Test_buildChiMux_recovery(T *testing.T) {
 
 		cl := newCaptureLogger()
 		obs := observability.NewObserver(t.Name(), cl, nil)
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{})
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions(nil))
 
 		mux.Get("/boom", func(http.ResponseWriter, *http.Request) {
 			panic("kaboom")
@@ -101,7 +100,7 @@ func Test_buildChiMux_recovery(T *testing.T) {
 		t.Parallel()
 
 		obs := observability.NewObserverForTest(t.Name())
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{})
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions(nil))
 
 		mux.Get("/boom", func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
@@ -122,19 +121,19 @@ func Test_buildChiMux_recovery(T *testing.T) {
 func Test_buildChiMux_middlewareOrdering(T *testing.T) {
 	T.Parallel()
 
-	T.Run("request ID and real client IP reach the logging middleware", func(t *testing.T) {
+	T.Run("request ID and client address reach the logging middleware", func(t *testing.T) {
 		t.Parallel()
 
 		cl := newCaptureLogger()
 		obs := observability.NewObserver(t.Name(), cl, nil)
-		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{})
+		mux := buildChiMux(obs, metricsnoop.NewMetricsProvider(), &Config{}, newOptions([]Option{WithTrustedProxyHops(1)}))
 
 		mux.Get("/thing", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/thing", http.NoBody)
-		req.Header.Set("X-Real-IP", "1.2.3.4")
+		req.Header.Set("X-Forwarded-For", "6.6.6.6, 1.2.3.4")
 		res := httptest.NewRecorder()
 
 		mux.ServeHTTP(res, req)
@@ -145,7 +144,7 @@ func Test_buildChiMux_middlewareOrdering(T *testing.T) {
 		logged := reqs[0]
 		// RequestID ran before the logging middleware, so the ID is in context.
 		test.NotEq(t, "", chimiddleware.GetReqID(logged.Context()))
-		// RealIP ran before the logging middleware, so RemoteAddr is the client IP, not the proxy.
+		// ClientAddress ran before the logging middleware, so RemoteAddr is the client, not the proxy.
 		test.EqOp(t, "1.2.3.4", logged.RemoteAddr)
 	})
 }

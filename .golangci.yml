@@ -131,6 +131,10 @@ linters:
               desc: >-
                 Use math/rand/v2. The v1 package has a globally-shared
                 Source and is race-prone; this repo standardized on v2.
+            - pkg: gopkg.in/yaml.v3
+              desc: >-
+                Archived upstream, and writes some strings it cannot read
+                back. Use go.yaml.in/yaml/v4; the two Node types do not mix.
             - pkg: github.com/dgrijalva/jwt-go
               desc: >-
                 Abandoned upstream with known CVEs. Use
@@ -210,6 +214,14 @@ linters:
           - unused
           - contextcheck
         path: (.+)_test\.go
+      # WithDefaults takes its config by value on purpose: the copy is the
+      # guarantee that it cannot write to the caller's config, which is the
+      # whole contract (see "Config structs" in CLAUDE.md). It runs once per
+      # constructor call, so the copy costs nothing worth a pointer.
+      - linters:
+          - gocritic
+        text: "hugeParam: c(fg)? is heavy"
+        source: "\\) WithDefaults\\(\\) "
       # The Tx escape hatch is relaxed for tests and nothing else. Scoped by
       # message rather than by linter, so forbidigo's other rule — t.SkipNow,
       # which only ever appears in a test — keeps applying here.
@@ -280,7 +292,7 @@ formatters:
     gci:
       sections:
         - standard
-        - prefix(github.com/primandproper/primitives-go/v2)
+        - prefix(github.com/primandproper/primitives-go/v3)
         - prefix(github.com/primandproper)
         - default
       custom-order: true

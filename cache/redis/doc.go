@@ -36,7 +36,16 @@ Give the new codec its own namespace when switching.
 A cluster is inferred from more than one address and can also be declared
 outright with cfg.Cluster, which is necessary when the cluster is reached through
 a single seed — a multi-key command against a cluster misread as single-node
-fails with CROSSSLOT. In cluster mode, prefix deletion fans out across masters,
+fails with CROSSSLOT. In cluster mode GetMany, SetMany, and DeleteMany issue one
+command per hash slot, pipelined so that a batch costs a round trip per node
+rather than one per slot, and prefix deletion fans out across masters,
 since SCAN answers only for the node it was sent to.
+
+# TLS
+
+The connection is plaintext by default. Set cfg.TLS.Enabled to encrypt it, with
+cfg.TLS.CAFile when the server's certificate is not from a public CA; see
+config.ClientTLS. cfg.DB selects a database other than 0, which only a server that
+is not a cluster has.
 */
 package redis

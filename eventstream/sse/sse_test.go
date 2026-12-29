@@ -3,15 +3,19 @@ package sse
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/eventstream"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/eventstream"
+	"github.com/primandproper/primitives-go/v3/eventstream/internal/outbound"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -62,6 +66,7 @@ func connect(t *testing.T, u *Upgrader) (eventstream.EventStream, *http.Response
 			http.Error(w, upgradeErr.Error(), http.StatusInternalServerError)
 			return
 		}
+		defer stream.Close()
 		streamReady <- stream
 		<-stream.Done()
 	}))
@@ -107,6 +112,7 @@ func TestUpgrader_UpgradeToEventStream(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -250,6 +256,7 @@ func TestSSEStream_Send(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -298,6 +305,7 @@ func TestSSEStream_Send(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -344,6 +352,7 @@ func TestSSEStream_Send(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -387,6 +396,7 @@ func TestSSEStream_Send(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -435,6 +445,7 @@ func TestSSEStream_Send(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -475,6 +486,7 @@ func TestSSEStream_Done(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -512,6 +524,7 @@ func TestSSEStream_Done(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -553,6 +566,7 @@ func TestSSEStream_Close(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))
@@ -571,6 +585,131 @@ func TestSSEStream_Close(T *testing.T) {
 		test.NoError(t, stream.Close())
 		test.NoError(t, stream.Close())
 	})
+
+	T.Run("a send after close writes nothing", func(t *testing.T) {
+		t.Parallel()
+
+		w := &recordingResponseWriter{header: http.Header{}}
+		s := newStreamOver(w)
+
+		must.NoError(t, s.Close())
+
+		err := s.Send(t.Context(), &eventstream.Event{Type: "late", Payload: json.RawMessage(`{}`)})
+		must.ErrorIs(t, err, outbound.ErrClosed)
+
+		test.EqOp(t, "", w.written())
+		test.EqOp(t, int64(0), w.flushes.Load())
+	})
+
+	// Close is the barrier that lets a handler return safely, so it has to wait
+	// for an event that is already being written: returning while one is still in
+	// the writer is the race it exists to close.
+	T.Run("waits for a write in progress to end", func(t *testing.T) {
+		t.Parallel()
+
+		w := &blockingResponseWriter{
+			header:  http.Header{},
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		s := newStreamOver(w)
+
+		must.NoError(t, s.Send(context.Background(), &eventstream.Event{Type: "slow", Payload: json.RawMessage(`{}`)}))
+
+		// The event is now being written.
+		<-w.entered
+
+		closed := make(chan struct{})
+		go func() {
+			test.NoError(t, s.Close())
+			close(closed)
+		}()
+
+		select {
+		case <-closed:
+			t.Fatal("Close returned while an event was still being written")
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(w.release)
+
+		select {
+		case <-closed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return after the write in progress finished")
+		}
+
+		// Flush is the last thing done to the writer for an event, so having seen
+		// it by the time Close returns means the stream had finished with the
+		// writer first.
+		test.EqOp(t, int64(1), w.flushes.Load())
+
+		// And the stream stays closed to anything after it.
+		test.ErrorIs(t, s.Send(context.Background(), &eventstream.Event{Type: "late"}), outbound.ErrClosed)
+	})
+}
+
+// newStreamOver builds an sseStream directly over a flushable writer, so
+// Close can be exercised without a server.
+func newStreamOver(w interface {
+	http.ResponseWriter
+	http.Flusher
+},
+) *sseStream {
+	o11y := observability.NewRecordingObserver()
+
+	return newStream(context.Background(), w, o11y, outbound.NewOverflowCounter(nil, name, o11y.Logger()))
+}
+
+// recordingResponseWriter is a flushable ResponseWriter that keeps what it was
+// sent and counts its flushes.
+type recordingResponseWriter struct {
+	header  http.Header
+	body    bytes.Buffer
+	mu      sync.Mutex
+	flushes atomic.Int64
+}
+
+func (w *recordingResponseWriter) Header() http.Header { return w.header }
+func (w *recordingResponseWriter) WriteHeader(int)     {}
+func (w *recordingResponseWriter) Flush()              { w.flushes.Add(1) }
+
+func (w *recordingResponseWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.body.Write(b)
+}
+
+func (w *recordingResponseWriter) written() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.body.String()
+}
+
+// blockingResponseWriter is a flushable ResponseWriter whose first Write signals
+// entered and then blocks until release is closed, so a test can hold a Send in
+// the middle of writing.
+type blockingResponseWriter struct {
+	header  http.Header
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	flushes atomic.Int64
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+func (w *blockingResponseWriter) WriteHeader(int)     {}
+func (w *blockingResponseWriter) Flush()              { w.flushes.Add(1) }
+
+func (w *blockingResponseWriter) Write(b []byte) (int, error) {
+	w.once.Do(func() {
+		close(w.entered)
+		<-w.release
+	})
+
+	return len(b), nil
 }
 
 // nonFlushableResponseWriter is a minimal ResponseWriter that does NOT implement
@@ -599,54 +738,73 @@ func (w *failingResponseWriter) Flush()                    {}
 
 var errWriteFailed = errors.New("write failed")
 
-// newFailingStream builds an sseStream whose writes always fail, with a
-// RecordingObserver swapped in so a test can assert the failure was observed on
-// the operation.
-func newFailingStream() (*sseStream, *observability.RecordingObserver) {
-	w := &failingResponseWriter{header: http.Header{}}
-	obs := observability.NewRecordingObserver()
-	return &sseStream{
-		w:       w,
-		flusher: w,
-		done:    make(chan struct{}),
-		o11y:    obs,
-	}, obs
-}
-
-func TestSSEStream_Send_writeErrors(T *testing.T) {
+func TestSSEStream_writeFailure(T *testing.T) {
 	T.Parallel()
 
-	T.Run("error writing event type", func(t *testing.T) {
+	T.Run("closes the stream", func(t *testing.T) {
 		t.Parallel()
 
-		s, obs := newFailingStream()
+		s := newStreamOver(&failingResponseWriter{header: http.Header{}})
 
-		err := s.Send(t.Context(), &eventstream.Event{
-			Type:    "boom",
-			Payload: json.RawMessage(`{}`),
-		})
-		test.Error(t, err)
-		test.StrContains(t, err.Error(), "writing event type")
+		// Queued, so the failure is not this call's to report.
+		must.NoError(t, s.Send(t.Context(), &eventstream.Event{Type: "boom"}))
 
-		op := obs.ObservedOperationWithData(t, map[string]any{})
-		must.SliceLen(t, 1, op.Errors)
+		select {
+		case <-s.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the stream outlived a failed write")
+		}
+
+		test.ErrorIs(t, s.Send(t.Context(), &eventstream.Event{Type: "late"}), outbound.ErrClosed)
 	})
+}
 
-	T.Run("error writing event data", func(t *testing.T) {
+func TestSSEStream_writeDeadline(T *testing.T) {
+	T.Parallel()
+
+	event := &eventstream.Event{Type: "x"}
+
+	T.Run("is set for each write and cleared after it", func(t *testing.T) {
 		t.Parallel()
 
-		s, obs := newFailingStream()
+		w := &deadlineResponseWriter{header: http.Header{}}
+		s := newStreamOver(w)
 
-		// Empty Type skips the type write and reaches the data write directly.
-		err := s.Send(t.Context(), &eventstream.Event{
-			Payload: json.RawMessage(`{}`),
-		})
-		test.Error(t, err)
-		test.StrContains(t, err.Error(), "writing event data")
+		must.NoError(t, s.Send(t.Context(), event))
+		must.NoError(t, s.Send(t.Context(), event))
+		must.NoError(t, s.Close())
 
-		op := obs.ObservedOperationWithData(t, map[string]any{})
-		must.SliceLen(t, 1, op.Errors)
+		// A deadline left behind would end an idle HTTP/2 stream.
+		must.SliceLen(t, 4, w.deadlines)
+		for i, deadline := range w.deadlines {
+			test.EqOp(t, i%2 == 1, deadline.IsZero(), test.Sprintf("deadline %d is %v", i, deadline))
+		}
 	})
+
+	T.Run("an interrupted writer's deadline is not extended", func(t *testing.T) {
+		t.Parallel()
+
+		w := &deadlineResponseWriter{header: http.Header{}}
+		sink := &responseSink{w: w, controller: http.NewResponseController(w)}
+
+		sink.Interrupt()
+		must.NoError(t, sink.Write([]byte("x")))
+
+		must.SliceLen(t, 1, w.deadlines)
+		test.True(t, w.deadlines[0].Before(time.Now()))
+	})
+}
+
+// deadlineResponseWriter records the write deadlines it is given.
+type deadlineResponseWriter struct {
+	deadlines []time.Time
+	recordingResponseWriter
+}
+
+func (w *deadlineResponseWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+
+	return nil
 }
 
 func TestSSEStream_Send_verifies_SSE_format(T *testing.T) {
@@ -664,6 +822,7 @@ func TestSSEStream_Send_verifies_SSE_format(T *testing.T) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			defer stream.Close()
 			streamReady <- stream
 			<-stream.Done()
 		}))

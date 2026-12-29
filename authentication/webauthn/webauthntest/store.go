@@ -1,13 +1,15 @@
 package webauthntest
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	"github.com/primandproper/primitives-go/v2/identifiers"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	"github.com/primandproper/primitives-go/v3/identifiers"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/shoenig/test"
@@ -46,9 +48,9 @@ const (
 // and cannot pass by inheriting another case's leftovers.
 //
 // A store whose backing outlives the value (a table, a redis server) needs no
-// cleaning between subtests: every challenge the suite uses carries a unique
-// suffix, so one server can serve every subtest, every parallel run, and every
-// rerun without collisions.
+// cleaning between subtests: every challenge the suite uses is derived from a
+// fresh identifier, so one server can serve every subtest, every parallel run,
+// and every rerun without collisions.
 type Factory func(tb testing.TB) webauthn.SessionStore
 
 // Option declares where an implementation stops honoring the full SessionStore
@@ -108,7 +110,9 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		// ceremony that fails verification for a reason the caller cannot see:
 		// the user handle decides who is registering, the allowed credential
 		// IDs decide which passkey may answer, and the verification
-		// requirement decides whether an unverified one is accepted.
+		// requirement decides whether an unverified one is accepted. The kind
+		// of ceremony decides which Finish may answer it at all.
+		test.EqOp(t, want.Ceremony, got.Ceremony)
 		test.EqOp(t, want.Challenge, got.Challenge)
 		test.EqOp(t, want.RelyingPartyID, got.RelyingPartyID)
 		test.Eq(t, want.UserID, got.UserID)
@@ -116,6 +120,28 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		test.EqOp(t, want.UserVerification, got.UserVerification)
 		test.True(t, want.Expires.Equal(got.Expires),
 			test.Sprintf("saved %v, read %v", want.Expires, got.Expires))
+	})
+
+	t.Run("keeps every kind of ceremony apart", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		store := newStore(t)
+
+		for _, ceremony := range []webauthn.Ceremony{
+			webauthn.CeremonyRegistration,
+			webauthn.CeremonyLogin,
+			webauthn.CeremonyDiscoverableLogin,
+		} {
+			session := newSession(uniqueChallenge(string(ceremony)))
+			session.Ceremony = ceremony
+
+			must.NoError(t, store.Save(ctx, session, liveTTL))
+
+			got, err := store.Consume(ctx, session.Challenge)
+			must.NoError(t, err)
+			test.EqOp(t, ceremony, got.Ceremony)
+		}
 	})
 
 	t.Run("a challenge can be answered once", func(t *testing.T) {
@@ -172,7 +198,19 @@ func Run(t *testing.T, newStore Factory, opts ...Option) {
 		test.ErrorIs(t, store.Save(ctx, session, 0), webauthn.ErrNonPositiveTTL)
 		test.ErrorIs(t, store.Save(ctx, session, -time.Second), webauthn.ErrNonPositiveTTL)
 
-		// And none of the three wrote anything.
+		// A session of no known kind is one no Finish would accept.
+		for _, ceremony := range []webauthn.Ceremony{"", "step_up"} {
+			unknown := *session
+			unknown.Ceremony = ceremony
+			test.ErrorIs(t, store.Save(ctx, &unknown, liveTTL), webauthn.ErrUnknownCeremony)
+		}
+
+		// And one with no deadline is one the library would never expire.
+		endless := *session
+		endless.Expires = time.Time{}
+		test.ErrorIs(t, store.Save(ctx, &endless, liveTTL), webauthn.ErrDeadlineRequired)
+
+		// And none of them wrote anything.
 		_, err := store.Consume(ctx, session.Challenge)
 		test.ErrorIs(t, err, webauthn.ErrSessionNotFound)
 	})
@@ -303,13 +341,20 @@ func newSession(challenge string) *webauthn.SessionData {
 		// that a round trip through one of them is comparable to the value that
 		// went in. UTC for the same reason: Postgres hands a timestamp back in
 		// the session's zone.
-		Expires: time.Now().UTC().Add(liveTTL).Truncate(time.Microsecond),
+		Expires:  time.Now().UTC().Add(liveTTL).Truncate(time.Microsecond),
+		Ceremony: webauthn.CeremonyLogin,
 	}
 }
 
-// uniqueChallenge suffixes a name so that subtests sharing one backend — a
-// table, a redis server — cannot collide with each other, and a rerun cannot
-// inherit a challenge an earlier run left behind.
+// uniqueChallenge derives a challenge from a name and a fresh identifier, so
+// that subtests sharing one backend — a table, a redis server — cannot collide
+// with each other, and a rerun cannot inherit a challenge an earlier run left
+// behind.
+//
+// It has the shape of an issued challenge, 32 bytes as unpadded base64url,
+// because a store may refuse to look up anything else.
 func uniqueChallenge(name string) string {
-	return "webauthntest_" + name + "_" + identifiers.New()
+	sum := sha256.Sum256([]byte("webauthntest_" + name + "_" + identifiers.New()))
+
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

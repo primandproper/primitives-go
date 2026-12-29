@@ -8,17 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/capitalism"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"github.com/stripe/stripe-go/v81"
-	"github.com/stripe/stripe-go/v81/client"
 )
 
 // newTestUsageReporter builds a stripeUsageReporter whose Stripe client talks to
@@ -50,15 +48,11 @@ func newTestUsageReporter(t *testing.T, status int, body string) (*UsageReporter
 	}))
 	t.Cleanup(ts.Close)
 
-	backend := stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: new(ts.URL)})
-	sc := &client.API{}
-	sc.Init("sk_test_123", &stripe.Backends{API: backend, Connect: backend, Uploads: backend})
-
 	instruments, err := newInstruments(metricsnoop.NewMetricsProvider())
 	must.NoError(t, err)
 
 	return &UsageReporter{
-		client:      sc,
+		client:      newTestAPIClient(ts.URL),
 		o11y:        observability.NewObserver(usageImplementationName, loggingnoop.NewLogger(), tracingnoop.NewTracerProvider()),
 		instruments: instruments,
 	}, &captured

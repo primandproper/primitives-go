@@ -2,13 +2,14 @@ package distributedlocktest
 
 import (
 	"context"
+	stderrors "errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/identifiers"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/identifiers"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -354,7 +355,7 @@ func Run(t *testing.T, newLocker Factory, opts ...Option) {
 		locker := newLocker(t)
 		key := uniqueKey("expired_key_frees")
 
-		_, err := locker.Acquire(ctx, key, expiryTTL)
+		first, err := locker.Acquire(ctx, key, expiryTTL)
 		must.NoError(t, err)
 
 		time.Sleep(expiryWait)
@@ -364,7 +365,152 @@ func Run(t *testing.T, newLocker Factory, opts ...Option) {
 		// holder rather than a suggestion.
 		second, err := locker.Acquire(ctx, key, heldTTL)
 		must.NoError(t, err)
+		// The case fencing exists for: the superseded holder's token has to
+		// be the lower one.
+		test.Greater(t, first.Token(), second.Token())
 		must.NoError(t, second.Release(ctx))
+	})
+
+	t.Run("each acquisition of a key gets a higher token than the last", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		locker := newLocker(t)
+		key := uniqueKey("token_successive")
+
+		var last uint64
+		for range 5 {
+			held, err := locker.Acquire(ctx, key, heldTTL)
+			must.NoError(t, err)
+			must.Greater(t, last, held.Token())
+			last = held.Token()
+
+			// A refused attempt and a refresh are not acquisitions, so neither
+			// may change what the holder already has.
+			_, err = locker.Acquire(ctx, key, heldTTL)
+			must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+			must.NoError(t, held.Refresh(ctx, heldTTL))
+			test.EqOp(t, last, held.Token())
+
+			must.NoError(t, held.Release(ctx))
+		}
+	})
+
+	t.Run("tokens increase across Lockers sharing a backend", func(t *testing.T) {
+		t.Parallel()
+
+		if d.instanceLocalStore {
+			t.Skip("implementation declared WithInstanceLocalStore: a second instance has a store, and so a token sequence, of its own")
+		}
+
+		ctx := t.Context()
+		lockers := []distributedlock.Locker{newLocker(t), newLocker(t)}
+		key := uniqueKey("token_cross_instance")
+
+		var last uint64
+		for i := range 6 {
+			held, err := lockers[i%len(lockers)].Acquire(ctx, key, heldTTL)
+			must.NoError(t, err)
+			must.Greater(t, last, held.Token())
+			last = held.Token()
+			must.NoError(t, held.Release(ctx))
+		}
+	})
+
+	t.Run("tokens increase in the order a contended key was held", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		locker := newLocker(t)
+		key := uniqueKey("token_contended")
+
+		// A provider that draws its token before it is granted the lock passes
+		// every sequential case and fails here, when a caller that drew early
+		// is granted late.
+		const turns = 5
+
+		var (
+			wg     sync.WaitGroup
+			mu     sync.Mutex
+			tokens []uint64
+		)
+
+		for range contenders {
+			wg.Go(func() {
+				for taken := 0; taken < turns; {
+					held, err := locker.Acquire(ctx, key, heldTTL)
+					if stderrors.Is(err, distributedlock.ErrLockNotAcquired) {
+						time.Sleep(time.Millisecond)
+
+						continue
+					}
+					if err != nil {
+						test.NoError(t, err)
+
+						return
+					}
+
+					mu.Lock()
+					tokens = append(tokens, held.Token())
+					mu.Unlock()
+					taken++
+
+					if releaseErr := held.Release(ctx); releaseErr != nil {
+						test.NoError(t, releaseErr)
+
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+
+		must.SliceLen(t, contenders*turns, tokens)
+		for i := 1; i < len(tokens); i++ {
+			must.Greater(t, tokens[i-1], tokens[i])
+		}
+	})
+
+	t.Run("WithAutoRefresh holds the lock for longer than its TTL", func(t *testing.T) {
+		t.Parallel()
+
+		locker := newLocker(t)
+		key := uniqueKey("auto_refresh_holds")
+
+		scoped, err := distributedlock.NewScopedLocker(locker,
+			distributedlock.WithScopedLockTTL(expiryTTL),
+			distributedlock.WithAutoRefresh())
+		must.NoError(t, err)
+
+		must.NoError(t, scoped.WithLock(t.Context(), key, func(ctx context.Context) error {
+			for start := time.Now(); time.Since(start) < expiryWait; time.Sleep(expiryTTL / 10) {
+				_, acquireErr := locker.Acquire(ctx, key, heldTTL)
+				must.ErrorIs(t, acquireErr, distributedlock.ErrLockNotAcquired)
+			}
+
+			return ctx.Err()
+		}))
+	})
+
+	t.Run("WithAutoRefresh cancels fn when the lock is lost", func(t *testing.T) {
+		t.Parallel()
+
+		scoped, err := distributedlock.NewScopedLocker(losingLocker{newLocker(t)},
+			distributedlock.WithScopedLockTTL(expiryTTL),
+			distributedlock.WithAutoRefresh())
+		must.NoError(t, err)
+
+		err = scoped.WithLock(t.Context(), uniqueKey("auto_refresh_lost"), func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				test.ErrorIs(t, context.Cause(ctx), distributedlock.ErrLockLost)
+			case <-time.After(waitForRelease):
+				t.Error("fn was not told that its lock was lost")
+			}
+
+			return nil
+		})
+		must.ErrorIs(t, err, distributedlock.ErrLockLost)
 	})
 
 	t.Run("Ping reaches the backend", func(t *testing.T) {
@@ -372,6 +518,34 @@ func Run(t *testing.T, newLocker Factory, opts ...Option) {
 
 		must.NoError(t, newLocker(t).Ping(t.Context()))
 	})
+}
+
+// losingLocker hands out locks that are gone by the time they are refreshed,
+// which is how a case takes a lock from its holder without knowing how the
+// store under test keeps it.
+type losingLocker struct {
+	distributedlock.Locker
+}
+
+func (l losingLocker) Acquire(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	held, err := l.Locker.Acquire(ctx, key, ttl)
+	if err != nil {
+		return nil, err
+	}
+
+	return losingLock{held}, nil
+}
+
+type losingLock struct {
+	distributedlock.Lock
+}
+
+func (l losingLock) Refresh(ctx context.Context, ttl time.Duration) error {
+	if err := l.Release(ctx); err != nil {
+		return err
+	}
+
+	return l.Lock.Refresh(ctx, ttl)
 }
 
 // releaseQuietly releases a handle a case is done with, tolerating the one

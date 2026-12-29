@@ -3,22 +3,18 @@ package mobile
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/nilcheck"
+	"github.com/primandproper/primitives-go/v3/observability"
 )
 
 // ErrPlatformNotSupported is returned when attempting to send to a platform
 // that has no configured sender (e.g., iOS token but APNs not configured).
 var ErrPlatformNotSupported = platformerrors.New("push notifications not configured for this platform")
 
-const (
-	platformIOS     = "ios"
-	platformAndroid = "android"
-	o11yName        = "mobile_push_sender"
-)
+const o11yName = "mobile_push_sender"
 
 type (
 	// APNsSender delivers one notification to an iOS device.
@@ -27,12 +23,12 @@ type (
 	// the concrete struct meant there was no way to test the routing here without
 	// a real APNs connection, and no way for a consumer to substitute anything.
 	APNsSender interface {
-		Send(ctx context.Context, deviceToken, title, body string, badgeCount *int) error
+		Send(ctx context.Context, deviceToken string, msg *Message) error
 	}
 
 	// FCMSender delivers one notification to an Android device.
 	FCMSender interface {
-		Send(ctx context.Context, deviceToken, title, body string) error
+		Send(ctx context.Context, deviceToken string, msg *Message) error
 	}
 )
 
@@ -76,56 +72,35 @@ func NewMultiPlatformPushSender(
 // answering it six weeks later.
 func (s *MultiPlatformPushSender) TokenInvalidator() TokenInvalidator { return s.tokenInvalidator }
 
-// isNil reports whether v is nil, including a typed nil pointer held in an
-// interface.
-//
-// The senders are interfaces so this type has a testable seam, and the config
-// path builds `var s *apns.Sender` and passes it unset when that platform is
-// not configured — which is a non-nil interface holding a nil pointer. A plain
-// `== nil` misses it, and the "platform not configured" branch below then calls
-// through the nil pointer instead of reporting ErrPlatformNotSupported.
-func isNil(v any) bool {
-	if v == nil {
-		return true
-	}
-
-	rv := reflect.ValueOf(v)
-
-	switch rv.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
-		return rv.IsNil()
-	default:
-		return false
-	}
-}
-
 // SendPush sends a push notification to a single device token, routing by platform.
-func (s *MultiPlatformPushSender) SendPush(ctx context.Context, platform, token string, msg PushMessage) error {
+// The platform is matched without regard to case or surrounding space.
+func (s *MultiPlatformPushSender) SendPush(ctx context.Context, platform Platform, token string, msg *Message) error {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
 
-	platform = strings.ToLower(strings.TrimSpace(platform))
-	op.Set("platform", platform)
+	platform = Platform(strings.ToLower(strings.TrimSpace(string(platform))))
+	op.Set("platform", string(platform))
 
+	if msg == nil {
+		return op.Error(platformerrors.ErrNilInputParameter, "sending push notification")
+	}
+
+	// The senders are interfaces so this type has a testable seam, and the config
+	// path builds `var s *apns.Sender` and passes it unset when that platform is
+	// not configured, which a plain `== nil` misses.
 	switch platform {
-	case platformIOS:
-		if isNil(s.apnsSender) {
+	case PlatformIOS:
+		if nilcheck.IsNil(s.apnsSender) {
 			return op.Error(ErrPlatformNotSupported, "sending apns notification")
 		}
 		return s.reportInvalid(ctx, op, platform, token,
-			s.apnsSender.Send(ctx, token, msg.Title, msg.Body, msg.BadgeCount))
-	case platformAndroid:
-		if isNil(s.fcmSender) {
+			s.apnsSender.Send(ctx, token, msg))
+	case PlatformAndroid:
+		if nilcheck.IsNil(s.fcmSender) {
 			return op.Error(ErrPlatformNotSupported, "sending fcm notification")
 		}
-		if msg.BadgeCount != nil {
-			// The FCM sender has no badge parameter (Android has no standard OS-level
-			// badge in an FCM notification), so BadgeCount is dropped on this path. Log
-			// it rather than silently discarding.
-			op.Logger().WithValue("badge_count", *msg.BadgeCount).Info("dropping BadgeCount: unsupported on the FCM/Android path")
-		}
 		return s.reportInvalid(ctx, op, platform, token,
-			s.fcmSender.Send(ctx, token, msg.Title, msg.Body))
+			s.fcmSender.Send(ctx, token, msg))
 	default:
 		return op.Error(platformerrors.Newf("unknown platform %q", platform), "sending apns notification")
 	}
@@ -147,7 +122,8 @@ func (s *MultiPlatformPushSender) SendPush(ctx context.Context, platform, token 
 func (s *MultiPlatformPushSender) reportInvalid(
 	ctx context.Context,
 	op observability.Operation,
-	platform, token string,
+	platform Platform,
+	token string,
 	err error,
 ) error {
 	if err == nil || s.tokenInvalidator == nil || !errors.Is(err, ErrTokenInvalid) {
@@ -156,7 +132,7 @@ func (s *MultiPlatformPushSender) reportInvalid(
 
 	op.Set("token_invalidated", true)
 
-	if invalidateErr := s.tokenInvalidator.InvalidateDeviceToken(ctx, platform, token); invalidateErr != nil {
+	if invalidateErr := s.tokenInvalidator.InvalidateDeviceToken(ctx, string(platform), token); invalidateErr != nil {
 		op.Acknowledge(invalidateErr, "pruning the device token the provider rejected")
 	}
 

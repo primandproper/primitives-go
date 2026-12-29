@@ -38,10 +38,9 @@
 //     ozzo's own way to say "do not look at this at all". cache, email, llm and
 //     the other provider seams are this shape.
 //
-// ZeroToNil is not a substitute for the second case, and not only because the
-// rules do not need it: a sub-config with envDefault fields is never zero once
-// the environment has been parsed, so there is nothing for it to release.
-// search/vector and distributedlock are where that bites.
+// ZeroToNil is not a substitute for the second case: the rules do not need it,
+// and releasing a sub-config is a statement about presence that those seams do
+// not make.
 //
 // The cost of skipping is that a sub-config the operator filled in for a
 // provider they did not select goes unchecked. That is already what those seams

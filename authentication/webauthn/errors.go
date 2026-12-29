@@ -1,7 +1,7 @@
 package webauthn
 
 import (
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Sentinels. errors/http maps platform sentinels onto status codes and imports
@@ -40,6 +40,41 @@ var (
 	// Zero cannot stand in for "no expiry" here: ceremony state that never
 	// expires is a challenge that can be answered next year.
 	ErrNonPositiveTTL = platformerrors.New("webauthn ceremony session ttl is not positive")
+
+	// ErrUnknownCeremony indicates Save was given a session whose Ceremony is
+	// empty or is not one of the kinds this package defines. No Finish would
+	// accept it.
+	ErrUnknownCeremony = platformerrors.New("unknown webauthn ceremony kind")
+
+	// ErrDeadlineRequired indicates Save was given a session whose Expires is
+	// zero. It wraps errors.ErrEmptyInputParameter, so a caller may check
+	// either.
+	//
+	// The library reads a zero deadline as "never expires", so such a session
+	// would be bounded only by how promptly its store forgets it.
+	ErrDeadlineRequired = platformerrors.Wrap(platformerrors.ErrEmptyInputParameter, "empty webauthn ceremony deadline")
+
+	// ErrCeremonyMismatch indicates a challenge issued for one kind of ceremony
+	// was answered through the Finish of another: a registration challenge
+	// posted to a login, say. The challenge is consumed all the same, so it
+	// cannot then be answered through the right one either.
+	ErrCeremonyMismatch = platformerrors.New("webauthn challenge was issued for another kind of ceremony")
+
+	// ErrUserVerificationRequired indicates a finish call carrying
+	// RequireUserVerification was given a valid assertion that did not verify
+	// the user.
+	ErrUserVerificationRequired = platformerrors.New("webauthn assertion did not verify the user")
+
+	// ErrCredentialNotAllowed indicates a finish call carrying
+	// RequireCredential was given a valid assertion made with a credential it
+	// did not name.
+	ErrCredentialNotAllowed = platformerrors.New("webauthn assertion was made with a credential that is not allowed")
+
+	// ErrClonedAuthenticator indicates a relying party built with
+	// WithCloneRejection was given a valid assertion whose signature counter
+	// did not advance past the stored one, which is how a second copy of the
+	// credential's private key shows itself.
+	ErrClonedAuthenticator = platformerrors.New("webauthn authenticator may be cloned")
 
 	// ErrNilStore indicates NewRelyingParty was called without a session
 	// store. It wraps errors.ErrNilInputParameter, so a caller may check

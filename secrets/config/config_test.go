@@ -6,34 +6,26 @@ import (
 	"os"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	"github.com/primandproper/primitives-go/v2/secrets"
-	"github.com/primandproper/primitives-go/v2/secrets/gcp"
-	"github.com/primandproper/primitives-go/v2/secrets/kubernetes"
-	"github.com/primandproper/primitives-go/v2/secrets/ssm"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets/gcp"
+	"github.com/primandproper/primitives-go/v3/secrets/kubernetes"
+	"github.com/primandproper/primitives-go/v3/secrets/ssm"
 
-	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
-	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type mockGCPClient struct {
 	value string
 }
 
-func (m *mockGCPClient) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
-	return &secretmanagerpb.AccessSecretVersionResponse{
-		Payload: &secretmanagerpb.SecretPayload{Data: []byte(m.value)},
-	}, nil
+func (m *mockGCPClient) AccessSecretVersion(_ context.Context, _ string) ([]byte, error) {
+	return []byte(m.value), nil
 }
 
 func (m *mockGCPClient) Close() error { return nil }
@@ -42,19 +34,15 @@ type mockSSMClient struct {
 	value string
 }
 
-func (m *mockSSMClient) GetParameter(ctx context.Context, params *awsssm.GetParameterInput, optFns ...func(*awsssm.Options)) (*awsssm.GetParameterOutput, error) {
-	return &awsssm.GetParameterOutput{
-		Parameter: &types.Parameter{
-			Value: aws.String(m.value),
-		},
-	}, nil
+func (m *mockSSMClient) GetParameter(_ context.Context, _ string) (string, error) {
+	return m.value, nil
 }
 
 type mockKubernetesClient struct {
-	secret *corev1.Secret
+	secret map[string][]byte
 }
 
-func (m *mockKubernetesClient) Get(_ context.Context, _ string, _ metav1.GetOptions) (*corev1.Secret, error) {
+func (m *mockKubernetesClient) GetSecret(_ context.Context, _ string) (map[string][]byte, error) {
 	return m.secret, nil
 }
 
@@ -227,10 +215,8 @@ func TestConfig_NewSecretSource(T *testing.T) {
 			Provider:   ProviderKubernetes,
 			Kubernetes: &kubernetes.Config{Namespace: "default"},
 			KubernetesClient: &mockKubernetesClient{
-				secret: &corev1.Secret{
-					Data: map[string][]byte{
-						"password": []byte("k8s-secret-value"),
-					},
+				secret: map[string][]byte{
+					"password": []byte("k8s-secret-value"),
 				},
 			},
 		}
@@ -371,7 +357,7 @@ func TestConfig_NewSecretSource(T *testing.T) {
 		cfg := &Config{
 			Provider:         ProviderKubernetes,
 			Kubernetes:       &kubernetes.Config{Namespace: "default"},
-			KubernetesClient: &mockKubernetesClient{secret: &corev1.Secret{}},
+			KubernetesClient: &mockKubernetesClient{secret: map[string][]byte{}},
 		}
 		source, err := NewSecretSource(context.Background(), cfg, WithMetricsProvider(mp))
 		must.Error(t, err)

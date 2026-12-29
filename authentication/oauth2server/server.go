@@ -7,11 +7,12 @@ import (
 	"slices"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/internal/lookup"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -26,13 +27,15 @@ const serviceName = "oauth2server"
 // It is a concrete type rather than an interface because there is one
 // implementation of the protocol and there is not going to be a second. What
 // swaps is underneath it — the Store — and beside it, in the seams a
-// deployment owns: SubjectAuthenticator, the optional SubjectResolver, and
-// LoginRenderer.
+// deployment owns: SubjectAuthenticator, the optional SubjectResolver and the
+// ClientTrust that goes with it, LoginRenderer, and ConsentRenderer.
 type Server struct {
 	store              Store
 	authenticator      SubjectAuthenticator
 	resolver           SubjectResolver
+	clientTrust        ClientTrust
 	renderer           LoginRenderer
+	consentRenderer    ConsentRenderer
 	policy             RegistrationPolicy
 	registrationGate   routing.Middleware
 	revocationObserver RevocationObserver
@@ -57,6 +60,9 @@ type Server struct {
 	accessTTL       time.Duration
 	refreshTTL      time.Duration
 	registrationTTL time.Duration
+
+	// maxSessionLifetime bounds a token family's whole life. Zero is no bound.
+	maxSessionLifetime time.Duration
 
 	detectRefreshReuse  bool
 	dynamicRegistration bool
@@ -99,7 +105,9 @@ func NewServer(issuer string, store Store, authenticator SubjectAuthenticator, o
 		store:                store,
 		authenticator:        authenticator,
 		resolver:             o.subjectResolver,
+		clientTrust:          o.clientTrust,
 		renderer:             o.loginRenderer,
+		consentRenderer:      o.consentRenderer,
 		policy:               o.registrationPolicy,
 		registrationGate:     o.registrationLimiter,
 		revocationObserver:   o.revocationObserver,
@@ -113,6 +121,7 @@ func NewServer(issuer string, store Store, authenticator SubjectAuthenticator, o
 		accessTTL:            o.accessTTL,
 		refreshTTL:           o.refreshTTL,
 		registrationTTL:      o.registrationTTL,
+		maxSessionLifetime:   o.maxSessionLifetime,
 		detectRefreshReuse:   o.detectRefreshReuse,
 		dynamicRegistration:  o.dynamicRegistration,
 	}
@@ -184,27 +193,49 @@ func (s *Server) Metadata() AuthorizationServerMetadata {
 	}
 }
 
+// MetadataPath is the request path the discovery document is served at.
+//
+// RFC 8414 §3.1 puts the well-known path between the issuer's host and its own
+// path, so for https://auth.example/tenant1 it is
+// /.well-known/oauth-authorization-server/tenant1, and for an issuer with no
+// path it is PathAuthorizationServerMetadata. Handler and Mount serve it there;
+// it is exported for a deployment that routes MetadataHandler itself.
+func (s *Server) MetadataPath() string {
+	_, path := wellKnownLocation(s.issuer, PathAuthorizationServerMetadata)
+
+	return path
+}
+
+// endpointPath is the request path one endpoint is served at: under the
+// issuer's path, which is where Metadata advertises it.
+func (s *Server) endpointPath(endpoint string) string {
+	_, issuerPath, _ := splitIdentifier(s.issuer)
+
+	return issuerPath + endpoint
+}
+
 // Handler returns every endpoint on one http.Handler, for a caller not using
 // routing.
 //
-// The metadata document is served from the .well-known path RFC 8414 fixes,
-// which is at the root of the host rather than under whatever prefix the rest
-// is mounted at. A deployment serving the authorization server under a path
-// therefore has to route that one document separately — hence
-// MetadataHandler, which exists to be mounted on its own.
+// Each is served at the path of the URL the discovery document gives for it, so
+// an issuer with a path has its endpoints under that path, and the document
+// itself at MetadataPath, which is not under it. The handler therefore belongs
+// at the root of the host, with nothing stripping the issuer's path in front of
+// it. A deployment behind a proxy that does strip it routes the individual
+// handlers instead: MetadataHandler, AuthorizeHandler and the rest.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.Handle("GET "+PathAuthorizationServerMetadata, s.MetadataHandler())
-	mux.Handle("GET "+PathAuthorize, s.AuthorizeHandler())
-	mux.Handle("POST "+PathAuthorize, s.AuthorizeHandler())
-	mux.Handle("POST "+PathToken, s.TokenHandler())
-	mux.Handle("POST "+PathRevoke, s.RevokeHandler())
+	mux.Handle("GET "+s.MetadataPath(), s.MetadataHandler())
+	mux.Handle("GET "+s.endpointPath(PathAuthorize), s.AuthorizeHandler())
+	mux.Handle("POST "+s.endpointPath(PathAuthorize), s.AuthorizeHandler())
+	mux.Handle("POST "+s.endpointPath(PathToken), s.TokenHandler())
+	mux.Handle("POST "+s.endpointPath(PathRevoke), s.RevokeHandler())
 
 	// Absent rather than answering 404 from the handler, so that the routes
 	// this returns are the routes the discovery document names.
 	if s.dynamicRegistration {
-		mux.Handle("POST "+PathRegister, s.RegisterHandler())
+		mux.Handle("POST "+s.endpointPath(PathRegister), s.RegisterHandler())
 	}
 
 	return mux
@@ -212,6 +243,10 @@ func (s *Server) Handler() http.Handler {
 
 // Mount registers every endpoint on a routing.Router, with middleware applied
 // to all of them.
+//
+// The paths are the ones Handler serves, and are from the root of the host: an
+// issuer's own path is already in them. So r is the root router, not a Group
+// with the issuer's path as its prefix.
 //
 // The routes are raw handlers rather than typed ones, and record no OpenAPI
 // operation. That is not a shortcut: these endpoints are specified elsewhere —
@@ -228,16 +263,16 @@ func (s *Server) Handler() http.Handler {
 // not want the endpoint at all says so with WithDynamicRegistration(false),
 // which takes it out of the discovery document as well as off the router.
 func (s *Server) Mount(r *routing.Router, middleware ...routing.Middleware) {
-	r.Handle(http.MethodGet, PathAuthorizationServerMetadata, s.MetadataHandler(), middleware...)
-	r.Handle(http.MethodGet, PathAuthorize, s.AuthorizeHandler(), middleware...)
-	r.Handle(http.MethodPost, PathAuthorize, s.AuthorizeHandler(), middleware...)
-	r.Handle(http.MethodPost, PathToken, s.TokenHandler(), middleware...)
-	r.Handle(http.MethodPost, PathRevoke, s.RevokeHandler(), middleware...)
+	r.Handle(http.MethodGet, s.MetadataPath(), s.MetadataHandler(), middleware...)
+	r.Handle(http.MethodGet, s.endpointPath(PathAuthorize), s.AuthorizeHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathAuthorize), s.AuthorizeHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathToken), s.TokenHandler(), middleware...)
+	r.Handle(http.MethodPost, s.endpointPath(PathRevoke), s.RevokeHandler(), middleware...)
 
 	// Not routed at all under WithDynamicRegistration(false); see Metadata,
 	// which stops naming it in the same breath.
 	if s.dynamicRegistration {
-		r.Handle(http.MethodPost, PathRegister, s.RegisterHandler(), middleware...)
+		r.Handle(http.MethodPost, s.endpointPath(PathRegister), s.RegisterHandler(), middleware...)
 	}
 }
 
@@ -271,8 +306,9 @@ func (s *Server) MetadataHandler() http.Handler {
 // deliberately ships no introspection endpoint for it to call instead: RFC 7662
 // introspection is an authenticated endpoint with its own client credentials
 // and its own caching questions, and adding one on the way past would be
-// shipping a second protocol nobody asked for. Either share the Store, or hold
-// the resource server in the same process.
+// shipping a second protocol nobody asked for. Either give that process a
+// Server of its own over the same database, and call this on it, or hold the
+// resource server in the same process.
 func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken, error) {
 	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
@@ -281,7 +317,7 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		return nil, ErrEmptyIdentifier
 	}
 
-	token, err := s.store.GetAccessToken(ctx, Hash(bearer))
+	token, err := s.store.GetAccessToken(ctx, lookup.NewAccessToken(Hash(bearer)))
 	if err != nil {
 		// An unusable token is the ordinary case at a resource server — every
 		// expired session produces one — so it is not recorded as a fault. A
@@ -291,6 +327,17 @@ func (s *Server) Authenticate(ctx context.Context, bearer string) (*AccessToken,
 		}
 
 		return nil, op.Error(err, "reading access token")
+	}
+
+	// The registration has to still be there. A token outliving its client is a
+	// session held by something nobody can authenticate as any more, and until a
+	// sweep reaches a registration that lapsed, this read is all that stops it.
+	if _, err = s.store.GetClient(ctx, token.ClientID); err != nil {
+		if stderrors.Is(err, ErrNotFound) {
+			return nil, platformerrors.Wrap(ErrExpired, "the client this access token was issued to is not registered")
+		}
+
+		return nil, op.Error(err, "reading the client an access token was issued to")
 	}
 
 	return token, nil
@@ -303,41 +350,92 @@ func (s *Server) now() time.Time {
 	return s.clock.Now().UTC().Truncate(time.Microsecond)
 }
 
-// issueTokenPair mints an access token and a refresh token in one family and
-// records both.
+// DeleteClient ends a registration and every session it was issued.
 //
-// The order matters and is the opposite of the obvious one: the access token is
-// written first, so that a failure between the two writes leaves a usable
-// access token and no refresh token — a session that ends in fifteen minutes.
-// Writing the refresh token first would leave the reverse on failure: a client
-// holding a refresh token for a session it was never given, which it would use,
-// producing a second family for one authorization.
-func (s *Server) issueTokenPair(
-	ctx context.Context,
-	clientID, familyID string,
-	subject Subject,
-	scopes, audience, resources []string,
-) (*TokenResponse, error) {
-	now := s.now()
+// It is the operation a deployment reaches for when a client has to go — an
+// administrator revoking an integration, a registration found to be abusive —
+// and it is one Store call rather than a delete followed by a revocation,
+// because the store owes that the two happen together: a client deleted and its
+// tokens left alive is a client nobody can authenticate as any more, holding
+// sessions that keep working until they expire. Its unredeemed authorization
+// codes go with it.
+//
+// A client that was never registered, or is already gone, is not an error.
+func (s *Server) DeleteClient(ctx context.Context, clientID string) error {
+	ctx, op := s.o11y.Begin(ctx)
+	defer op.End()
+
+	if clientID == "" {
+		return ErrEmptyIdentifier
+	}
+
+	op.Set(clientIDKey, clientID)
+
+	if err := s.store.DeleteClient(ctx, clientID); err != nil {
+		return op.Error(err, "deleting client registration")
+	}
+
+	op.Logger().WithValue(clientIDKey, clientID).Info("client registration deleted")
+
+	return nil
+}
+
+// tokenPair is what one grant mints: the two records the store writes, and the
+// response the client is sent once it has.
+type tokenPair struct {
+	access   *AccessToken
+	refresh  *RefreshToken
+	response *TokenResponse
+}
+
+// pairSpec is everything a minted pair carries that is decided by the grant
+// rather than by the server's lifetimes.
+type pairSpec struct {
+	// familyStarted is when the family was first issued. It is copied onto
+	// the refresh token, and it is what WithMaxSessionLifetime measures from.
+	familyStarted time.Time
+
+	subject Subject
+
+	clientID string
+	familyID string
+
+	// accessScopes are what the access token carries, and what the response
+	// reports. A refresh request may narrow them.
+	accessScopes []string
+	// refreshScopes are what the refresh token carries: the whole grant, however
+	// little of it this access token was asked to hold. RFC 6749 §6 requires a
+	// rotated refresh token to keep the scope of the one it replaces.
+	refreshScopes []string
+	audience      []string
+	resources     []string
+}
+
+// mintTokenPair builds an access token and a refresh token in one family,
+// without writing either.
+//
+// Writing is the store's, inside the same operation that consumes the
+// credential being exchanged — see Store. That is why this returns records
+// rather than storing them: under the old consume-then-create sequence, the
+// order of the two writes was this function's to choose and either order left
+// something wrong on a failure between them. Inside a composite there is no
+// between.
+//
+// Under WithMaxSessionLifetime neither token outlives the family's bound, so a
+// session ends when the bound says rather than up to a refresh lifetime later,
+// and so that the bound is also the family's last possible token expiry — the
+// instant a revocation of it has to be remembered until.
+func (s *Server) mintTokenPair(ctx context.Context, now time.Time, spec *pairSpec) (*tokenPair, error) {
+	accessExpiry, refreshExpiry := now.Add(s.accessTTL), now.Add(s.refreshTTL)
+
+	if s.maxSessionLifetime > 0 {
+		end := spec.familyStarted.Add(s.maxSessionLifetime)
+		accessExpiry, refreshExpiry = minTime(accessExpiry, end), minTime(refreshExpiry, end)
+	}
 
 	accessValue, accessHash, err := mintCredential(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	access := &AccessToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(s.accessTTL),
-		Hash:      accessHash,
-		ClientID:  clientID,
-		FamilyID:  familyID,
-		Subject:   subject,
-		Scopes:    scopes,
-		Audience:  audience,
-	}
-
-	if err = s.store.CreateAccessToken(ctx, access); err != nil {
-		return nil, platformerrors.Wrap(err, "storing access token")
 	}
 
 	refreshValue, refreshHash, err := mintCredential(ctx)
@@ -345,31 +443,61 @@ func (s *Server) issueTokenPair(
 		return nil, err
 	}
 
-	refresh := &RefreshToken{
-		IssuedAt:  now,
-		ExpiresAt: now.Add(s.refreshTTL),
-		Hash:      refreshHash,
-		ClientID:  clientID,
-		FamilyID:  familyID,
-		Subject:   subject,
-		Scopes:    scopes,
-		Audience:  audience,
-		Resources: resources,
-	}
-
-	if err = s.store.CreateRefreshToken(ctx, refresh); err != nil {
-		return nil, platformerrors.Wrap(err, "storing refresh token")
-	}
-
-	s.tokensIssued.Add(ctx, 1)
-
-	return &TokenResponse{
-		AccessToken:  accessValue,
-		TokenType:    TokenTypeBearer,
-		ExpiresIn:    int64(s.accessTTL.Seconds()),
-		RefreshToken: refreshValue,
-		Scope:        joinScopes(scopes),
+	return &tokenPair{
+		access: &AccessToken{
+			IssuedAt:  now,
+			ExpiresAt: accessExpiry,
+			Hash:      accessHash,
+			ClientID:  spec.clientID,
+			FamilyID:  spec.familyID,
+			Subject:   spec.subject,
+			Scopes:    spec.accessScopes,
+			Audience:  spec.audience,
+		},
+		refresh: &RefreshToken{
+			IssuedAt:       now,
+			ExpiresAt:      refreshExpiry,
+			FamilyIssuedAt: spec.familyStarted,
+			Hash:           refreshHash,
+			ClientID:       spec.clientID,
+			FamilyID:       spec.familyID,
+			Subject:        spec.subject,
+			Scopes:         spec.refreshScopes,
+			Audience:       spec.audience,
+			Resources:      spec.resources,
+		},
+		response: &TokenResponse{
+			AccessToken:  accessValue,
+			TokenType:    TokenTypeBearer,
+			ExpiresIn:    int64(accessExpiry.Sub(now).Seconds()),
+			RefreshToken: refreshValue,
+			Scope:        joinScopes(spec.accessScopes),
+		},
 	}, nil
+}
+
+// revocationDeadline is how long the store has to remember that a family was
+// revoked: until the last token the family could hold has expired.
+//
+// Under WithMaxSessionLifetime that is the family's start plus the bound,
+// because mintTokenPair cuts every token short at it. Without one it is a
+// refresh lifetime from now, which is the longest any token minted up to this
+// instant can last.
+func (s *Server) revocationDeadline(familyStarted time.Time) time.Time {
+	if s.maxSessionLifetime > 0 && !familyStarted.IsZero() {
+		return familyStarted.Add(s.maxSessionLifetime)
+	}
+
+	return s.now().Add(s.refreshTTL)
+}
+
+// minTime returns the earlier of two instants.
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+
+	return a
 }
 
 // TokenResponse is the RFC 6749 §5.1 successful token response.

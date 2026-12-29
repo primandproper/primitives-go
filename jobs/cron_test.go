@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/jobs"
+	"github.com/primandproper/primitives-go/v3/jobs"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -275,6 +275,16 @@ func TestCronIn(T *testing.T) {
 		must.NoError(t, err)
 
 		test.EqOp(t, time.Date(2026, 3, 8, 3, 0, 0, 0, loc), schedule.Next(from).In(loc))
+	})
+
+	T.Run("a delay counts from the epoch, so replicas agree on it", func(t *testing.T) {
+		t.Parallel()
+
+		schedule := jobs.MustCron("@every 30m")
+
+		for _, offset := range []time.Duration{0, time.Second, 29*time.Minute + 59*time.Second + time.Nanosecond} {
+			test.EqOp(t, from.Add(30*time.Minute), schedule.Next(from.Add(offset)))
+		}
 	})
 
 	T.Run("a delay has no zone to be read in", func(t *testing.T) {

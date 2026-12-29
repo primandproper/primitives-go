@@ -5,10 +5,11 @@
 // environment variables onto it through caarlos0/env's struct tags. That makes
 // the set of variables a process actually reads a real, finite, derivable
 // thing: it is every `env:` tag reachable from a loadable configuration struct,
-// with the `envPrefix:` tags along the way concatenated in front of it. Nothing
-// at runtime knows that set. A variable whose name is one underscore off the
-// tag is not read, the file value stands, and the service comes up healthy with
-// the wrong configuration — there is no layer at which the typo is an error.
+// with the `envPrefix:` tags along the way concatenated in front of it. Unless
+// the loader is given config.WithStrict, nothing at runtime checks that set. A
+// variable whose name is one underscore off the tag is not read, the file value
+// stands, and the service comes up healthy with the wrong configuration — there
+// is no layer at which the typo is an error.
 //
 // This package answers what the set is. Collect returns it as data; Generate
 // writes a constant per variable, so a deployment manifest can be built from
@@ -22,6 +23,7 @@
 //		Prefix:       "EXAMPLE_",
 //		UnionKey:     "internal/config.configurations",
 //		Dependencies: []string{"github.com/primandproper/platform-go"},
+//		Defaults:     []any{config.APIServiceConfig{}},
 //		OutputPath:   "internal/config/envvars/env_vars.go",
 //	})
 //
@@ -41,6 +43,14 @@
 // dbconfig.Config resolves through the declaring file's imports — so a
 // configuration assembled through an interface, an alias chain this package
 // cannot see, or reflection is not visible here.
+//
+// Defaults are the one exception, because a default can be code. One written
+// in an `envDefault:` tag is in the source and is read from there; one applied
+// by a WithDefaults method — which is how every configuration struct in this
+// module declares its defaults — is only learned by running it. Options.Defaults
+// takes values of the configuration structs from the generator's main package,
+// which can import what it describes, and the generated documentation states
+// what WithDefaults makes of each field.
 //
 // # Completeness by construction
 //

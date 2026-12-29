@@ -4,26 +4,18 @@
 //
 // One of the four pillar config packages, so it has no WithPillars option —
 // observability imports it to build a Pillars.
-//
-// It supplies Pyroscope's upload rate default, which is unusual: defaults
-// normally live with the config they belong to, and this one lives here because
-// pyroscope.Config has no defaults of its own to apply it alongside. Like every
-// default in this module it is applied before validation, so an unset rate is a
-// configured deployment rather than a rejected one.
 package profilingcfg
 
 import (
 	"context"
 	"slices"
-	"time"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/profiling"
-	profilingnoop "github.com/primandproper/primitives-go/v2/observability/profiling/noop"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pprof"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pyroscope"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/profiling"
+	profilingnoop "github.com/primandproper/primitives-go/v3/observability/profiling/noop"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pyroscope"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -56,29 +48,38 @@ type (
 // NewProfilingProvider both read it.
 var providers = []string{"", ProviderNoop, ProviderPyroscope, ProviderPprof}
 
-// defaultPyroscopeUploadRate is how often the agent ships profiles when the
-// operator did not say. It lives here rather than in the pyroscope package
-// because that config has no defaults of its own to apply it alongside.
-const defaultPyroscopeUploadRate = 15 * time.Second
-
-// EnsureDefaults fills in the fields this package supplies a default for.
+// WithDefaults returns a copy of c with the defaults of its selected provider
+// applied. It never modifies c: the selected provider's sub-config is copied
+// before it is defaulted, so nothing is written through a pointer c shares.
 //
-// The upload rate used to be defaulted inside NewProfilingProvider, after the
-// point where a validation call would have run, so pyroscope's own Required
-// rule and the constructor disagreed about whether an unset rate was a
-// configuration or a mistake. Defaults belong before validation, which is what
-// this is for.
-func (c *Config) EnsureDefaults() {
-	if c == nil {
-		return
+// Only the selected provider is defaulted. The unselected sub-configs are left
+// exactly as they were, because validation asks whether they were configured
+// at all, and a default written into one would answer yes on the operator's
+// behalf.
+func (c Config) WithDefaults() Config {
+	switch cfgnorm.Provider(c.Provider) {
+	case ProviderPyroscope:
+		if c.Pyroscope != nil {
+			pyroscopeCfg := c.Pyroscope.WithDefaults()
+			c.Pyroscope = &pyroscopeCfg
+		}
+	case ProviderPprof:
+		// No block at all is a pprof server on the default address and port, which is what
+		// a deployment that named pprof and nothing else is asking for.
+		var pprofCfg pprof.Config
+		if c.Pprof != nil {
+			pprofCfg = *c.Pprof
+		}
+
+		pprofCfg = pprofCfg.WithDefaults()
+		c.Pprof = &pprofCfg
 	}
 
-	if cfgnorm.Provider(c.Provider) == ProviderPyroscope && c.Pyroscope != nil && c.Pyroscope.UploadRate == 0 {
-		c.Pyroscope.UploadRate = defaultPyroscopeUploadRate
-	}
+	return c
 }
 
-// NewProfilingProvider provides a profiling provider based on config.
+// NewProfilingProvider provides a profiling provider based on config. The
+// provider it returns is already running.
 //
 // Each provider is built into a variable and returned only once its error is
 // known to be nil. The provider constructors return their own concrete types,
@@ -90,18 +91,18 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 		return nil, errors.ErrNilInputParameter
 	}
 
-	// EnsureLogger, not the raw option: the logger is optional now, and both
-	// real providers log what they started.
-	logger := logging.EnsureLogger(newOptions(opts).logger)
+	logger := newOptions(opts).logger
 
 	p, err := cfgnorm.SelectProvider(c.Provider, providers, "profiling provider")
 	if err != nil {
 		return nil, err
 	}
 
-	c.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config, and the
+	// sub-configs it points at, are never written to.
+	resolved := c.WithDefaults()
 
-	if err = c.ValidateWithContext(ctx); err != nil {
+	if err = resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating profiling config")
 	}
 
@@ -110,18 +111,15 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 		// Validation requires the block for this provider, so this cannot be
 		// nil. It used to be, and the answer was a noop provider — profiling
 		// silently off for exactly the deployment that asked for it.
-		p, provErr := pyroscope.NewProfilingProvider(ctx, logger, c.ServiceName, c.Pyroscope)
+		p, provErr := pyroscope.NewProfilingProvider(ctx, resolved.Pyroscope, pyroscope.WithLogger(logger), pyroscope.WithServiceName(resolved.ServiceName))
 		if provErr != nil {
 			return nil, provErr
 		}
 
 		return p, nil
 	case ProviderPprof:
-		if c.Pprof == nil {
-			c.Pprof = &pprof.Config{Port: pprof.DefaultPort}
-		}
-
-		p, provErr := pprof.NewProfilingProvider(ctx, logger, c.Pprof)
+		// WithDefaults has supplied the block if the config had none.
+		p, provErr := pprof.NewProfilingProvider(ctx, resolved.Pprof, pprof.WithLogger(logger))
 		if provErr != nil {
 			return nil, provErr
 		}
@@ -136,27 +134,31 @@ func (c *Config) NewProfilingProvider(ctx context.Context, opts ...Option) (prof
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates the config struct.
+// ValidateWithContext validates the config struct with its defaults applied.
+// The release of unconfigured sub-configs below happens to the copy validation
+// reads; c itself is not rewritten.
 func (c *Config) ValidateWithContext(ctx context.Context) error {
+	resolved := c.WithDefaults()
+
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled
 	// in, so the Nil rules below read "the operator configured this" rather than
 	// "env parsing ran".
-	cfgnorm.ZeroToNil(&c.Pyroscope)
-	cfgnorm.ZeroToNil(&c.Pprof)
+	cfgnorm.ZeroToNil(&resolved.Pyroscope)
+	cfgnorm.ZeroToNil(&resolved.Pprof)
 
-	provider := cfgnorm.Provider(c.Provider)
+	provider := cfgnorm.Provider(resolved.Provider)
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.Provider, validation.By(func(any) error {
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.By(func(any) error {
 			// Checked normalized, matching dispatch: validating the raw string
 			// rejected "Pyroscope" while NewProfilingProvider built it.
 			if !slices.Contains(providers, provider) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "profiling provider %q", c.Provider)
+				return errors.Wrapf(errors.ErrUnknownProvider, "profiling provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&c.Pyroscope, validation.When(provider == ProviderPyroscope, validation.Required).Else(validation.Nil)),
-		validation.Field(&c.Pprof, validation.When(provider == ProviderPyroscope || provider == "", validation.Nil)),
+		validation.Field(&resolved.Pyroscope, validation.When(provider == ProviderPyroscope, validation.Required).Else(validation.Nil)),
+		validation.Field(&resolved.Pprof, validation.When(provider == ProviderPyroscope || provider == "", validation.Nil)),
 	)
 }

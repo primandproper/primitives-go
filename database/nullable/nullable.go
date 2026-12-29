@@ -2,9 +2,16 @@ package nullable
 
 import (
 	"database/sql"
+	"fmt"
+	"math"
 	"strconv"
 	"time"
 )
+
+// outOfRange reports a value the target type cannot hold.
+func outOfRange[T int32 | int64 | uint32](value T, target string) error {
+	return fmt.Errorf("converting %d to %s: %w", value, target, strconv.ErrRange)
+}
 
 func TimeFromNullTime(nt sql.NullTime) time.Time {
 	if nt.Valid {
@@ -109,12 +116,17 @@ func NullInt32FromInt32Pointer(i *int32) sql.NullInt32 {
 	return sql.NullInt32{Int32: *i, Valid: true}
 }
 
-func NullInt32FromUint32Pointer(i *uint32) sql.NullInt32 {
+// NullInt32FromUint32Pointer errors on a value above math.MaxInt32.
+func NullInt32FromUint32Pointer(i *uint32) (sql.NullInt32, error) {
 	if i == nil {
-		return sql.NullInt32{}
+		return sql.NullInt32{}, nil
 	}
 
-	return sql.NullInt32{Int32: int32(*i), Valid: true}
+	if *i > math.MaxInt32 {
+		return sql.NullInt32{}, outOfRange(*i, "int32")
+	}
+
+	return sql.NullInt32{Int32: int32(*i), Valid: true}, nil
 }
 
 func Int32PointerFromNullInt32(i sql.NullInt32) *int32 {
@@ -125,44 +137,59 @@ func Int32PointerFromNullInt32(i sql.NullInt32) *int32 {
 	return nil
 }
 
-func Float32PointerFromNullString(f sql.NullString) *float32 {
-	if f.Valid {
-		if parsedFloat, err := strconv.ParseFloat(f.String, 64); err == nil {
-			return new(float32(parsedFloat))
-		}
+// Float32PointerFromNullString errors on a string that is not a number or does not
+// fit a float32.
+func Float32PointerFromNullString(f sql.NullString) (*float32, error) {
+	if !f.Valid {
+		return nil, nil //nolint:nilnil // a NULL converts to a nil pointer, which is a value and not a failure
 	}
 
-	return nil
+	parsedFloat, err := Float32FromString(f.String)
+	if err != nil {
+		return nil, err
+	}
+
+	return &parsedFloat, nil
 }
 
-func Float64PointerFromNullString(f sql.NullString) *float64 {
-	if f.Valid {
-		if parsedFloat, err := strconv.ParseFloat(f.String, 64); err == nil {
-			return &parsedFloat
-		}
+// Float64PointerFromNullString errors on a string that is not a number or does not
+// fit a float64.
+func Float64PointerFromNullString(f sql.NullString) (*float64, error) {
+	if !f.Valid {
+		return nil, nil //nolint:nilnil // a NULL converts to a nil pointer, which is a value and not a failure
 	}
 
-	return nil
+	parsedFloat, err := strconv.ParseFloat(f.String, 64)
+	if err != nil {
+		return nil, fmt.Errorf("parsing float64: %w", err)
+	}
+
+	return &parsedFloat, nil
 }
 
 func StringFromFloat32(f float32) string {
 	return strconv.FormatFloat(float64(f), 'f', -1, 32)
 }
 
-func Float32FromString(s string) float32 {
-	if parsedFloat, err := strconv.ParseFloat(s, 64); err == nil {
-		return float32(parsedFloat)
+// Float32FromString errors on a string that is not a number or does not fit a
+// float32.
+func Float32FromString(s string) (float32, error) {
+	parsedFloat, err := strconv.ParseFloat(s, 32)
+	if err != nil {
+		return 0, fmt.Errorf("parsing float32: %w", err)
 	}
 
-	return 0
+	return float32(parsedFloat), nil
 }
 
-func Float32FromNullString(s sql.NullString) float32 {
+// Float32FromNullString is 0 for a NULL, and otherwise errors as Float32FromString
+// does.
+func Float32FromNullString(s sql.NullString) (float32, error) {
 	if s.Valid {
 		return Float32FromString(s.String)
 	}
 
-	return 0
+	return 0, nil
 }
 
 func NullStringFromFloat32Pointer(f *float32) sql.NullString {
@@ -197,26 +224,41 @@ func NullInt64FromUint32Pointer(f *uint32) sql.NullInt64 {
 	return sql.NullInt64{Int64: int64(*f), Valid: true}
 }
 
-func Uint16PointerFromNullInt32(f sql.NullInt32) *uint16 {
-	if f.Valid {
-		return new(uint16(f.Int32))
+// Uint16PointerFromNullInt32 errors on a value that is negative or above math.MaxUint16.
+func Uint16PointerFromNullInt32(f sql.NullInt32) (*uint16, error) {
+	if !f.Valid {
+		return nil, nil //nolint:nilnil // a NULL converts to a nil pointer, which is a value and not a failure
 	}
 
-	return nil
+	if f.Int32 < 0 || f.Int32 > math.MaxUint16 {
+		return nil, outOfRange(f.Int32, "uint16")
+	}
+
+	return new(uint16(f.Int32)), nil
 }
 
-func Uint32PointerFromNullInt32(f sql.NullInt32) *uint32 {
-	if f.Valid {
-		return new(uint32(f.Int32))
+// Uint32PointerFromNullInt32 errors on a negative value.
+func Uint32PointerFromNullInt32(f sql.NullInt32) (*uint32, error) {
+	if !f.Valid {
+		return nil, nil //nolint:nilnil // a NULL converts to a nil pointer, which is a value and not a failure
 	}
 
-	return nil
+	if f.Int32 < 0 {
+		return nil, outOfRange(f.Int32, "uint32")
+	}
+
+	return new(uint32(f.Int32)), nil
 }
 
-func Uint32PointerFromNullInt64(f sql.NullInt64) *uint32 {
-	if f.Valid {
-		return new(uint32(f.Int64))
+// Uint32PointerFromNullInt64 errors on a value that is negative or above math.MaxUint32.
+func Uint32PointerFromNullInt64(f sql.NullInt64) (*uint32, error) {
+	if !f.Valid {
+		return nil, nil //nolint:nilnil // a NULL converts to a nil pointer, which is a value and not a failure
 	}
 
-	return nil
+	if f.Int64 < 0 || f.Int64 > math.MaxUint32 {
+		return nil, outOfRange(f.Int64, "uint32")
+	}
+
+	return new(uint32(f.Int64)), nil
 }

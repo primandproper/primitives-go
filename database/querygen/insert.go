@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrDegenerateInsert indicates an insert that is not one, in either of the two

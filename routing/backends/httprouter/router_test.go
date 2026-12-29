@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 )
@@ -62,127 +62,6 @@ func TestBackend_HandleAndPathValue(T *testing.T) {
 		b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/only-get", http.NoBody))
 
 		test.EqOp(t, http.StatusMethodNotAllowed, rec.Code)
-	})
-}
-
-// TestBackend_EscapedPathDispatchLeavesTheMissPathAlone covers the half of
-// escapedPathDispatch that is easy to break: when the escaped path matches
-// nothing, httprouter must still see the request exactly as it always did, so
-// its trailing-slash redirect, 405, and OPTIONS handling — which the shared
-// middleware stack deliberately leaves to it — keep working.
-func TestBackend_EscapedPathDispatchLeavesTheMissPathAlone(T *testing.T) {
-	T.Parallel()
-
-	serve := func(t *testing.T, method, target string) *httptest.ResponseRecorder {
-		t.Helper()
-
-		b := newTestBackend(t, &Config{ServiceName: t.Name()})
-		b.Handle(http.MethodGet, "/things/{slug}", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		}))
-
-		rec := httptest.NewRecorder()
-		b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, target, http.NoBody))
-
-		return rec
-	}
-
-	cases := []struct {
-		name     string
-		method   string
-		target   string
-		location string
-		expected int
-	}{
-		{
-			name: "trailing slash still redirects", method: http.MethodGet, target: "/things/plain/",
-			expected: http.StatusMovedPermanently, location: "/things/plain",
-		},
-		{
-			// The redirect is built from the request httprouter was given, which
-			// escapedPathDispatch never touched, so the Location is escaped once
-			// and not twice.
-			name: "trailing slash still redirects on an escaped path", method: http.MethodGet, target: "/things/a%2Fb/",
-			expected: http.StatusMovedPermanently, location: "/things/a%2Fb",
-		},
-		{name: "wrong verb is still a 405", method: http.MethodPost, target: "/things/plain", expected: http.StatusMethodNotAllowed},
-		{name: "wrong verb is still a 405 on an escaped path", method: http.MethodPost, target: "/things/a%2Fb", expected: http.StatusMethodNotAllowed},
-		{name: "an unregistered path is still a 404", method: http.MethodGet, target: "/nope/a%2Fb", expected: http.StatusNotFound},
-	}
-
-	for _, tc := range cases {
-		T.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			rec := serve(t, tc.method, tc.target)
-
-			test.EqOp(t, tc.expected, rec.Code)
-			if tc.location != "" {
-				test.EqOp(t, tc.location, rec.Header().Get("Location"))
-			}
-		})
-	}
-}
-
-// A Location beginning with two slashes is protocol-relative: the browser reads
-// what follows as a host and leaves the origin. Every redirect this backend
-// emits is to the caller's own path, so none of them may be spellable that way.
-func TestBackend_LeadingSlashesCannotRedirectOffOrigin(T *testing.T) {
-	T.Parallel()
-
-	serve := func(t *testing.T, pattern, target string) *httptest.ResponseRecorder {
-		t.Helper()
-
-		b := newTestBackend(t, &Config{ServiceName: t.Name()})
-		b.Handle(http.MethodGet, pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		}))
-
-		rec := httptest.NewRecorder()
-		b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
-
-		return rec
-	}
-
-	// Two segments so httprouter's own trailing-slash redirect is the one that
-	// would have answered: it never reaches redirectTrailingSlash, because
-	// nothing in the path needed escaping.
-	for _, tc := range []struct {
-		name     string
-		target   string
-		location string
-	}{
-		{name: "two leading slashes", target: "//evil.example/", location: "/evil.example/"},
-		{name: "three leading slashes", target: "///evil.example/", location: "/evil.example/"},
-		{name: "an escape further along", target: "//evil.example/a%2Fb/", location: "/evil.example/a%2Fb/"},
-		{name: "a query string is carried", target: "//evil.example?x=1", location: "/evil.example?x=1"},
-	} {
-		T.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			rec := serve(t, "/{a}/{b}", tc.target)
-
-			test.EqOp(t, http.StatusMovedPermanently, rec.Code)
-			test.EqOp(t, tc.location, rec.Header().Get("Location"))
-		})
-	}
-
-	// A backslash is escaped by EscapedPath, so "/\evil.example" cannot
-	// become the "/\host" form some browsers also read as protocol-relative.
-	T.Run("a leading backslash is escaped rather than collapsed", func(t *testing.T) {
-		t.Parallel()
-
-		rec := serve(t, "/{a}", `/\evil.example/`)
-
-		test.EqOp(t, http.StatusMovedPermanently, rec.Code)
-		test.EqOp(t, "/%5Cevil.example", rec.Header().Get("Location"))
-	})
-
-	T.Run("an ordinary path is untouched", func(t *testing.T) {
-		t.Parallel()
-
-		test.EqOp(t, http.StatusNoContent, serve(t, "/{a}/{b}", "/a/b").Code)
-		test.EqOp(t, "/a/b", serve(t, "/{a}/{b}", "/a/b/").Header().Get("Location"))
 	})
 }
 

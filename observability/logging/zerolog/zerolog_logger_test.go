@@ -3,11 +3,12 @@ package zerolog
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/rs/zerolog"
 	"github.com/shoenig/test"
@@ -21,31 +22,31 @@ func Test_buildZerologger(T *testing.T) {
 	T.Run("with debug level", func(t *testing.T) {
 		t.Parallel()
 
-		test.NotNil(t, buildZerologger(logging.DebugLevel))
+		test.NotNil(t, buildZerologger(logging.DebugLevel, io.Discard))
 	})
 
 	T.Run("with info level", func(t *testing.T) {
 		t.Parallel()
 
-		test.NotNil(t, buildZerologger(logging.InfoLevel))
+		test.NotNil(t, buildZerologger(logging.InfoLevel, io.Discard))
 	})
 
 	T.Run("with warn level", func(t *testing.T) {
 		t.Parallel()
 
-		test.NotNil(t, buildZerologger(logging.WarnLevel))
+		test.NotNil(t, buildZerologger(logging.WarnLevel, io.Discard))
 	})
 
 	T.Run("with error level", func(t *testing.T) {
 		t.Parallel()
 
-		test.NotNil(t, buildZerologger(logging.ErrorLevel))
+		test.NotNil(t, buildZerologger(logging.ErrorLevel, io.Discard))
 	})
 
 	T.Run("with nil level", func(t *testing.T) {
 		t.Parallel()
 
-		test.NotNil(t, buildZerologger(""))
+		test.NotNil(t, buildZerologger("", io.Discard))
 	})
 }
 
@@ -68,28 +69,6 @@ func Test_zerologLogger_WithName(T *testing.T) {
 		l := NewZerologLogger(logging.DebugLevel)
 
 		test.NotNil(t, l.WithName(t.Name()))
-	})
-}
-
-func Test_zerologLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("standard", func(t *testing.T) {
-		t.Parallel()
-
-		l := NewZerologLogger(logging.DebugLevel)
-
-		l.SetRequestIDFunc(func(*http.Request) string {
-			return ""
-		})
-	})
-
-	T.Run("with nil function", func(t *testing.T) {
-		t.Parallel()
-
-		l := NewZerologLogger(logging.DebugLevel)
-
-		l.SetRequestIDFunc(nil)
 	})
 }
 
@@ -148,7 +127,7 @@ func Test_zerologLogger_warnLevelThreshold(T *testing.T) {
 		t.Parallel()
 
 		var buf bytes.Buffer
-		l := &Logger{logger: buildZerologger(logging.WarnLevel).Output(&buf)}
+		l := &Logger{logger: buildZerologger(logging.WarnLevel, io.Discard).Output(&buf)}
 
 		l.Debug("debug line")
 		l.Info("info line")
@@ -292,26 +271,5 @@ func Test_zerologLogger_WithResponse(T *testing.T) {
 		l := NewZerologLogger(logging.DebugLevel)
 
 		test.NotNil(t, l.WithResponse(nil))
-	})
-}
-
-func Test_zerologLogger_requestIDFuncSurvivesDerivation(T *testing.T) {
-	T.Parallel()
-
-	T.Run("WithName-derived logger still emits the request ID", func(t *testing.T) {
-		t.Parallel()
-
-		var buf bytes.Buffer
-		root := &Logger{logger: zerolog.New(&buf)}
-		root.SetRequestIDFunc(func(*http.Request) string { return "req-123" })
-
-		u, err := url.ParseRequestURI("https://example.com/path?things=stuff")
-		must.NoError(t, err)
-
-		root.WithName(t.Name()).
-			WithRequest(&http.Request{Method: http.MethodGet, URL: u}).
-			Info("hello")
-
-		test.StrContains(t, buf.String(), "req-123")
 	})
 }

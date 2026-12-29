@@ -3,11 +3,12 @@ package algolia
 import (
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	algolia "github.com/algolia/algoliasearch-client-go/v3/algolia/search"
 )
@@ -47,13 +48,13 @@ func NewIndexManager[T any](
 
 	clientConfig := algolia.Configuration{
 		AppID:  cfg.AppID,
-		APIKey: cfg.APIKey,
+		APIKey: cfg.APIKey.Reveal(),
 	}
 	// Honor a configured timeout for both read and write operations; leave the
 	// SDK's own defaults in place when unset.
 	if cfg.Timeout > 0 {
-		clientConfig.ReadTimeout = cfg.Timeout
-		clientConfig.WriteTimeout = cfg.Timeout
+		clientConfig.ReadTimeout = cfg.Timeout.Duration()
+		clientConfig.WriteTimeout = cfg.Timeout.Duration()
 	}
 
 	instruments, err := textsearch.NewInstruments(serviceName, indexName, o.metricsProvider)
@@ -65,7 +66,7 @@ func NewIndexManager[T any](
 		o11y: observability.NewObserverWithValues(fmt.Sprintf("search_%s", indexName), o.logger, o.tracerProvider,
 			map[string]any{keys.IndexNameKey: indexName}),
 		client:         algolia.NewClientWithConfig(clientConfig).InitIndex(indexName),
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 		instruments:    instruments,
 	}
 

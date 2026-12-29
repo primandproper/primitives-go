@@ -18,12 +18,12 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/async/ably"
-	"github.com/primandproper/primitives-go/v2/notifications/async/pusher"
-	asyncsse "github.com/primandproper/primitives-go/v2/notifications/async/sse"
-	asyncws "github.com/primandproper/primitives-go/v2/notifications/async/websocket"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/async/ably"
+	"github.com/primandproper/primitives-go/v3/notifications/async/pusher"
+	asyncsse "github.com/primandproper/primitives-go/v3/notifications/async/sse"
+	asyncws "github.com/primandproper/primitives-go/v3/notifications/async/websocket"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )

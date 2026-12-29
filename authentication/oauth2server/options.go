@@ -3,11 +3,11 @@ package oauth2server
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
 )
 
 // The four lifetimes, and why they are these numbers.
@@ -65,7 +65,9 @@ type (
 		metricsProvider metrics.Provider
 
 		subjectResolver     SubjectResolver
+		clientTrust         ClientTrust
 		loginRenderer       LoginRenderer
+		consentRenderer     ConsentRenderer
 		registrationPolicy  RegistrationPolicy
 		registrationLimiter routing.Middleware
 		revocationObserver  RevocationObserver
@@ -80,6 +82,8 @@ type (
 		refreshTTL      time.Duration
 		registrationTTL time.Duration
 
+		maxSessionLifetime time.Duration
+
 		detectRefreshReuse  bool
 		dynamicRegistration bool
 	}
@@ -89,7 +93,9 @@ type (
 func newServerOptions(opts []Option) *serverOptions {
 	o := &serverOptions{
 		clock:               clock.NewClock(),
+		clientTrust:         DefaultClientTrust,
 		loginRenderer:       DefaultLoginRenderer,
+		consentRenderer:     DefaultConsentRenderer,
 		registrationPolicy:  DefaultRegistrationPolicy,
 		codeTTL:             DefaultAuthorizationCodeTTL,
 		accessTTL:           DefaultAccessTokenTTL,
@@ -142,6 +148,26 @@ func WithRefreshTokenTTL(ttl time.Duration) Option {
 		if ttl > 0 {
 			o.refreshTTL = ttl
 		}
+	}
+}
+
+// WithMaxSessionLifetime bounds how long a refresh token family may live from
+// its first issuance, however often it rotates. Zero means no bound, which is
+// the default; a negative value is the same as zero.
+//
+// Without it a family never has to end. Each rotation mints a refresh token
+// with a fresh WithRefreshTokenTTL ahead of it, so a client that keeps
+// refreshing keeps its session forever — and so does whoever stole its token,
+// for as long as they rotate before the victim does.
+//
+// The bound is measured from RefreshToken.FamilyIssuedAt, which the code
+// redemption stamps and every rotation copies forward. A rotation at or past it
+// is refused with invalid_grant, and the tokens minted before it are cut short
+// to end with it, so the session ends when the bound says rather than up to a
+// refresh lifetime later. The client's recovery is a fresh authorization.
+func WithMaxSessionLifetime(d time.Duration) Option {
+	return func(o *serverOptions) {
+		o.maxSessionLifetime = max(0, d)
 	}
 }
 
@@ -211,10 +237,14 @@ func WithServiceDocumentation(url string) Option {
 //
 // Absent — which is the default — /authorize behaves exactly as it always has:
 // a GET renders the form, a POST asks the SubjectAuthenticator. Registered, a
-// GET carrying a session cookie or a bearer token redirects with an
-// authorization code and never draws a page, so a CLI or a first-party
-// application does not have to POST an empty body to a URL whose parameters are
-// all in the query string.
+// GET carrying a session cookie or a bearer token never draws the login form, so
+// a CLI or a first-party application does not have to POST an empty body to a
+// URL whose parameters are all in the query string.
+//
+// What it gets depends on the client. One that WithClientTrust trusts, which by
+// default is any that did not register itself through /register, is redirected
+// with an authorization code. For any other the user is shown a consent page
+// first.
 //
 // It is a separate seam rather than a second mechanism inside
 // SubjectAuthenticator on purpose. Which of "presented a credential" and "typed
@@ -229,6 +259,28 @@ func WithSubjectResolver(resolver SubjectResolver) Option {
 	return func(o *serverOptions) {
 		if resolver != nil {
 			o.subjectResolver = resolver
+		}
+	}
+}
+
+// WithClientTrust replaces the decision about which clients may receive a code
+// for an already-authenticated user without that user approving it. A nil trust
+// leaves DefaultClientTrust in place. It has no effect without a
+// SubjectResolver; see ClientTrust.
+func WithClientTrust(trust ClientTrust) Option {
+	return func(o *serverOptions) {
+		if trust != nil {
+			o.clientTrust = trust
+		}
+	}
+}
+
+// WithConsentRenderer replaces the consent page. A nil renderer leaves the
+// shipped one in place; see DefaultConsentRenderer.
+func WithConsentRenderer(renderer ConsentRenderer) Option {
+	return func(o *serverOptions) {
+		if renderer != nil {
+			o.consentRenderer = renderer
 		}
 	}
 }

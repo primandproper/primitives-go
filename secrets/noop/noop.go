@@ -17,7 +17,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets"
 )
 
 var _ secrets.SecretSource = (*SecretSource)(nil)
@@ -33,6 +33,11 @@ func (n *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 // Close is a no-op.
 func (n *SecretSource) Close() error {
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (n *SecretSource) Shutdown(context.Context) error {
+	return n.Close()
 }
 
 // NewSecretSource returns a SecretSource that reports every secret as absent.

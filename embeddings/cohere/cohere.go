@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/embeddings"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/embeddings"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 )
 
 const (
@@ -60,7 +60,7 @@ func NewEmbedder(ctx context.Context, cfg *Config, opts ...Option) (*Embedder, e
 		return nil, errors.Wrap(err, "validating cohere embeddings config")
 	}
 
-	timeout := cfg.Timeout
+	timeout := cfg.Timeout.Duration()
 	if timeout <= 0 {
 		timeout = embeddings.DefaultRequestTimeout
 	}
@@ -204,7 +204,7 @@ func (e *Embedder) GenerateEmbeddings(ctx context.Context, inputs []*embeddings.
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", e.cfg.APIKey))
+	req.Header.Set("Authorization", "Bearer "+e.cfg.APIKey.Reveal())
 
 	resp, err := e.client.Do(req)
 	if err != nil {

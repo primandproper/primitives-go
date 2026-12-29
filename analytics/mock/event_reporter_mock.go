@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
+	"github.com/primandproper/primitives-go/v3/analytics"
 )
 
 // Ensure, that EventReporterMock does implement analytics.EventReporter.
@@ -23,14 +23,14 @@ var _ analytics.EventReporter = &EventReporterMock{}
 //			AddUserFunc: func(ctx context.Context, userID string, properties map[string]any) error {
 //				panic("mock out the AddUser method")
 //			},
-//			CloseFunc: func(ctx context.Context) error {
-//				panic("mock out the Close method")
-//			},
 //			EventOccurredFunc: func(ctx context.Context, event string, userID string, properties map[string]any) error {
 //				panic("mock out the EventOccurred method")
 //			},
 //			EventOccurredAnonymousFunc: func(ctx context.Context, event string, anonymousID string, properties map[string]any) error {
 //				panic("mock out the EventOccurredAnonymous method")
+//			},
+//			ShutdownFunc: func(ctx context.Context) error {
+//				panic("mock out the Shutdown method")
 //			},
 //		}
 //
@@ -42,14 +42,14 @@ type EventReporterMock struct {
 	// AddUserFunc mocks the AddUser method.
 	AddUserFunc func(ctx context.Context, userID string, properties map[string]any) error
 
-	// CloseFunc mocks the Close method.
-	CloseFunc func(ctx context.Context) error
-
 	// EventOccurredFunc mocks the EventOccurred method.
 	EventOccurredFunc func(ctx context.Context, event string, userID string, properties map[string]any) error
 
 	// EventOccurredAnonymousFunc mocks the EventOccurredAnonymous method.
 	EventOccurredAnonymousFunc func(ctx context.Context, event string, anonymousID string, properties map[string]any) error
+
+	// ShutdownFunc mocks the Shutdown method.
+	ShutdownFunc func(ctx context.Context) error
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -61,11 +61,6 @@ type EventReporterMock struct {
 			UserID string
 			// Properties is the properties argument value.
 			Properties map[string]any
-		}
-		// Close holds details about calls to the Close method.
-		Close []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
 		}
 		// EventOccurred holds details about calls to the EventOccurred method.
 		EventOccurred []struct {
@@ -89,11 +84,16 @@ type EventReporterMock struct {
 			// Properties is the properties argument value.
 			Properties map[string]any
 		}
+		// Shutdown holds details about calls to the Shutdown method.
+		Shutdown []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+		}
 	}
 	lockAddUser                sync.RWMutex
-	lockClose                  sync.RWMutex
 	lockEventOccurred          sync.RWMutex
 	lockEventOccurredAnonymous sync.RWMutex
+	lockShutdown               sync.RWMutex
 }
 
 // AddUser calls AddUserFunc.
@@ -133,38 +133,6 @@ func (mock *EventReporterMock) AddUserCalls() []struct {
 	mock.lockAddUser.RLock()
 	calls = mock.calls.AddUser
 	mock.lockAddUser.RUnlock()
-	return calls
-}
-
-// Close calls CloseFunc.
-func (mock *EventReporterMock) Close(ctx context.Context) error {
-	if mock.CloseFunc == nil {
-		panic("EventReporterMock.CloseFunc: method is nil but EventReporter.Close was just called")
-	}
-	callInfo := struct {
-		Ctx context.Context
-	}{
-		Ctx: ctx,
-	}
-	mock.lockClose.Lock()
-	mock.calls.Close = append(mock.calls.Close, callInfo)
-	mock.lockClose.Unlock()
-	return mock.CloseFunc(ctx)
-}
-
-// CloseCalls gets all the calls that were made to Close.
-// Check the length with:
-//
-//	len(mockedEventReporter.CloseCalls())
-func (mock *EventReporterMock) CloseCalls() []struct {
-	Ctx context.Context
-} {
-	var calls []struct {
-		Ctx context.Context
-	}
-	mock.lockClose.RLock()
-	calls = mock.calls.Close
-	mock.lockClose.RUnlock()
 	return calls
 }
 
@@ -253,5 +221,37 @@ func (mock *EventReporterMock) EventOccurredAnonymousCalls() []struct {
 	mock.lockEventOccurredAnonymous.RLock()
 	calls = mock.calls.EventOccurredAnonymous
 	mock.lockEventOccurredAnonymous.RUnlock()
+	return calls
+}
+
+// Shutdown calls ShutdownFunc.
+func (mock *EventReporterMock) Shutdown(ctx context.Context) error {
+	if mock.ShutdownFunc == nil {
+		panic("EventReporterMock.ShutdownFunc: method is nil but EventReporter.Shutdown was just called")
+	}
+	callInfo := struct {
+		Ctx context.Context
+	}{
+		Ctx: ctx,
+	}
+	mock.lockShutdown.Lock()
+	mock.calls.Shutdown = append(mock.calls.Shutdown, callInfo)
+	mock.lockShutdown.Unlock()
+	return mock.ShutdownFunc(ctx)
+}
+
+// ShutdownCalls gets all the calls that were made to Shutdown.
+// Check the length with:
+//
+//	len(mockedEventReporter.ShutdownCalls())
+func (mock *EventReporterMock) ShutdownCalls() []struct {
+	Ctx context.Context
+} {
+	var calls []struct {
+		Ctx context.Context
+	}
+	mock.lockShutdown.RLock()
+	calls = mock.calls.Shutdown
+	mock.lockShutdown.RUnlock()
 	return calls
 }

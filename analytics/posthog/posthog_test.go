@@ -1,19 +1,27 @@
 package posthog
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
+	"github.com/posthog/posthog-go"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
@@ -40,9 +48,9 @@ func TestNewEventReporter(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{APIKey: t.Name()}
+		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 		must.NotNil(t, collector)
 	})
@@ -52,7 +60,7 @@ func TestNewEventReporter(T *testing.T) {
 
 		cfg := &Config{}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
 		must.Nil(t, collector)
 	})
@@ -95,6 +103,138 @@ func TestNewEventReporter(T *testing.T) {
 		must.Nil(t, collector)
 
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
+	})
+}
+
+func TestNewEventReporter_deliverySettings(T *testing.T) {
+	T.Parallel()
+
+	// build constructs a reporter with the given options and returns the SDK
+	// config it was built from.
+	build := func(t *testing.T, cb circuitbreaking.CircuitBreaker, opts ...Option) (*EventReporter, posthog.Config, error) {
+		t.Helper()
+
+		var (
+			seen     posthog.Config
+			observed bool
+		)
+		opts = append(opts, withSDKConfigObserver(func(c posthog.Config) {
+			seen = c
+			observed = true
+		}))
+
+		r, err := NewEventReporter(t.Name(), cb, opts...)
+		if r != nil {
+			// t.Context() is canceled by the time a cleanup runs.
+			t.Cleanup(func() { test.NoError(t, r.Close(context.WithoutCancel(t.Context()))) })
+		}
+		if err == nil {
+			must.True(t, observed)
+		}
+
+		return r, seen, err
+	}
+
+	T.Run("unset options keep the SDK defaults", func(t *testing.T) {
+		t.Parallel()
+
+		r, seen, err := build(t, cbnoop.NewCircuitBreaker())
+		must.NoError(t, err)
+		must.NotNil(t, r)
+
+		test.EqOp(t, "", seen.Endpoint)
+		test.EqOp(t, time.Duration(0), seen.Interval)
+		test.EqOp(t, 0, seen.BatchSize)
+	})
+
+	T.Run("options reach the SDK config", func(t *testing.T) {
+		t.Parallel()
+
+		r, seen, err := build(t, cbnoop.NewCircuitBreaker(),
+			WithEndpoint("https://eu.posthog.com"),
+			WithFlushInterval(42*time.Second),
+			WithBatchSize(17),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, r)
+
+		test.EqOp(t, "https://eu.posthog.com", seen.Endpoint)
+		test.EqOp(t, 42*time.Second, seen.Interval)
+		test.EqOp(t, 17, seen.BatchSize)
+	})
+
+	T.Run("the delivery callback drives the given circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			SucceededFunc: func() {},
+			FailedFunc:    func() {},
+		}
+
+		r, seen, err := build(t, cb, WithFlushInterval(time.Second), WithBatchSize(1))
+		must.NoError(t, err)
+		must.NotNil(t, r)
+
+		callback, ok := seen.Callback.(*breakerCallback)
+		must.True(t, ok)
+
+		callback.Success(nil)
+		callback.Failure(nil, errors.New("delivery failed"))
+
+		test.SliceLen(t, 1, cb.SucceededCalls())
+		test.SliceLen(t, 1, cb.FailedCalls())
+	})
+
+	for _, interval := range []time.Duration{0, -time.Second} {
+		T.Run(fmt.Sprintf("a flush interval of %s is refused", interval), func(t *testing.T) {
+			t.Parallel()
+
+			r, _, err := build(t, cbnoop.NewCircuitBreaker(), WithFlushInterval(interval))
+			test.ErrorIs(t, err, ErrInvalidFlushInterval)
+			test.Nil(t, r)
+		})
+	}
+
+	for _, size := range []int{0, -1} {
+		T.Run(fmt.Sprintf("a batch size of %d is refused", size), func(t *testing.T) {
+			t.Parallel()
+
+			r, _, err := build(t, cbnoop.NewCircuitBreaker(), WithBatchSize(size))
+			test.ErrorIs(t, err, ErrInvalidBatchSize)
+			test.Nil(t, r)
+		})
+	}
+}
+
+func TestNewEventReporter_deliveryReachesTheBreaker(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a delivered event is a success on the breaker", func(t *testing.T) {
+		t.Parallel()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(ts.Close)
+
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
+		}
+
+		r, err := NewEventReporter(t.Name(), cb,
+			WithEndpoint(ts.URL),
+			WithBatchSize(1),
+			WithFlushInterval(time.Hour),
+		)
+		must.NoError(t, err)
+		must.NotNil(t, r)
+
+		must.NoError(t, r.EventOccurred(t.Context(), "event", "user", nil))
+		// Close is the final flush, and returns once the delivery callbacks have run.
+		must.NoError(t, r.Close(t.Context()))
+
+		test.SliceNotEmpty(t, cb.SucceededCalls())
 	})
 }
 
@@ -160,9 +300,9 @@ func TestPostHogEventReporter_Close(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{APIKey: t.Name()}
+		cfg := &Config{APIKey: config.Secret(t.Name())}
 
-		collector, err := NewEventReporter(cfg.APIKey, cbnoop.NewCircuitBreaker())
+		collector, err := NewEventReporter(cfg.APIKey.Reveal(), cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
 		must.NotNil(t, collector)
 

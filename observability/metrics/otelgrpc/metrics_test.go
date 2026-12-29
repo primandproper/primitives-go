@@ -4,8 +4,9 @@ import (
 	"testing"
 	"time"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -19,7 +20,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			CollectorEndpoint:  "localhost:4317",
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -30,7 +31,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -55,7 +56,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			CollectorEndpoint:  "",
-			CollectionInterval: 30 * time.Second,
+			CollectionInterval: duration.Duration(30 * time.Second),
 		}
 
 		err := cfg.ValidateWithContext(t.Context())
@@ -87,7 +88,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
@@ -106,7 +107,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: true,
 			EnableHostMetrics:    false,
@@ -125,7 +126,7 @@ func TestSetupMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    true,
@@ -147,7 +148,7 @@ func TestNewMetricsProvider(T *testing.T) {
 		ctx := t.Context()
 		logger := loggingnoop.NewLogger()
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", nil)
+		provider, err := NewMetricsProvider(ctx, nil, WithLogger(logger), WithServiceName("test-service"))
 		test.Nil(t, provider)
 		test.Error(t, err)
 		test.ErrorIs(t, err, ErrNilConfig)
@@ -160,13 +161,13 @@ func TestNewMetricsProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		test.NoError(t, err)
 		test.NotNil(t, provider)
 		_, ok := any(provider).(metrics.Provider)
@@ -184,13 +185,13 @@ func TestProviderImpl_MeterProvider(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		meterProvider := provider.MeterProvider()
@@ -220,13 +221,13 @@ func TestProviderImpl_NewFloat64Counter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		counter, err := provider.NewFloat64Counter("test_counter")
@@ -247,13 +248,13 @@ func TestProviderImpl_NewFloat64Gauge(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		gauge, err := provider.NewFloat64Gauge("test_gauge")
@@ -274,13 +275,13 @@ func TestProviderImpl_NewFloat64UpDownCounter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		counter, err := provider.NewFloat64UpDownCounter("test_updown_counter")
@@ -301,13 +302,13 @@ func TestProviderImpl_NewFloat64Histogram(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		histogram, err := provider.NewFloat64Histogram("test_histogram")
@@ -328,13 +329,13 @@ func TestProviderImpl_NewInt64Counter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		counter, err := provider.NewInt64Counter("test_counter")
@@ -355,13 +356,13 @@ func TestProviderImpl_NewInt64Gauge(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		gauge, err := provider.NewInt64Gauge("test_gauge")
@@ -382,13 +383,13 @@ func TestProviderImpl_NewInt64UpDownCounter(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		counter, err := provider.NewInt64UpDownCounter("test_updown_counter")
@@ -409,13 +410,13 @@ func TestProviderImpl_NewInt64Histogram(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "test-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("test-service"))
 		must.NoError(t, err)
 
 		histogram, err := provider.NewInt64Histogram("test_histogram")
@@ -436,13 +437,13 @@ func TestProviderImpl_ServiceNamePrefixing(T *testing.T) {
 		logger := loggingnoop.NewLogger()
 		cfg := &Config{
 			CollectorEndpoint:    "localhost:4317",
-			CollectionInterval:   30 * time.Second,
+			CollectionInterval:   duration.Duration(30 * time.Second),
 			Insecure:             true,
 			EnableRuntimeMetrics: false,
 			EnableHostMetrics:    false,
 		}
 
-		provider, err := NewMetricsProvider(ctx, logger, "my-service", cfg)
+		provider, err := NewMetricsProvider(ctx, cfg, WithLogger(logger), WithServiceName("my-service"))
 		must.NoError(t, err)
 
 		// Test that metrics are created with service name prefix
@@ -453,4 +454,20 @@ func TestProviderImpl_ServiceNamePrefixing(T *testing.T) {
 		// The actual metric name should be "my-service.test_metric" but we can't easily test that
 		// without accessing internal OpenTelemetry state, so we just verify the metric was created
 	})
+}
+
+func TestNewMetricsProvider_WithoutOptions(t *testing.T) {
+	t.Parallel()
+
+	provider, err := NewMetricsProvider(t.Context(), &Config{
+		CollectorEndpoint:  "localhost:4317",
+		CollectionInterval: duration.Duration(30 * time.Second),
+		Insecure:           true,
+	})
+	must.NoError(t, err)
+
+	// An instrument name may not start with a dot, so an absent service name has
+	// to mean no prefix rather than an empty one.
+	_, err = provider.NewInt64Counter("test_metric")
+	test.NoError(t, err)
 }

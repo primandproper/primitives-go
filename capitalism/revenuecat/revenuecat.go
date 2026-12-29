@@ -1,35 +1,33 @@
 package revenuecat
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/capitalism"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
 const (
-	// implementationName scopes this package's spans, logs, and metrics.
+	// implementationName scopes this package's spans, logs, and metrics. It says
+	// payment_manager because that is what the type was called when dashboards
+	// were first built on these names.
 	implementationName = "revenuecat_payment_manager"
 
 	// operationAttrKey tells one instrumented operation from another on this
 	// package's counters and histogram.
 	operationAttrKey = "capitalism.operation"
 
-	// The operations, as they appear in the operation attribute.
-	opHandleWebhook       = "handle_event_webhook"
-	opCreateCustomer      = "create_customer"
-	opCreatePaymentIntent = "create_payment_intent"
-	opCreateSubscription  = "create_subscription"
+	// The operation, as it appears in the operation attribute.
+	opHandleWebhook = "handle_event_webhook"
 
 	// maxWebhookBodyBytes bounds how much of a webhook request body we read.
 	// RevenueCat event payloads are well under this, and it stops a hostile
@@ -38,36 +36,35 @@ const (
 )
 
 var (
-	_ capitalism.PaymentManager = (*PaymentManager)(nil)
+	_ capitalism.WebhookHandler = (*WebhookHandler)(nil)
 
 	// ErrNilConfig indicates a nil config was provided.
 	ErrNilConfig = platformerrors.New("revenuecat config is nil")
 
-	// ErrWebhookSecretNotConfigured indicates a manager built without a signing
+	// ErrWebhookSecretNotConfigured indicates a handler built without a signing
 	// secret. Unlike Stripe's, this one is refused at construction rather than
-	// at the first delivery: there is no outbound half for a secretless manager
+	// at the first delivery: there is no outbound half for a secretless handler
 	// to still serve, so it could do nothing at all.
 	ErrWebhookSecretNotConfigured = platformerrors.New("revenuecat webhook secret not configured; set the webhook secret to receive events")
 
-	// ErrOutboundUnsupported indicates a PaymentManager operation RevenueCat has
-	// no server-side equivalent for.
+	// ErrOutboundUnsupported indicates a capitalism.PaymentManager was asked for
+	// with RevenueCat as the provider, which has no server-side equivalent for any
+	// of its operations.
 	//
-	// It is a named error rather than a zero value and a nil error for the
-	// reason capitalism.ErrPaymentsDisabled exists: an empty customer or
-	// subscription ID is something a caller will happily persist, and the first
-	// sign of trouble is a record pointing at nothing. A deployment that charges
-	// on the web as well as on mobile runs capitalism/stripe alongside this, one
-	// adapter per endpoint.
+	// This package has no such type, so naming it directly does not compile.
+	// capitalismcfg.NewPaymentManager reports this instead, because it picks a
+	// provider from a configured string that nobody compiles. A deployment that
+	// charges on the web as well as on mobile runs capitalism/stripe alongside
+	// this, one adapter per endpoint.
 	ErrOutboundUnsupported = platformerrors.New("revenuecat has no server-side purchase API; store purchases are made on the device")
 )
 
 type (
-	// PaymentManager is the RevenueCat capitalism.PaymentManager implementation.
-	// It is exported, and returned by NewPaymentManager, so a caller who has
+	// WebhookHandler is the RevenueCat capitalism.WebhookHandler implementation.
+	// It is exported, and returned by NewWebhookHandler, so a caller who has
 	// chosen RevenueCat can depend on that choice rather than on the interface
-	// every payment processor shares — which here means depending on a manager
-	// that is honest about being inbound-only.
-	PaymentManager struct {
+	// every payment processor shares.
+	WebhookHandler struct {
 		o11y        observability.Observer
 		instruments *metrics.OperationSet
 		verifier    inbound.Verifier
@@ -116,10 +113,16 @@ type (
 		// to zero here and becomes an absent CurrentPeriodEnd.
 		PurchasedAtMS  int64 `json:"purchased_at_ms"`
 		ExpirationAtMS int64 `json:"expiration_at_ms"`
+
+		// GracePeriodExpirationAtMS is when the store's grace period runs out. It
+		// is sent on BILLING_ISSUE only, and is null there when the store has no
+		// grace period to report — always, for a Stripe-billed subscription. Both
+		// absences decode to zero and become a nil GracePeriodEnd.
+		GracePeriodExpirationAtMS int64 `json:"grace_period_expiration_at_ms"`
 	}
 )
 
-// NewPaymentManager builds a RevenueCat-backed PaymentManager.
+// NewWebhookHandler builds a RevenueCat-backed WebhookHandler.
 //
 // cfg.WebhookSecret is required, and is the signing secret from the webhook
 // integration in RevenueCat's dashboard rather than the Authorization header
@@ -130,7 +133,7 @@ type (
 // as a capitalism.Event, so acting on a webhook is something the caller does
 // with a return value on the request's own goroutine, rather than something it
 // registers here.
-func NewPaymentManager(cfg *Config, opts ...Option) (*PaymentManager, error) {
+func NewWebhookHandler(cfg *Config, opts ...Option) (*WebhookHandler, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
@@ -146,12 +149,12 @@ func NewPaymentManager(cfg *Config, opts ...Option) (*PaymentManager, error) {
 		return nil, err
 	}
 
-	verifier, err := inbound.NewRevenueCatVerifier(cfg.WebhookSecret)
+	verifier, err := inbound.NewRevenueCatVerifier(cfg.WebhookSecret.Reveal())
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "building the revenuecat webhook verifier")
 	}
 
-	return &PaymentManager{
+	return &WebhookHandler{
 		o11y:        observability.NewObserver(implementationName, o.logger, o.tracerProvider),
 		instruments: instruments,
 		verifier:    verifier,
@@ -168,13 +171,13 @@ func operationAttrs(operation string) attribute.KeyValue {
 //
 // Verification runs through webhooks/inbound's RevenueCat scheme, so this module
 // has one implementation of the t=…,v1= format — the same one a service that
-// receives RevenueCat webhooks without a PaymentManager gets from
+// receives RevenueCat webhooks without a WebhookHandler gets from
 // inbound.NewRevenueCatVerifier.
 //
 // A delivery that reports a subscription standing comes back with its
 // Subscription populated, its status mapped through this package's table and
-// folded for a trial period or a cancellation that really did end access. A
-// delivery RevenueCat documents as carrying no standing — a test event, a
+// folded for a trial period, a cancellation that really did end access, or one
+// that reports a failed charge. A delivery RevenueCat documents as carrying no standing — a test event, a
 // transfer — comes back with a nil Subscription. An event type this package has
 // never seen comes back with capitalism.SubscriptionStatusUnknown and a log
 // line naming it, because those are three different facts and only the first is
@@ -185,7 +188,7 @@ func operationAttrs(operation string) attribute.KeyValue {
 // service whose handling does anything slow should mount an inbound.Receiver
 // instead, which publishes the delivery and acks; this path exists for handling
 // that is genuinely fast.
-func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Event, err error) {
+func (r *WebhookHandler) HandleEventWebhook(req *http.Request) (_ *capitalism.Event, err error) {
 	ctx, op := r.o11y.Begin(req.Context())
 	defer op.End()
 
@@ -269,6 +272,7 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 		// expiration_at_ms is when it lapses.
 		CurrentPeriodStart: epochMilliseconds(event.PurchasedAtMS),
 		CurrentPeriodEnd:   epochMilliseconds(event.ExpirationAtMS),
+		GracePeriodEnd:     epochMilliseconds(event.GracePeriodExpirationAtMS),
 	}
 
 	op.Set("revenuecat.subscription_id", out.Subscription.ID).
@@ -281,6 +285,10 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 		// The entitlement boundary, which is what a support question about an
 		// account cut off too early or too late is actually asking after.
 		op.Set("capitalism.current_period_end", out.Subscription.CurrentPeriodEnd.Format(time.RFC3339))
+	}
+
+	if out.Subscription.GracePeriodEnd != nil {
+		op.Set("capitalism.grace_period_end", out.Subscription.GracePeriodEnd.Format(time.RFC3339))
 	}
 
 	if !known {
@@ -298,11 +306,15 @@ func (r *PaymentManager) HandleEventWebhook(req *http.Request) (_ *capitalism.Ev
 // subscriptionStatus folds what the event carries beyond its type into the
 // status the type maps to.
 //
-// The two folds are the ones RevenueCat's shape makes necessary and the event
-// type cannot express: a purchase or renewal inside a free trial is Trialing
-// rather than Active, and a cancellation for one of the reasons that really did
-// end access is Canceled rather than the still-entitled Active the type maps to.
-// Both are documented at their tables.
+// The folds are the ones RevenueCat's shape makes necessary and the event type
+// cannot express: a purchase or renewal inside a free trial is Trialing rather
+// than Active, and a cancellation for one of the reasons that really did end
+// access is Canceled rather than the still-entitled Active the type maps to.
+//
+// A cancellation for a billing error is PastDue. RevenueCat sends it together
+// with BILLING_ISSUE when a renewal fails, in no guaranteed order, so the two
+// have to land on the same status or the standing would depend on which arrived
+// last.
 func subscriptionStatus(event *webhookEvent) (capitalism.SubscriptionStatus, bool) {
 	status, known := MapSubscriptionStatus(event.Type)
 	if !known {
@@ -310,6 +322,10 @@ func subscriptionStatus(event *webhookEvent) (capitalism.SubscriptionStatus, boo
 	}
 
 	if event.Type == EventTypeCancellation {
+		if event.CancelReason == CancelReasonBillingError {
+			return capitalism.SubscriptionStatusPastDue, true
+		}
+
 		if _, ended := cancellationsThatEndAccess[event.CancelReason]; ended {
 			return capitalism.SubscriptionStatusCanceled, true
 		}
@@ -368,48 +384,4 @@ func epochMilliseconds(milliseconds int64) *time.Time {
 	at := time.UnixMilli(milliseconds).UTC()
 
 	return &at
-}
-
-// CreateCustomer reports ErrOutboundUnsupported.
-//
-// RevenueCat's customers come into existence when its SDK first identifies one
-// on the device, under an app user ID the application chose. There is nothing
-// for a server to create and no provider-assigned ID to return.
-func (r *PaymentManager) CreateCustomer(ctx context.Context, _ *capitalism.CustomerCreationInput) (string, error) {
-	return "", r.unsupported(ctx, opCreateCustomer, "creating customer")
-}
-
-// CreatePaymentIntent reports ErrOutboundUnsupported.
-//
-// A payment intent is a charge this side initiates, and RevenueCat initiates
-// none: the money moves through Apple's and Google's purchase flows, which run
-// in the store's own UI on the device.
-func (r *PaymentManager) CreatePaymentIntent(ctx context.Context, _ *capitalism.PaymentIntentCreationInput) (*capitalism.PaymentIntent, error) {
-	return nil, r.unsupported(ctx, opCreatePaymentIntent, "creating payment intent")
-}
-
-// CreateSubscription reports ErrOutboundUnsupported.
-//
-// A mobile subscription is created by a store purchase the subscriber completes
-// on the device. RevenueCat learns about it and tells this side, which is the
-// direction HandleEventWebhook serves.
-func (r *PaymentManager) CreateSubscription(ctx context.Context, _ *capitalism.SubscriptionCreationInput) (string, error) {
-	return "", r.unsupported(ctx, opCreateSubscription, "creating subscription")
-}
-
-// unsupported records one refused outbound call and returns the error it is
-// refused with.
-//
-// The call is still counted, and counted as a failure, because a deployment
-// calling an operation this provider does not have is a wiring mistake somebody
-// should be able to see on a graph rather than only in a log line.
-func (r *PaymentManager) unsupported(ctx context.Context, operation, description string) error {
-	ctx, op := r.o11y.Begin(ctx)
-	defer op.End()
-
-	attrs := metric.WithAttributes(operationAttrs(operation))
-	r.instruments.Attempt(ctx, attrs)
-	r.instruments.Failed(ctx, attrs)
-
-	return op.Error(ErrOutboundUnsupported, "%s", description)
 }

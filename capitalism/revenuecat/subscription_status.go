@@ -1,7 +1,7 @@
 package revenuecat
 
 import (
-	"github.com/primandproper/primitives-go/v2/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism"
 )
 
 // The event types RevenueCat documents.
@@ -86,8 +86,9 @@ const (
 const (
 	// CancelReasonUnsubscribe is the subscriber switching auto-renew off.
 	CancelReasonUnsubscribe = "UNSUBSCRIBE"
-	// CancelReasonBillingError is the store cancelling after it could not
-	// collect.
+	// CancelReasonBillingError is the store failing to collect a renewal. It is
+	// sent as soon as the failure is detected, alongside BILLING_ISSUE, and is not
+	// the end of access.
 	CancelReasonBillingError = "BILLING_ERROR"
 	// CancelReasonDeveloperInitiated is the developer cancelling.
 	CancelReasonDeveloperInitiated = "DEVELOPER_INITIATED"
@@ -128,7 +129,8 @@ var subscriptionStatuses = map[string]capitalism.SubscriptionStatus{
 	// A cancellation is not the end of access. RevenueCat reports it when
 	// auto-renew is switched off, and the subscriber keeps the period they paid
 	// for until EXPIRATION arrives; cancellationsThatEndAccess names the
-	// reasons that do end it now. Mapping the type straight onto Canceled would
+	// reasons that do end it now, and subscriptionStatus folds a billing error
+	// onto PastDue. Mapping the type straight onto Canceled would
 	// lock out every subscriber the moment they stopped their renewal, for the
 	// remainder of a period they are still entitled to.
 	EventTypeCancellation: capitalism.SubscriptionStatusActive,
@@ -180,8 +182,12 @@ var eventsWithoutSubscription = map[string]struct{}{
 // while treating it as ended locks out a paid-up subscriber and nothing ever
 // arrives to say otherwise. CancelReasonUnknown — the store declining to say
 // why — takes that same benign path.
+//
+// CancelReasonBillingError is deliberately not here. RevenueCat sends that
+// cancellation when it detects the failed charge, not when it gives up on it:
+// the subscriber keeps access through any grace period, and an EXPIRATION says
+// when that ends. subscriptionStatus maps it to PastDue.
 var cancellationsThatEndAccess = map[string]struct{}{
-	CancelReasonBillingError:       {},
 	CancelReasonDeveloperInitiated: {},
 	CancelReasonCustomerSupport:    {},
 }
@@ -206,9 +212,10 @@ var cancellationsThatEndAccess = map[string]struct{}{
 // subscription, and a state carrying the unknown status for one that is about a
 // subscription this package could not place.
 //
-// The two refinements RevenueCat's payload carries beyond the type — a trial
-// period, and a cancellation that really did end access — are applied by
-// HandleEventWebhook on top of this, since neither is knowable from the type.
+// The refinements RevenueCat's payload carries beyond the type — a trial
+// period, a cancellation that really did end access, and one that reports a
+// failed charge — are applied by HandleEventWebhook on top of this, since none
+// is knowable from the type.
 func MapSubscriptionStatus(eventType string) (capitalism.SubscriptionStatus, bool) {
 	mapped, ok := subscriptionStatuses[eventType]
 	if !ok {

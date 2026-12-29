@@ -1,10 +1,12 @@
 package healthcheck
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"time"
+
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures a CheckerRegistry. The zero configuration works: an absent
@@ -16,14 +18,26 @@ import (
 // notices it into a JSON body that only whatever polled the probe ever reads.
 type Option func(*options)
 
+const (
+	// DefaultMinInterval is how long a run's results are served before the
+	// checkers run again, when WithMinInterval does not say otherwise.
+	DefaultMinInterval = time.Second
+
+	// DefaultCheckTimeout bounds each individual check when WithCheckTimeout does
+	// not say otherwise.
+	DefaultCheckTimeout = 5 * time.Second
+)
+
 type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	minInterval     time.Duration
+	checkTimeout    time.Duration
 }
 
 func newOptions(opts []Option) *options {
-	o := &options{}
+	o := &options{minInterval: DefaultMinInterval, checkTimeout: DefaultCheckTimeout}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
@@ -65,4 +79,22 @@ func WithPillars(pillars *observability.Pillars) Option {
 	return func(o *options) {
 		o.logger, o.tracerProvider, o.metricsProvider = pillars.Deps()
 	}
+}
+
+// WithMinInterval sets how long the results of one run are served to later
+// callers before the checkers run again, measured from the end of the run. It is
+// what keeps a flood of anonymous probes from becoming a flood of database pings.
+//
+// Zero runs the checkers for every call that does not overlap another; calls
+// that do overlap share one run whatever the interval. A negative interval is an
+// error from NewRegistry.
+func WithMinInterval(d time.Duration) Option {
+	return func(o *options) { o.minInterval = d }
+}
+
+// WithCheckTimeout sets how long each individual check may take before its
+// component is reported down. A timeout that is not positive is an error from
+// NewRegistry.
+func WithCheckTimeout(d time.Duration) Option {
+	return func(o *options) { o.checkTimeout = d }
 }

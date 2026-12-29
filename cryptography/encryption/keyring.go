@@ -2,11 +2,12 @@ package encryption
 
 import (
 	"context"
+	"strconv"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -14,10 +15,14 @@ import (
 
 const keyringName = "encryption_keyring"
 
-// keyIDAttribute labels the rotation metrics. It is the whole reason key IDs
-// are worth carrying: "how many reads are still landing on the key we retired"
-// is a countable backlog rather than a hope, and it is the signal that says
-// whether a rotation has finished.
+// keyIDAttribute labels the rotation metrics and every operation's span. It is
+// the whole reason key IDs are worth carrying: "how many reads are still landing
+// on the key we retired" is a countable backlog rather than a hope, and it is
+// the signal that says whether a rotation has finished.
+//
+// On a metric it only ever holds the ID of a key in the ring. The ID a
+// ciphertext names is unauthenticated, so labeling a counter with one the ring
+// does not hold would let whoever supplies ciphertexts create time series.
 const keyIDAttribute = "encryption.key.id"
 
 // MaxKeyIDLength bounds a KeyID.
@@ -41,7 +46,7 @@ type (
 
 	// ringEntry is a key's Cipher alongside everything derived from its ID.
 	//
-	// Both derived values are built once per key rather than per operation. A
+	// The derived values are built once per key rather than per operation. A
 	// key ID never changes after construction, so building the attribute set
 	// inline cost more allocations than the encryption it was measuring, and
 	// re-encoding the frame header on every Encrypt did the same.
@@ -51,9 +56,10 @@ type (
 	// NewKeyring rejects both — so the branch was unreachable and existed only
 	// to be forwarded.
 	ringEntry struct {
-		cipher Cipher
-		attrs  metric.MeasurementOption
-		header []byte
+		cipher         Cipher
+		attrs          metric.MeasurementOption
+		telemetryKeyID string
+		header         []byte
 	}
 
 	// Keyring is an EncryptorDecryptor over several keys at once: it encrypts
@@ -121,10 +127,13 @@ func NewKeyring(current KeyID, ringKeys []RingKey, opts ...Option) (*Keyring, er
 			return nil, err
 		}
 
+		escapedID := escapeKeyID(k.ID)
+
 		byID[k.ID] = ringEntry{
-			cipher: k.Cipher,
-			attrs:  metric.WithAttributes(attribute.String(keyIDAttribute, string(k.ID))),
-			header: header,
+			cipher:         k.Cipher,
+			attrs:          metric.WithAttributes(attribute.String(keyIDAttribute, escapedID)),
+			telemetryKeyID: escapedID,
+			header:         header,
 		}
 	}
 
@@ -161,6 +170,18 @@ func NewKeyring(current KeyID, ringKeys []RingKey, opts ...Option) (*Keyring, er
 	}, nil
 }
 
+// escapeKeyID renders a key ID for a span, log or metric attribute, as %q does
+// but without the surrounding quotes. An ordinary ID is unchanged.
+//
+// A KeyID may hold any bytes, and OTLP strings must be valid UTF-8: one that is
+// not fails the export of the whole batch it is in, and a cumulative metric
+// carries it into every batch after that.
+func escapeKeyID(id KeyID) string {
+	quoted := strconv.Quote(string(id))
+
+	return quoted[1 : len(quoted)-1]
+}
+
 // CurrentKeyID reports the key new ciphertexts are written under. A sweep that
 // re-encrypts stale rows needs it to know what "stale" means.
 func (r *Keyring) CurrentKeyID() KeyID {
@@ -182,7 +203,7 @@ func (r *Keyring) Encrypt(ctx context.Context, plaintext, associatedData []byte)
 	ctx, op := r.o11y.Begin(ctx, observability.WithValue(keys.LengthKey, len(plaintext)))
 	defer op.End()
 
-	op.Set(keyIDAttribute, string(r.currentID))
+	op.Set(keyIDAttribute, r.current.telemetryKeyID)
 
 	header := r.current.header
 
@@ -214,16 +235,17 @@ func (r *Keyring) Decrypt(ctx context.Context, ciphertext, associatedData []byte
 		return nil, op.Error(err, "decoding ciphertext header")
 	}
 
-	op.Set(keyIDAttribute, string(keyID))
-
 	entry, ok := r.byID[keyID]
 	if !ok {
-		// Built inline rather than precomputed: an unknown key ID is by
-		// definition not one of the ring's, and it is an error path.
-		r.unknownKeyCount.Add(ctx, 1, metric.WithAttributes(attribute.String(keyIDAttribute, string(keyID))))
+		// The span and the error say which ID it was. The counter does not: the
+		// ID is unauthenticated, so it is whatever the sender chose.
+		op.Set(keyIDAttribute, escapeKeyID(keyID))
+		r.unknownKeyCount.Add(ctx, 1)
 
 		return nil, op.Error(errors.Wrapf(ErrUnknownKeyID, "key %q", keyID), "resolving ciphertext key")
 	}
+
+	op.Set(keyIDAttribute, entry.telemetryKeyID)
 
 	plaintext, err := entry.cipher.Open(ctx, body, bindHeader(header, associatedData))
 	if err != nil {

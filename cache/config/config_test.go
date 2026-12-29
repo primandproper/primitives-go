@@ -1,17 +1,25 @@
 package cachecfg
 
 import (
+	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/cache/memory"
-	"github.com/primandproper/primitives-go/v2/cache/redis"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/cache/memory"
+	"github.com/primandproper/primitives-go/v3/cache/redis"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/pointer"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -368,5 +376,154 @@ func TestNewCache_nilInterfaceOnError(T *testing.T) {
 		})
 		must.Error(t, err)
 		test.True(t, c == nil, test.Sprintf("expected a nil cache.Cache, got a non-nil interface holding %T", c))
+	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderMemory}.WithDefaults()
+
+		test.EqOp(t, DefaultEvictionPolicy, cfg.EvictionPolicy)
+		must.NotNil(t, cfg.Expiry)
+		test.EqOp(t, DefaultExpiry, cfg.Expiry.Duration())
+		must.NotNil(t, cfg.JanitorInterval)
+		test.EqOp(t, DefaultJanitorInterval, cfg.JanitorInterval.Duration())
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("keeps an explicit zero", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Provider:        ProviderMemory,
+			Expiry:          pointer.To(config.Duration(0)),
+			JanitorInterval: pointer.To(config.Duration(0)),
+		}.WithDefaults()
+
+		test.EqOp(t, time.Duration(0), cfg.Expiry.Duration())
+		test.EqOp(t, time.Duration(0), cfg.JanitorInterval.Duration())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderMemory}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderMemory}, cfg)
+	})
+}
+
+// The defaults used to be struct tags, so they held only for a config read
+// from the environment. These are the two hand-built configs that broke.
+func TestNewCache_HandBuilt(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a bounded memory cache naming no eviction policy", func(t *testing.T) {
+		t.Parallel()
+
+		c, err := NewCache[example](t.Context(), &Config{Provider: ProviderMemory, MaxEntries: 10})
+		must.NoError(t, err)
+		test.NotNil(t, c)
+	})
+
+	T.Run("a memory cache gets the documented expiry and sweep", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderMemory}
+
+		c, err := NewCache[example](t.Context(), cfg)
+		must.NoError(t, err)
+		test.NotNil(t, c)
+
+		// The constructor defaulted a copy; the caller's config is as written.
+		test.Eq(t, &Config{Provider: ProviderMemory}, cfg)
+	})
+}
+
+func TestNewCache_ConcurrentOnOneConfig(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Provider:   ProviderMemory,
+		MaxEntries: 10,
+	}
+
+	const builders = 8
+
+	var wg sync.WaitGroup
+	errs := make(chan error, builders)
+
+	for range builders {
+		wg.Go(func() {
+			_, err := NewCache[example](t.Context(), cfg)
+			errs <- err
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		test.NoError(t, err)
+	}
+
+	test.Eq(t, &Config{Provider: ProviderMemory, MaxEntries: 10}, cfg)
+}
+
+// atomicCounter is a metrics.Int64Counter a test can read back.
+type atomicCounter struct{ total atomic.Int64 }
+
+func (c *atomicCounter) Add(_ context.Context, incr int64, _ ...metric.AddOption) { c.total.Add(incr) }
+
+// TestNewCache_JanitorLifetime observes the sweep through the eviction counter
+// and never reads the cache, since a read evicts what it finds expired and would
+// pass with no janitor at all.
+func TestNewCache_JanitorLifetime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		evictions := &atomicCounter{}
+		noop := metricsnoop.NewMetricsProvider()
+		mp := &metricsmock.ProviderMock{
+			NewInt64CounterFunc: func(name string, opts ...metric.Int64CounterOption) (metrics.Int64Counter, error) {
+				if name == "in_memory_cache_cache_evictions" {
+					return evictions, nil
+				}
+
+				return noop.NewInt64Counter(name, opts...)
+			},
+			NewFloat64HistogramFunc: noop.NewFloat64Histogram,
+		}
+
+		buildCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		c, err := NewCache[example](buildCtx, &Config{
+			Provider:        ProviderMemory,
+			Expiry:          pointer.To(config.Duration(time.Minute)),
+			JanitorInterval: pointer.To(config.Duration(time.Second)),
+		}, WithMetricsProvider(mp))
+		must.NoError(t, err)
+
+		// The construction context ending does not end the sweep.
+		cancel()
+		synctest.Wait()
+
+		must.NoError(t, c.Set(t.Context(), "a", &example{}))
+		time.Sleep(2 * time.Minute)
+		test.EqOp(t, int64(1), evictions.total.Load())
+
+		// Close does. The bubble would also fail to exit if it did not.
+		must.NoError(t, c.Close())
+		synctest.Wait()
+
+		must.NoError(t, c.Set(t.Context(), "b", &example{}))
+		time.Sleep(2 * time.Minute)
+		test.EqOp(t, int64(1), evictions.total.Load())
 	})
 }

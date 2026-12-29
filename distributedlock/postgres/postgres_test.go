@@ -4,21 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/distributedlock/distributedlocktest"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/pgtest"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock/distributedlocktest"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"
@@ -49,8 +51,8 @@ func (c *testDBClient) RollbackTransaction(_ context.Context, tx database.SQLQue
 	_ = tx.Rollback()
 }
 
-func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn)
+func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn, opts...)
 }
 
 // runWithContainerBackedPostgres boots a postgres container and hands the suite a
@@ -124,6 +126,19 @@ func newTestLockerWithCB(t *testing.T, client database.Client, cb circuitbreakin
 	return l
 }
 
+// newTrippableBreaker returns a breaker that proceeds until trip is called and
+// refuses everything after.
+func newTrippableBreaker() (cb *circuitbreakingmock.CircuitBreakerMock, trip func()) {
+	var open atomic.Bool
+
+	return &circuitbreakingmock.CircuitBreakerMock{
+		CanProceedFunc:    func() bool { return !open.Load() },
+		CannotProceedFunc: open.Load,
+		SucceededFunc:     func() {},
+		FailedFunc:        func() {},
+	}, func() { open.Store(true) }
+}
+
 // newRecordingLocker builds a Locker with a RecordingObserver swapped in, so a
 // test can both drive it and assert which operations it observed.
 func newRecordingLocker(t *testing.T, client database.Client) (*Locker, *observability.RecordingObserver) {
@@ -194,15 +209,16 @@ func TestLocker_Acquire_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 
 		got, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
 		must.NotNil(t, got)
 		test.EqOp(t, "k", got.Key())
 		test.EqOp(t, time.Minute, got.TTL())
+		test.EqOp(t, uint64(7), got.Token())
 		must.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -264,12 +280,15 @@ func TestLocker_Acquire_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnError(errors.New("query boom"))
 
 		_, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.Error(t, err)
+		// The lock may have been granted before the failure, so the session that
+		// would be holding it must not go back to the pool.
+		test.EqOp(t, 0, client.db.Stats().OpenConnections)
 		must.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -279,9 +298,9 @@ func TestLocker_Acquire_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(false))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(nil))
 
 		_, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
@@ -294,9 +313,9 @@ func TestLocker_Acquire_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l, obs := newRecordingLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 
 		got, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
@@ -333,9 +352,9 @@ func TestLocker_Release_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
@@ -352,9 +371,9 @@ func TestLocker_Release_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		// pg_advisory_unlock returns false: the session did not hold the lock, which
 		// must not be reported as a clean release.
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
@@ -366,29 +385,54 @@ func TestLocker_Release_Unit(T *testing.T) {
 		test.Error(t, h.Release(t.Context()))
 	})
 
-	T.Run("blocked by circuit breaker", func(t *testing.T) {
+	T.Run("an open circuit breaker does not block release", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
-		var cannotProceedCalls int
-		cb := &circuitbreakingmock.CircuitBreakerMock{
-			CannotProceedFunc: func() bool {
-				cannotProceedCalls++
-				return cannotProceedCalls > 1 // first call (Acquire) proceeds, second (Release) is blocked
-			},
-			SucceededFunc: func() {},
-		}
+		cb, trip := newTrippableBreaker()
 		l := newTestLockerWithCB(t, client, cb)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
-		must.ErrorIs(t, h.Release(t.Context()), circuitbreaking.ErrCircuitBroken)
-		must.SliceLen(t, 2, cb.CannotProceedCalls())
-		must.SliceLen(t, 1, cb.SucceededCalls())
+		test.EqOp(t, 1, client.db.Stats().InUse)
+
+		trip()
+		must.NoError(t, h.Release(t.Context()))
+		must.NoError(t, mock.ExpectationsWereMet())
+		test.EqOp(t, 0, client.db.Stats().InUse)
+
+		// Acquire, then the release: both outcomes are reported to the breaker.
+		test.SliceLen(t, 2, cb.SucceededCalls())
+	})
+
+	T.Run("a failed unlock behind an open circuit breaker discards the conn", func(t *testing.T) {
+		t.Parallel()
+		client, mock := buildSqlmockClient(t)
+		t.Cleanup(func() { _ = client.Close() })
+		cb, trip := newTrippableBreaker()
+		l := newTestLockerWithCB(t, client, cb)
+
+		mock.ExpectQuery(`pg_try_advisory_lock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnError(errors.New("unlock boom"))
+
+		h, err := l.Acquire(t.Context(), "k", time.Minute)
+		must.NoError(t, err)
+
+		trip()
+		must.Error(t, h.Release(t.Context()))
+		test.EqOp(t, 0, client.db.Stats().OpenConnections)
+		test.SliceLen(t, 1, cb.FailedCalls())
 	})
 
 	T.Run("double release returns ErrLockNotHeld", func(t *testing.T) {
@@ -397,9 +441,9 @@ func TestLocker_Release_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
@@ -410,30 +454,24 @@ func TestLocker_Release_Unit(T *testing.T) {
 		must.ErrorIs(t, h.Release(t.Context()), distributedlock.ErrLockNotHeld)
 	})
 
-	T.Run("releaseLocked deferred conn close error tolerated", func(t *testing.T) {
+	T.Run("a session closed underneath the lock reports ErrLockNotHeld", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
+		must.NoError(t, l.(*Locker).session.conn.Close())
 
-		// Force the deferred conn.Close inside releaseLocked to fail by closing
-		// the conn here first. The QueryRowContext on the already-closed conn
-		// will also fail (covered by the SQL failure subtest below); the value
-		// of this case is exercising the deferred Close error branch.
-		inner := h.(*lock)
-		must.NoError(t, inner.conn.Close())
-
-		must.Error(t, h.Release(t.Context()))
+		must.ErrorIs(t, h.Release(t.Context()), distributedlock.ErrLockNotHeld)
 	})
 
-	T.Run("releaseLocked SQL failure trips breaker", func(t *testing.T) {
+	T.Run("unlock SQL failure trips breaker", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
@@ -444,9 +482,9 @@ func TestLocker_Release_Unit(T *testing.T) {
 		}
 		l := newTestLockerWithCB(t, client, cb)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnError(errors.New("unlock boom"))
@@ -458,27 +496,27 @@ func TestLocker_Release_Unit(T *testing.T) {
 		must.SliceLen(t, 1, cb.FailedCalls())
 	})
 
-	T.Run("release with canceled ctx fails and discards the conn", func(t *testing.T) {
+	T.Run("a canceled ctx does not stop a release", func(t *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
+			WithArgs(hashLockID(0, "k")).
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
 
-		// An already-canceled ctx makes database/sql return before the unlock touches the
-		// wire — the exact case (C-14) where the session could keep holding the advisory
-		// lock. Release must surface the error; the conn is force-discarded so the lock
-		// isn't leaked back into the pool.
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		must.Error(t, h.Release(ctx))
+		must.NoError(t, h.Release(ctx))
+		must.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 
@@ -491,9 +529,9 @@ func TestLocker_Refresh_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT 1`).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(1))
 
@@ -509,9 +547,9 @@ func TestLocker_Refresh_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
@@ -533,9 +571,9 @@ func TestLocker_Refresh_Unit(T *testing.T) {
 		}
 		l := newTestLockerWithCB(t, client, cb)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 
 		h, err := l.Acquire(t.Context(), "k", time.Minute)
 		must.NoError(t, err)
@@ -550,9 +588,9 @@ func TestLocker_Refresh_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
@@ -569,9 +607,9 @@ func TestLocker_Refresh_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT 1`).
 			WillReturnError(errors.New("conn dead"))
 
@@ -621,9 +659,9 @@ func TestLocker_PingClose_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "a")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "a")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
@@ -640,9 +678,9 @@ func TestLocker_PingClose_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "a")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "a")).
 			WillReturnError(errors.New("unlock boom"))
@@ -681,9 +719,9 @@ func TestLocker_TTLExpiry_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		// Expiry is detected before the SELECT 1 liveness probe, so the handle frees
 		// the advisory lock instead of pinging.
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
@@ -711,9 +749,9 @@ func TestLocker_TTLExpiry_Unit(T *testing.T) {
 		t.Cleanup(func() { _ = client.Close() })
 		l := newTestLocker(t, client)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
+		mock.ExpectQuery(`pg_try_advisory_lock`).
 			WithArgs(hashLockID(0, "k")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
+			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).
 			WithArgs(hashLockID(0, "k")).
 			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
@@ -735,29 +773,31 @@ func TestLocker_Acquire_PoolSaturation_Unit(T *testing.T) {
 		t.Parallel()
 		client, mock := buildSqlmockClient(t)
 		t.Cleanup(func() { _ = client.Close() })
-		// Only one write connection exists; the first held lock pins it for its
-		// whole lifetime, leaving none for the second Acquire.
+		// Only one write connection exists, and the application is using it.
 		client.WriteDB().SetMaxOpenConns(1)
-
-		l, err := NewPostgresLocker(&Config{ConnWaitTimeout: 50 * time.Millisecond}, client, cbnoop.NewCircuitBreaker())
+		busy, err := client.WriteDB().Conn(t.Context())
 		must.NoError(t, err)
 
-		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).
-			WithArgs(hashLockID(0, "a")).
-			WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(true))
-
-		first, err := l.Acquire(t.Context(), "a", time.Minute)
+		l, err := NewPostgresLocker(&Config{ConnWaitTimeout: config.Duration(50 * time.Millisecond)}, client, cbnoop.NewCircuitBreaker())
 		must.NoError(t, err)
-		// first pins the pool's single conn; leave it held for the duration.
-		t.Cleanup(func() { _ = first.Release(context.Background()) })
 
-		// The second acquire cannot reserve a conn. It must fail fast with
-		// ErrLockNotAcquired rather than block indefinitely in Conn().
+		// Acquire cannot reserve a conn. It must fail fast with ErrLockNotAcquired
+		// rather than block indefinitely in Conn().
 		start := time.Now()
-		_, err = l.Acquire(t.Context(), "b", time.Minute)
+		_, err = l.Acquire(t.Context(), "a", time.Minute)
 		must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
 		elapsed := time.Since(start)
 		test.True(t, elapsed < 2*time.Second, test.Sprintf("expected fast failure, took %s", elapsed))
+
+		// Once there is one, every lock fits on it.
+		must.NoError(t, busy.Close())
+		for _, key := range []string{"a", "b"} {
+			mock.ExpectQuery(`pg_try_advisory_lock`).
+				WithArgs(hashLockID(0, key)).
+				WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("7"))
+			_, err = l.Acquire(t.Context(), key, time.Minute)
+			must.NoError(t, err)
+		}
 	})
 }
 
@@ -814,6 +854,38 @@ func TestPostgresLocker_Container(T *testing.T) {
 			_, err = l2.Acquire(ctx, keyA, time.Minute)
 			must.NoError(t, err)
 			_, err = l2.Acquire(ctx, keyB, time.Minute)
+			must.NoError(t, err)
+		})
+
+		T.Run("Release behind an open circuit breaker frees the lock and its conn", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			key := "breaker_open_" + identifiers.New()
+
+			cb, trip := newTrippableBreaker()
+			l := newTestLockerWithCB(t, client, cb)
+			t.Cleanup(func() { _ = l.Close() })
+
+			h, err := l.Acquire(ctx, key, time.Minute)
+			must.NoError(t, err)
+			held := l.(*Locker).session.conn
+
+			// Another session is refused while the lock is held.
+			other := newTestLocker(t, client)
+			t.Cleanup(func() { _ = other.Close() })
+			_, err = other.Acquire(ctx, key, time.Minute)
+			must.ErrorIs(t, err, distributedlock.ErrLockNotAcquired)
+
+			trip()
+			_, err = l.Acquire(ctx, key, time.Minute)
+			must.ErrorIs(t, err, circuitbreaking.ErrCircuitBroken)
+			must.NoError(t, h.Release(ctx))
+
+			// The pool is shared with parallel subtests, so its counts say nothing
+			// about this conn. A conn that was given back reports ErrConnDone.
+			test.ErrorIs(t, held.PingContext(ctx), sql.ErrConnDone)
+
+			_, err = other.Acquire(ctx, key, time.Minute)
 			must.NoError(t, err)
 		})
 	})

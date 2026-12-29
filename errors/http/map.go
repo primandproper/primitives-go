@@ -1,6 +1,8 @@
 package http
 
 import (
+	"context"
+	"errors"
 	"sync"
 )
 
@@ -32,7 +34,8 @@ func RegisterHTTPErrorMapper(m HTTPErrorMapper) {
 }
 
 // ToAPIError maps known sentinel errors to ErrorCode and a safe user-facing message.
-// It tries PlatformMapper first, then each registered domain mapper.
+// It tries PlatformMapper first, then each registered domain mapper, then the
+// context errors.
 // Returns (code, message). Unknown errors fall back to the neutral ErrNothingSpecific and
 // "an error occurred" — never a domain-specific code (e.g. a payment panic must not report "database").
 func ToAPIError(err error) (code ErrorCode, msg string) {
@@ -50,5 +53,23 @@ func ToAPIError(err error) (code ErrorCode, msg string) {
 			return c, m
 		}
 	}
+	if c, m, ok := mapContextError(err); ok {
+		return c, m
+	}
 	return ErrNothingSpecific, "an error occurred"
+}
+
+// mapContextError maps context.Canceled and context.DeadlineExceeded. It runs
+// after every mapper, so that a sentinel joined to a context error answers for
+// itself, whether the sentinel is the platform's or a registered domain's: the
+// more specific of the two is the one that says what to do.
+func mapContextError(err error) (code ErrorCode, msg string, ok bool) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return ErrRequestCanceled, "request canceled", true
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrRequestTimedOut, "request timed out", true
+	default:
+		return "", "", false
+	}
 }

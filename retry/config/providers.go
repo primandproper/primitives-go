@@ -4,13 +4,14 @@ import (
 	"context"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/retry"
-	"github.com/primandproper/primitives-go/v2/retry/noop"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/retry"
+	"github.com/primandproper/primitives-go/v3/retry/noop"
 )
 
 const (
-	// ProviderExponential retries with exponential backoff and optional jitter.
+	// ProviderExponential retries with exponential backoff, jittered unless
+	// Config.Jitter says otherwise.
 	// It is what an unset provider selects, since a retry policy that does not
 	// retry is the surprising answer rather than the default one.
 	ProviderExponential = "exponential"
@@ -35,6 +36,9 @@ func NewPolicy(ctx context.Context, cfg *Config, opts ...Option) (retry.Policy, 
 		return nil, errors.ErrNilInputParameter
 	}
 
+	// Validated with its defaults applied, so the zero Config — documented as
+	// meaningful, and embedded unset in every package that retries — builds the
+	// default exponential policy rather than failing on three blank fields.
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating retry config")
 	}

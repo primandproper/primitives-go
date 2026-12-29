@@ -3,8 +3,8 @@ package httpclient
 import (
 	"net/http"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 )
 
 // rateLimitTransport spends a token from a per-host bucket before each request.
@@ -20,12 +20,16 @@ var _ http.RoundTripper = (*rateLimitTransport)(nil)
 func (t *rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := req.URL.Host
 
-	allowed, err := t.limiter.Allow(req.Context(), host)
+	decision, err := t.limiter.Allow(req.Context(), host)
 	if err != nil {
+		closeRequestBody(req)
+
 		return nil, platformerrors.Wrapf(err, "consulting the rate limiter for host %q", host)
 	}
 
-	if !allowed {
+	if !decision.Allowed {
+		closeRequestBody(req)
+
 		// Counted here rather than left to the limiter's own instruments. Those
 		// know a token was refused; only this transport knows which host and
 		// method it was refused for, and that the refusal cost an HTTP request

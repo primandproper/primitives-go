@@ -1,7 +1,7 @@
 package querygen
 
 import (
-	"github.com/primandproper/primitives-go/v2/filtering"
+	"github.com/primandproper/primitives-go/v3/filtering"
 )
 
 // Direction is which way a keyset walk pages: oldest first, or newest first.

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -19,12 +19,14 @@ var errUnreachable = platformerrors.New("the provider is unreachable")
 // record what they were asked to send.
 type stubAPNs struct {
 	err   error
+	msg   *Message
 	token string
 	calls int
 }
 
-func (s *stubAPNs) Send(_ context.Context, deviceToken, _, _ string, _ *int) error {
+func (s *stubAPNs) Send(_ context.Context, deviceToken string, msg *Message) error {
 	s.calls++
+	s.msg = msg
 	s.token = deviceToken
 
 	return s.err
@@ -32,12 +34,14 @@ func (s *stubAPNs) Send(_ context.Context, deviceToken, _, _ string, _ *int) err
 
 type stubFCM struct {
 	err   error
+	msg   *Message
 	token string
 	calls int
 }
 
-func (s *stubFCM) Send(_ context.Context, deviceToken, _, _ string) error {
+func (s *stubFCM) Send(_ context.Context, deviceToken string, msg *Message) error {
 	s.calls++
+	s.msg = msg
 	s.token = deviceToken
 
 	return s.err
@@ -74,7 +78,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 			nil,
 			WithTokenInvalidator(invalidator))
 
-		err := sender.SendPush(ctx, "iOS", "dead-token", PushMessage{Title: "t", Body: "b"})
+		err := sender.SendPush(ctx, "iOS", "dead-token", &Message{Title: "t", Body: "b"})
 
 		// The send's error comes back either way: the caller asked whether the
 		// push arrived, and it did not.
@@ -96,7 +100,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 			&stubFCM{err: platformerrors.Wrap(ErrTokenInvalid, "fcm: UNREGISTERED")},
 			WithTokenInvalidator(invalidator))
 
-		err := sender.SendPush(ctx, "android", "dead-token", PushMessage{Title: "t", Body: "b"})
+		err := sender.SendPush(ctx, "android", "dead-token", &Message{Title: "t", Body: "b"})
 		test.ErrorIs(t, err, ErrTokenInvalid)
 
 		must.SliceLen(t, 1, invalidator.tokens)
@@ -114,7 +118,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 		sender := NewMultiPlatformPushSender(&stubAPNs{err: errUnreachable}, nil,
 			WithTokenInvalidator(invalidator))
 
-		err := sender.SendPush(ctx, "ios", "live-token", PushMessage{Title: "t", Body: "b"})
+		err := sender.SendPush(ctx, "ios", "live-token", &Message{Title: "t", Body: "b"})
 		test.ErrorIs(t, err, errUnreachable)
 		test.SliceEmpty(t, invalidator.tokens)
 	})
@@ -126,7 +130,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 		apns := &stubAPNs{}
 		sender := NewMultiPlatformPushSender(apns, nil, WithTokenInvalidator(invalidator))
 
-		must.NoError(t, sender.SendPush(ctx, "ios", "live-token", PushMessage{Title: "t", Body: "b"}))
+		must.NoError(t, sender.SendPush(ctx, "ios", "live-token", &Message{Title: "t", Body: "b"}))
 		test.EqOp(t, 1, apns.calls)
 		test.SliceEmpty(t, invalidator.tokens)
 	})
@@ -139,7 +143,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 		sender := NewMultiPlatformPushSender(
 			&stubAPNs{err: platformerrors.Wrap(ErrTokenInvalid, "apns: BadDeviceToken")}, nil)
 
-		err := sender.SendPush(ctx, "ios", "dead-token", PushMessage{Title: "t", Body: "b"})
+		err := sender.SendPush(ctx, "ios", "dead-token", &Message{Title: "t", Body: "b"})
 		test.ErrorIs(t, err, ErrTokenInvalid)
 	})
 
@@ -154,7 +158,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 			&stubAPNs{err: platformerrors.Wrap(ErrTokenInvalid, "apns: Unregistered")}, nil,
 			WithTokenInvalidator(invalidator))
 
-		err := sender.SendPush(ctx, "ios", "dead-token", PushMessage{Title: "t", Body: "b"})
+		err := sender.SendPush(ctx, "ios", "dead-token", &Message{Title: "t", Body: "b"})
 		test.ErrorIs(t, err, ErrTokenInvalid)
 		test.False(t, errors.Is(err, errUnreachable))
 		must.SliceLen(t, 1, invalidator.tokens)
@@ -167,7 +171,7 @@ func TestMultiPlatformPushSender_TokenInvalidation(T *testing.T) {
 		sender := NewMultiPlatformPushSender(nil, nil, WithTokenInvalidator(invalidator))
 
 		test.ErrorIs(t,
-			sender.SendPush(ctx, "ios", "token", PushMessage{Title: "t", Body: "b"}),
+			sender.SendPush(ctx, "ios", "token", &Message{Title: "t", Body: "b"}),
 			ErrPlatformNotSupported)
 		test.SliceEmpty(t, invalidator.tokens)
 	})

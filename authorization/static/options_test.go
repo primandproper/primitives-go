@@ -3,8 +3,8 @@ package static
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/authorization"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

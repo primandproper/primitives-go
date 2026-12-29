@@ -5,7 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -14,8 +15,8 @@ import (
 func validConfig() *Config {
 	return &Config{
 		MaxAttempts:  3,
-		InitialDelay: time.Millisecond,
-		MaxDelay:     10 * time.Millisecond,
+		InitialDelay: config.Duration(time.Millisecond),
+		MaxDelay:     config.Duration(10 * time.Millisecond),
 		Multiplier:   2,
 	}
 }
@@ -38,6 +39,27 @@ func TestNewPolicy(T *testing.T) {
 		}))
 		// Retries rather than running once: the unset provider must not be a noop.
 		test.EqOp(t, 3, attempts)
+	})
+
+	T.Run("zero config builds the default exponential policy", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{}
+
+		policy, err := NewPolicy(t.Context(), cfg)
+		must.NoError(t, err)
+		must.NotNil(t, policy)
+
+		// Built from the defaulted copy, not by defaulting the caller's config.
+		test.EqOp(t, Config{}, *cfg)
+	})
+
+	T.Run("a set but invalid field is an error rather than clamped", func(t *testing.T) {
+		t.Parallel()
+
+		policy, err := NewPolicy(t.Context(), &Config{Multiplier: 0.5})
+		must.Error(t, err)
+		test.Nil(t, policy)
 	})
 
 	T.Run("exponential named explicitly", func(t *testing.T) {

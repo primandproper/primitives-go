@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
 	gokeyring "github.com/zalando/go-keyring"
 )
@@ -181,6 +181,11 @@ func (s *SecretSource) DeleteSecret(ctx context.Context, name string) error {
 func (s *SecretSource) Close() error {
 	s.o11y.Logger().Debug("closing keyring secret source")
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (s *SecretSource) Shutdown(context.Context) error {
+	return s.Close()
 }
 
 // precheck refuses a call the credential store should never see: one with no

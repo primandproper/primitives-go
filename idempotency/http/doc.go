@@ -12,14 +12,17 @@ so the header name is one constant rather than two that can drift.
 		return err
 	}
 
-	mw, err := idempotencyhttp.NewMiddleware(manager,
-		idempotencyhttp.WithPrincipalExtractor(principalFromRequest),
-	)
+	mw, err := idempotencyhttp.NewMiddleware(manager, principalFromRequest)
 	if err != nil {
 		return err
 	}
 
 	routing.Post(router, "/charges", createCharge, routing.WithMiddleware(mw))
+
+principalFromRequest is a func(*http.Request) (string, error) naming the caller.
+It is required, because every principal has its own key space: two users sending
+the same key get two records, and neither can be replayed the other's response.
+An API with one global key space passes idempotency.NoPrincipal instead.
 
 Install it per route. It caps request bodies in order to fingerprint them, and
 a global Router.Use would impose that cap on upload routes that never asked for
@@ -29,7 +32,7 @@ opting in is the only way to be affected.
 Use NewManager rather than idempotency.NewManager directly. The core package
 records every result, which is right for something that knows nothing about
 status codes and wrong here: a 500 recorded once would replay for the whole
-TTL. NewManager applies Recordable, which draws the line at 5xx.
+TTL. NewManager applies Recordable, which refuses a 5xx, and a 499.
 
 # Client
 
@@ -74,20 +77,21 @@ raise the cap if it fires.
 # The fingerprint
 
 Method, path, sorted query, principal, and body hash, so one key cannot answer
-two different requests. The principal comes from WithPrincipalExtractor: there
-is no platform-wide notion of a caller to read from, and without one two users
-sending the same key for the same request would share a record.
+two different requests. What keeps two callers apart is not the fingerprint but
+the record's key, which the principal is part of, so replacing the fingerprint
+cannot merge them.
 
 The body is hashed as raw bytes. A client that re-serializes its JSON between
 attempts changes the fingerprint and is told it reused its key — strict, but
 the safe direction to err in. WithFingerprint is there for callers who would
-rather canonicalize.
+rather canonicalize, and its function is handed the principal as well.
 
 # Recording
 
-Anything short of 5xx is recorded. A 4xx is a stable answer, so replaying it is
+Anything short of 5xx is recorded, except a 499. A 4xx is a stable answer, so replaying it is
 correct and cheaper than running the handler again. A 5xx is not: it usually
-means the work never landed, so the claim is released and the retry runs.
+means the work never landed, so the claim is released and the retry runs. A 499
+means the client went away while the handler ran, and is treated the same way.
 
 The cost is the one hole in the guarantee — a handler that has its effect and
 then fails will repeat that effect on retry. Recording 5xx would trade that

@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"slices"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -21,11 +21,21 @@ type authorizeRequest struct {
 
 	redirectURI   string
 	state         string
-	nonce         string
 	codeChallenge string
 
 	scopes    []string
 	resources []string
+}
+
+// export copies the request into the form the seams are handed, so that nothing
+// a seam does to it reaches the request being answered.
+func (a *authorizeRequest) export() *AuthorizationRequest {
+	return &AuthorizationRequest{
+		Client:      a.client.Clone(),
+		RedirectURI: a.redirectURI,
+		Scopes:      slices.Clone(a.scopes),
+		Resources:   slices.Clone(a.resources),
+	}
 }
 
 // AuthorizeHandler serves GET and POST /authorize.
@@ -34,15 +44,21 @@ type authorizeRequest struct {
 // putting the authorization parameters in the query string on both. The GET
 // renders the login form; the form posts back to the same URL with the same
 // query, so the POST re-derives the client, the redirect URI, the scopes and
-// the PKCE challenge from the same bytes the GET was checked against. Carrying
-// them across in hidden form fields instead would mean the request that issues
-// the code is not the request that was validated.
+// the PKCE challenge from the same bytes the GET was checked against. They are
+// read from the query alone: a body field with the name of a protocol parameter
+// is ignored, so what a page showed the user is what its POST is answered for.
+// The body carries what a page collects — credentials, a consent decision and
+// its token — and nothing else.
+//
+// The headers that stop a page being framed are set here, before any renderer
+// runs, so a replacement LoginRenderer or ConsentRenderer has them too.
 //
 // Where the method stops mattering is the optional SubjectResolver, which is
 // asked on both before either the form or the SubjectAuthenticator. A request
 // that already proves who its resource owner is — a session cookie, a bearer
-// token — redirects with a code whichever verb it arrived on, so a client with
-// nothing to type is not made to POST to say so.
+// token — never meets the login form. If the client is one ClientTrust trusts it
+// redirects with a code whichever verb it arrived on; otherwise the user is
+// shown a consent page, and only their approving POST issues one.
 func (s *Server) AuthorizeHandler() http.Handler {
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		ctx, op := s.o11y.BeginCustom(req.Context(), operationName(endpointAuthorize))
@@ -50,17 +66,26 @@ func (s *Server) AuthorizeHandler() http.Handler {
 
 		s.ops.Attempt(ctx, metric.WithAttributes(attribute.String(endpointKey, endpointAuthorize)))
 
-		if err := req.ParseForm(); err != nil {
-			s.writeAuthorizeFault(res, s.fail(ctx, op, endpointAuthorize,
-				newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest, "malformed request", err)))
+		// RFC 9700 §4.16. Referrer-Policy because the URL of these pages is the
+		// whole authorization request.
+		header := res.Header()
+		header.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "no-referrer")
+
+		if perr := parseForm(res, req); perr != nil {
+			s.writeAuthorizeFault(res, s.fail(ctx, op, endpointAuthorize, perr))
 
 			return
 		}
 
+		query := req.URL.Query()
+		pinAuthorizeParameters(req, query)
+
 		// Everything up to here is answered in the browser, because until the
 		// redirect URI is known to be the client's there is nowhere safe to
 		// send an error to.
-		authorized, perr := s.resolveAuthorizeRequest(ctx, req)
+		authorized, perr := s.resolveAuthorizeRequest(ctx, query)
 		if perr != nil {
 			s.writeAuthorizeFault(res, s.fail(ctx, op, endpointAuthorize, perr))
 
@@ -72,7 +97,7 @@ func (s *Server) AuthorizeHandler() http.Handler {
 		// From here every failure is the client's to hear about, at the URI it
 		// registered, with the state it sent so it can match the answer to its
 		// own pending request.
-		if perr = s.validateAuthorizeRequest(req, authorized); perr != nil {
+		if perr = s.validateAuthorizeRequest(query, authorized); perr != nil {
 			s.redirectError(res, req, authorized, s.fail(ctx, op, endpointAuthorize, perr))
 
 			return
@@ -81,7 +106,7 @@ func (s *Server) AuthorizeHandler() http.Handler {
 		// Consulted before the method is looked at, so a request that already
 		// carries proof of who its owner is never meets a form — and a client
 		// with nothing to type never has to POST an empty body to say so.
-		resolved, perr := s.resolveSubject(ctx, req)
+		resolved, perr := s.resolveSubject(ctx, req, authorized)
 		if perr != nil {
 			s.redirectError(res, req, authorized, s.fail(ctx, op, endpointAuthorize, perr))
 
@@ -89,7 +114,7 @@ func (s *Server) AuthorizeHandler() http.Handler {
 		}
 
 		if resolved != nil {
-			s.issueCode(ctx, op, res, req, authorized, *resolved)
+			s.authorizeResolved(ctx, op, res, req, authorized, *resolved)
 
 			return
 		}
@@ -131,6 +156,26 @@ func (s *Server) AuthorizeHandler() http.Handler {
 	})
 }
 
+// pinAuthorizeParameters makes req.Form agree with the query about every
+// protocol parameter, dropping whatever the body said.
+//
+// This package reads them from the query and does not need it. A
+// SubjectAuthenticator or SubjectResolver is handed the request, though, and one
+// that read client_id off the form could otherwise be told a different client
+// from the one the code is issued to.
+func pinAuthorizeParameters(req *http.Request, query url.Values) {
+	for _, param := range []string{
+		paramClientID, paramRedirectURI, paramResponseType, paramScope, paramState,
+		paramResource, paramCodeChallenge, paramCodeChallengeMethod,
+	} {
+		if values, ok := query[param]; ok {
+			req.Form[param] = slices.Clone(values)
+		} else {
+			delete(req.Form, param)
+		}
+	}
+}
+
 // resolveSubject asks the optional SubjectResolver whether this request
 // already carries proof of who its resource owner is.
 //
@@ -142,12 +187,12 @@ func (s *Server) AuthorizeHandler() http.Handler {
 // construction something that presented a credential rather than something
 // with a field to type in, so the answer to a refused one is the redirect that
 // ends the attempt, not a page it cannot use.
-func (s *Server) resolveSubject(ctx context.Context, req *http.Request) (*Subject, *protocolError) {
+func (s *Server) resolveSubject(ctx context.Context, req *http.Request, authorized *authorizeRequest) (*Subject, *protocolError) {
 	if s.resolver == nil {
 		return nil, nil
 	}
 
-	subject, err := s.resolver.ResolveSubject(ctx, req)
+	subject, err := s.resolver.ResolveSubject(ctx, req, authorized.export())
 	if err != nil {
 		return nil, newProtocolError(http.StatusInternalServerError, ErrorCodeServerError,
 			"could not resolve the resource owner", err)
@@ -174,8 +219,8 @@ func (s *Server) resolveSubject(ctx context.Context, req *http.Request) (*Subjec
 // wrong" to the redirect_uri would be sending it to an address this server has
 // just decided is not the client's — which is the whole attack registered URIs
 // exist to stop.
-func (s *Server) resolveAuthorizeRequest(ctx context.Context, req *http.Request) (*authorizeRequest, *protocolError) {
-	clientID := req.Form.Get(paramClientID)
+func (s *Server) resolveAuthorizeRequest(ctx context.Context, query url.Values) (*authorizeRequest, *protocolError) {
+	clientID := query.Get(paramClientID)
 	if clientID == "" {
 		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest,
 			"client_id is required", platformerrors.ErrEmptyInputParameter)
@@ -192,7 +237,7 @@ func (s *Server) resolveAuthorizeRequest(ctx context.Context, req *http.Request)
 			"could not read the client registration", err)
 	}
 
-	redirectURI := req.Form.Get(paramRedirectURI)
+	redirectURI := query.Get(paramRedirectURI)
 	if redirectURI == "" {
 		// Not defaulted to the single registered URI, even though RFC 6749
 		// permits that when there is exactly one. A client that omits it is a
@@ -202,9 +247,10 @@ func (s *Server) resolveAuthorizeRequest(ctx context.Context, req *http.Request)
 			"redirect_uri is required", platformerrors.ErrEmptyInputParameter)
 	}
 
-	// Exact, byte for byte. Not a prefix, not "same host", not "ignoring the
-	// query string" — every one of those has been somebody's takeover.
-	if !slices.Contains(client.RedirectURIs, redirectURI) {
+	// Exact, byte for byte, except for the port of a loopback IP literal. The
+	// URI carried forward is the one requested, port included, so the code is
+	// bound to it and /token compares against it with no exception at all.
+	if !redirectURIRegistered(client.RedirectURIs, redirectURI) {
 		return nil, newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest,
 			"redirect_uri is not registered for this client", ErrInvalidRedirectURI)
 	}
@@ -212,18 +258,17 @@ func (s *Server) resolveAuthorizeRequest(ctx context.Context, req *http.Request)
 	return &authorizeRequest{
 		client:        client,
 		redirectURI:   redirectURI,
-		state:         req.Form.Get(paramState),
-		nonce:         req.Form.Get(paramNonce),
-		codeChallenge: req.Form.Get(paramCodeChallenge),
-		scopes:        splitScopes(req.Form.Get(paramScope)),
-		resources:     req.Form[paramResource],
+		state:         query.Get(paramState),
+		codeChallenge: query.Get(paramCodeChallenge),
+		scopes:        splitScopes(query.Get(paramScope)),
+		resources:     query[paramResource],
 	}, nil
 }
 
 // validateAuthorizeRequest checks everything whose failure can safely be sent
 // to the client's registered redirect URI.
-func (s *Server) validateAuthorizeRequest(req *http.Request, authorized *authorizeRequest) *protocolError {
-	if rt := req.Form.Get(paramResponseType); rt != ResponseTypeCode {
+func (s *Server) validateAuthorizeRequest(query url.Values, authorized *authorizeRequest) *protocolError {
+	if rt := query.Get(paramResponseType); rt != ResponseTypeCode {
 		return newProtocolError(http.StatusBadRequest, ErrorCodeUnsupportedResponseType,
 			"only the code response_type is supported", platformerrors.Wrapf(ErrUnsupportedResponseType, "%q", rt))
 	}
@@ -241,7 +286,7 @@ func (s *Server) validateAuthorizeRequest(req *http.Request, authorized *authori
 			"code_challenge is required", ErrPKCERequired)
 	}
 
-	if method := req.Form.Get(paramCodeChallengeMethod); method != CodeChallengeMethodS256 {
+	if method := query.Get(paramCodeChallengeMethod); method != CodeChallengeMethodS256 {
 		// An absent method defaults to "plain" under RFC 7636, so silence is
 		// not agreement — it is a request for the method this server refuses.
 		return newProtocolError(http.StatusBadRequest, ErrorCodeInvalidRequest,
@@ -300,7 +345,6 @@ func (s *Server) issueCode(
 		FamilyID:      family,
 		RedirectURI:   authorized.redirectURI,
 		CodeChallenge: authorized.codeChallenge,
-		Nonce:         authorized.nonce,
 		Subject:       subject,
 		Scopes:        authorized.scopes,
 		Resources:     authorized.resources,
@@ -336,22 +380,26 @@ func (s *Server) renderLogin(
 	authorized *authorizeRequest,
 	message string,
 ) {
-	name := authorized.client.Name
-	if name == "" {
-		// Better the identifier than nothing: the human is being asked to
-		// approve something, and "" is not something.
-		name = authorized.client.ID
-	}
-
 	s.renderer.RenderLogin(ctx, res, LoginView{
 		// The original query, so the POST is validated against the same
 		// parameters this GET was. RequestURI rather than a rebuilt URL, so a
 		// parameter this package does not read survives the round trip.
 		Action:     req.URL.RequestURI(),
 		Error:      message,
-		ClientName: name,
+		ClientName: displayName(authorized.client),
 		Scopes:     slices.Clone(authorized.scopes),
 	})
+}
+
+// displayName is what a page calls a client.
+func displayName(client *Client) string {
+	if client.Name == "" {
+		// Better the identifier than nothing: the human is being asked to
+		// approve something, and "" is not something.
+		return client.ID
+	}
+
+	return client.Name
 }
 
 // redirect sends the browser back to the client.
@@ -364,7 +412,7 @@ func (s *Server) redirect(res http.ResponseWriter, req *http.Request, redirectUR
 	target, err := url.Parse(redirectURI)
 	if err != nil {
 		// Unreachable in practice: this URI was validated at registration and
-		// matched exactly at /authorize. If it somehow is not parseable, the
+		// matched at /authorize, where only a loopback port may differ. If it somehow is not parseable, the
 		// browser is the only place left to say so, and it must not be a
 		// redirect to an unparsed string.
 		http.Error(res, "invalid redirect_uri", http.StatusBadRequest)
@@ -384,7 +432,7 @@ func (s *Server) redirect(res http.ResponseWriter, req *http.Request, redirectUR
 	// 302 rather than 303: this is what every OAuth client expects, and the
 	// response has no body a GET-after-POST would be avoiding.
 	res.Header().Set("Cache-Control", "no-store")
-	//nolint:gosec // G710: redirectURI was exact-matched against the client's registered set before this request was authorized.
+	//nolint:gosec // G710: redirectURI was matched by redirectURIRegistered against the client's registered set before this request was authorized.
 	http.Redirect(res, req, target.String(), http.StatusFound)
 }
 

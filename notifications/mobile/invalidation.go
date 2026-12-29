@@ -3,15 +3,16 @@ package mobile
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/internal/pushfeedback"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrTokenInvalid marks a send that failed because the device token will never
-// receive another notification: the app was uninstalled, the token was reissued,
-// or it was minted for a different application entirely.
+// receive another notification: the app was uninstalled, the token was reissued
+// or expired, it was never well formed, or, on FCM, it was minted for a
+// different Firebase project.
 //
-// It is a sentinel wrapped around the provider's own error rather than a
-// replacement for it, so a caller reads errors.Is for the classification and
+// It is a sentinel added to the provider's own error rather than a replacement
+// for it, so a caller reads errors.Is for the classification and
 // still gets the provider's words in the message.
 //
 // The distinction it draws is the one a registry lives or dies by. A push that
@@ -21,12 +22,7 @@ import (
 // nobody can act on. The senders in this package's subpackages classify their
 // own provider's answers, because the taxonomy is the vendor's — see
 // apns.Sender.Send and fcm.Sender.Send.
-// It is declared in an internal package and re-exported here rather than
-// declared here outright, because the senders that raise it are subpackages and
-// this package's own tests construct them — see
-// notifications/mobile/internal/pushfeedback. The value is the same one either
-// way, which is all errors.Is needs.
-var ErrTokenInvalid = pushfeedback.ErrTokenInvalid
+var ErrTokenInvalid = errors.New("the provider will not deliver to this device token again")
 
 // TokenInvalidator is told about a device token a provider has permanently
 // rejected, so that the registry holding it can stop addressing pushes to a

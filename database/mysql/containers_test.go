@@ -2,13 +2,15 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/mysqltest"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/mysqltest"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -54,7 +56,7 @@ func deadlockPair(t *testing.T, client *Client, table string, opts ...database.T
 	ctx := t.Context()
 
 	wg.Go(func() {
-		errA = database.WithTransaction(ctx, client, func(tx database.Tx) error {
+		errA = client.WithTransaction(ctx, func(tx database.Tx) error {
 			return lockThenReachFor(ctx, tx, 1, 2, &signalA, aLocked, bLocked)
 		}, opts...)
 	})
@@ -62,7 +64,7 @@ func deadlockPair(t *testing.T, client *Client, table string, opts ...database.T
 	wg.Go(func() {
 		<-aLocked
 
-		errB = database.WithTransaction(ctx, client, func(tx database.Tx) error {
+		errB = client.WithTransaction(ctx, func(tx database.Tx) error {
 			return lockThenReachFor(ctx, tx, 2, 1, &signalB, bLocked, aLocked)
 		}, opts...)
 	})
@@ -125,5 +127,61 @@ func TestClient_WithTransaction_Container(T *testing.T) {
 
 			test.True(t, isRetryableConflict(victim))
 		})
+
+		T.Run("ReadOnly rejects a write", func(t *testing.T) {
+			t.Parallel()
+
+			table := newTable(t, "read_only")
+
+			txErr := client.WithTransaction(ctx, func(tx database.Tx) error {
+				_, execErr := tx.ExecContext(ctx, fmt.Sprintf("UPDATE %s SET v = 1", table))
+
+				return execErr
+			}, database.ReadOnly(), database.WithIsolation(sql.LevelSerializable))
+
+			must.Error(t, txErr)
+			test.StrContains(t, txErr.Error(), "READ ONLY transaction")
+		})
+	})
+}
+
+func TestNewDatabaseClient_QuerySpans_Container(T *testing.T) {
+	T.Parallel()
+
+	mysqltest.Run(T, func(_ context.Context, my *mysqltest.Instance) {
+		for name, logQueries := range map[string]bool{
+			"without query text by default":               false,
+			"with query text when the config asks for it": true,
+		} {
+			T.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				provider, recorder := recordingTracerProvider(t)
+
+				client, err := NewDatabaseClient(
+					t.Context(),
+					&testClientConfig{connectionString: my.ConnectionString, logQueries: logQueries},
+					WithTracerProvider(provider),
+				)
+				must.NoError(t, err)
+				t.Cleanup(func() { _ = client.Close() })
+
+				var got int
+				must.NoError(t, client.Reader().QueryRowContext(t.Context(), "SELECT 1").Scan(&got))
+				test.EqOp(t, 1, got)
+
+				test.SliceLen(t, 1, spansNamed(recorder, "sql.conn.query"))
+
+				var carriesText bool
+
+				for _, span := range recorder.Ended() {
+					for _, attr := range span.Attributes() {
+						carriesText = carriesText || strings.Contains(attr.Value.String(), "SELECT 1")
+					}
+				}
+
+				test.EqOp(t, logQueries, carriesText)
+			})
+		}
 	})
 }

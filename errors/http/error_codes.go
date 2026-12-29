@@ -26,8 +26,13 @@ var (
 		string(ErrActionLinkUnusable):         ErrActionLinkUnusable,
 		string(ErrInvalidSearchCursor):        ErrInvalidSearchCursor,
 		string(ErrSearchWindowExceeded):       ErrSearchWindowExceeded,
+		string(ErrAuthenticationFailed):       ErrAuthenticationFailed,
 		string(ErrRecipientOptedOut):          ErrRecipientOptedOut,
 		string(ErrRecipientUnverified):        ErrRecipientUnverified,
+		string(ErrUnsupportedMediaType):       ErrUnsupportedMediaType,
+		string(ErrUserAlreadyExists):          ErrUserAlreadyExists,
+		string(ErrRequestCanceled):            ErrRequestCanceled,
+		string(ErrRequestTimedOut):            ErrRequestTimedOut,
 	}
 )
 
@@ -182,4 +187,21 @@ const (
 	// it as bad input would send an operator to look at the phone number instead
 	// of at the billing page, which is where the fix is.
 	ErrRecipientUnverified ErrorCode = "E125"
+	// ErrUnsupportedMediaType is returned when a request's Content-Type names an
+	// encoding the endpoint does not accept. It is not ErrDecodingRequestInput:
+	// the body was never read, and the remedy is the header rather than the
+	// document.
+	ErrUnsupportedMediaType ErrorCode = "E126"
+	// ErrUserAlreadyExists is returned when a user cannot be created because the
+	// username is taken. It is not ErrResourceConflict, which a client reads back
+	// as platformerrors.ErrResourceInUse: that one says something still refers to
+	// the resource, and the remedy for this one is a different name.
+	ErrUserAlreadyExists ErrorCode = "E127"
+	// ErrRequestCanceled is returned when the request's work stopped because its
+	// context was canceled, which nearly always means the client went away. Few
+	// clients read it; it is there so that the logs and metrics of a service do
+	// not count a departed client as a server fault.
+	ErrRequestCanceled ErrorCode = "E128"
+	// ErrRequestTimedOut is returned when the request's work ran past a deadline.
+	ErrRequestTimedOut ErrorCode = "E129"
 )

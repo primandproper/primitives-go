@@ -11,11 +11,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/sms"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/sms"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -230,8 +230,8 @@ func TestSender_SendSMS(T *testing.T) {
 func TestSender_SendSMS_sentinels(T *testing.T) {
 	T.Parallel()
 
-	// The three refusals Twilio makes about the message rather than about
-	// itself, each of which a consumer has something specific to do about.
+	// The refusals Twilio makes about the message rather than about itself, each
+	// of which a consumer has something specific to do about.
 	cases := map[string]struct {
 		sentinel error
 		message  string
@@ -245,6 +245,11 @@ func TestSender_SendSMS_sentinels(T *testing.T) {
 		"invalid recipient": {
 			code:     codeInvalidRecipient,
 			message:  "The 'To' number is not a valid phone number.",
+			sentinel: sms.ErrInvalidRecipient,
+		},
+		"not a mobile number": {
+			code:     21614,
+			message:  "'To' number is not a valid mobile number",
 			sentinel: sms.ErrInvalidRecipient,
 		},
 		"unverified recipient": {
@@ -277,7 +282,7 @@ func TestSender_SendSMS_sentinels(T *testing.T) {
 			// Each sentinel is distinguishable from the other two, which is the
 			// whole reason there are three of them.
 			for otherName, other := range cases {
-				if otherName != name {
+				if !platformerrors.Is(other.sentinel, tc.sentinel) {
 					test.False(t, platformerrors.Is(err, other.sentinel), test.Sprintf("%s also matched %s", name, otherName))
 				}
 			}

@@ -1,12 +1,13 @@
 package httpclient
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/retry"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // Outcome is what one completed exchange taught us about the host it was sent
@@ -25,8 +26,12 @@ const (
 	OutcomeFailure
 
 	// OutcomeIgnored reports that this exchange says nothing about the host
-	// either way, so the breaker records neither result. It is what a request
-	// that never reached the wire deserves.
+	// either way. It is what a request that never reached the wire deserves, and
+	// one its caller abandoned.
+	//
+	// It is never held against the host. The breaker is told of a success all the
+	// same, because it let the request through and has to hear an outcome for it;
+	// the metrics keep the two apart.
 	OutcomeIgnored
 )
 
@@ -57,8 +62,19 @@ type OutcomeClassifier func(resp *http.Response, err error) Outcome
 // about the dependency's health; counting it would let ordinary throttling trip
 // a circuit against a host that is perfectly well — and then keep it tripped,
 // since the refusals continue whether or not the host recovers.
+//
+// So is a request a dial guard refused, which did not reach the host either: a
+// caller-supplied URL that names an internal address must not open a circuit
+// the other callers share.
+//
+// So is a request whose caller canceled it: a user who disconnects, or a hedged
+// request that lost its race, has said nothing about the host. A deadline is
+// not a cancellation — context.DeadlineExceeded counts as a failure, because a
+// host that did not answer in time is one worth giving up on.
 func DefaultOutcome(resp *http.Response, err error) Outcome {
-	if errors.Is(err, ratelimiting.ErrRateLimited) {
+	if errors.Is(err, ratelimiting.ErrRateLimited) ||
+		errors.Is(err, ErrAddressRefused) ||
+		errors.Is(err, context.Canceled) {
 		return OutcomeIgnored
 	}
 
@@ -87,7 +103,8 @@ func DefaultOutcome(resp *http.Response, err error) Outcome {
 //
 // It is asked only about responses. A transport error — a dial failure, a
 // reset, a timeout — is always retryable, because it means no answer arrived at
-// all and that is the failure retrying exists for.
+// all and that is the failure retrying exists for. The one exception is
+// ErrAddressRefused, which is this client's own refusal.
 //
 // Override it with WithRetryClassifier. A classifier that wants the standard
 // rules for everything but one endpoint's quirk should call

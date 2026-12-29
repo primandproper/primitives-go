@@ -2,17 +2,18 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	stderrors "errors"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 )
 
 const scopedServiceName = "postgres_scoped_lock"
@@ -123,17 +124,22 @@ func (s *ScopedLocker) WithLock(ctx context.Context, key string, fn func(ctx con
 			return platformerrors.Wrap(execErr, "acquiring transaction-scoped advisory lock")
 		}
 
+		var fence uint64
+		if scanErr := tx.QueryRowContext(ctx, queryXactFence).Scan(&fence); scanErr != nil {
+			return platformerrors.Wrap(scanErr, "reading fencing token")
+		}
+
 		acquired = true
 		s.acquireCounter.Add(ctx, 1)
 
-		return fn(ctx)
+		return fn(distributedlock.ContextWithToken(ctx, fence))
 	})
 
 	// Only a failure to acquire is an infrastructure signal; fn's own errors
 	// pass through without tripping the breaker or the error counter.
 	if !acquired && err != nil {
 		s.errCounter.Add(ctx, 1)
-		s.circuitBreaker.Failed()
+		circuitbreaking.Report(s.circuitBreaker, err)
 		return op.Error(err, "acquiring scoped advisory lock")
 	}
 
@@ -161,18 +167,18 @@ func (s *ScopedLocker) TryWithLock(ctx context.Context, key string, fn func(ctx 
 
 	var acquired bool
 	err := s.db.WithTransaction(ctx, func(tx database.Tx) error {
-		var got bool
-		if scanErr := tx.QueryRowContext(ctx, queryTryLockXact, lockID).Scan(&got); scanErr != nil {
+		var fence sql.Null[uint64]
+		if scanErr := tx.QueryRowContext(ctx, queryTryLockXact, lockID).Scan(&fence); scanErr != nil {
 			return platformerrors.Wrap(scanErr, "calling pg_try_advisory_xact_lock")
 		}
-		if !got {
+		if !fence.Valid {
 			return errScopedNotAcquired
 		}
 
 		acquired = true
 		s.acquireCounter.Add(ctx, 1)
 
-		return fn(ctx)
+		return fn(distributedlock.ContextWithToken(ctx, fence.V))
 	})
 
 	if stderrors.Is(err, errScopedNotAcquired) {
@@ -183,7 +189,7 @@ func (s *ScopedLocker) TryWithLock(ctx context.Context, key string, fn func(ctx 
 
 	if !acquired && err != nil {
 		s.errCounter.Add(ctx, 1)
-		s.circuitBreaker.Failed()
+		circuitbreaking.Report(s.circuitBreaker, err)
 		return false, op.Error(err, "trying scoped advisory lock")
 	}
 

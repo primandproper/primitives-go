@@ -3,9 +3,9 @@ package idempotencycfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/samber/do/v2"
 )
@@ -19,6 +19,8 @@ import (
 // provider is postgres — which is what NewManager documents, and what this
 // used to contradict by invoking one unconditionally: a redis-locked container
 // that had registered no database panicked at build.
+//
+// The Manager owns its record store, and shutting the container down closes it.
 func RegisterManager[T any](i do.Injector) {
 	do.Provide(i, func(i do.Injector) (*idempotency.Manager[T], error) {
 		pillars, err := observability.InvokePillars(i)

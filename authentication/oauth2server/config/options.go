@@ -1,12 +1,12 @@
 package oauth2servercfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	oauth2memory "github.com/primandproper/primitives-go/v2/authentication/oauth2server/memory"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	oauth2memory "github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures how NewStore and NewServer assemble their pieces.
@@ -82,7 +82,9 @@ func WithPillars(p *observability.Pillars) Option {
 // It is how the login form is replaced — oauth2server.WithLoginRenderer — how a
 // deployment supplies its own RegistrationPolicy, and how it registers an
 // oauth2server.SubjectResolver so that clients holding a session rather than a
-// keyboard skip the form. None of the three is expressible as an environment
+// keyboard skip the form, with the oauth2server.ClientTrust and
+// oauth2server.ConsentRenderer that decide and draw what its users are asked to
+// approve. None of these is expressible as an environment
 // variable, and none has a defensible default that could be named by one.
 func WithServerOptions(opts ...oauth2server.Option) Option {
 	return func(o *options) { o.server = append(o.server, opts...) }

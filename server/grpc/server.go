@@ -10,16 +10,19 @@ import (
 	"strings"
 	"time"
 
-	perrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/server/internal/bound"
-	"github.com/primandproper/primitives-go/v2/server/internal/tlspolicy"
+	"github.com/primandproper/primitives-go/v3/config"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/server/internal/bound"
+	"github.com/primandproper/primitives-go/v3/server/internal/drain"
+	"github.com/primandproper/primitives-go/v3/server/internal/tlspolicy"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 )
@@ -43,6 +46,30 @@ const (
 	// to name to opt out of bounding a direction at all. It is what grpc-go uses
 	// for its own send default.
 	UnboundedMessageSize = math.MaxInt32
+
+	// DefaultShutdownTimeout is how long Serve lets in-flight RPCs finish once
+	// its context is done, when Config.ShutdownTimeout is unset.
+	DefaultShutdownTimeout = 30 * time.Second
+
+	// DefaultMaxConcurrentStreams bounds the RPCs one client connection may have
+	// open at once. grpc-go's own default is no bound, which lets a single
+	// connection hold as many handlers open as it likes. A client that reaches
+	// the bound queues further calls until a stream closes.
+	//
+	// WithServerOptions(grpc.MaxConcurrentStreams(n)) overrides it.
+	DefaultMaxConcurrentStreams = 250
+
+	// DefaultKeepaliveMinTime is the shortest interval at which a client may send
+	// keepalive pings. One that pings more often is disconnected. grpc-go's own
+	// default is five minutes, and it refuses pings on a connection with no RPCs
+	// in flight, which this package permits.
+	//
+	// WithServerOptions(grpc.KeepaliveEnforcementPolicy(p)) overrides both.
+	DefaultKeepaliveMinTime = 30 * time.Second
+
+	// hardStopGrace is how long a forced stop waits for the RPCs it cancelled to
+	// return before leaving them behind.
+	hardStopGrace = 250 * time.Millisecond
 )
 
 type (
@@ -62,7 +89,24 @@ type (
 		// receive default long before anything looks wrong on the server.
 		MaxSendMessageSize int `env:"MAX_SEND_MESSAGE_SIZE" json:"maxSendMessageSize,omitempty" yaml:"maxSendMessageSize,omitempty"`
 
+		// ShutdownTimeout bounds the drain Serve begins when its context is done.
+		// Unset, it takes DefaultShutdownTimeout. An explicit Shutdown is bounded
+		// by the context it is given instead.
+		ShutdownTimeout config.Duration `env:"SHUTDOWN_TIMEOUT" json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty"`
+
 		Port uint16 `env:"PORT" json:"port,omitempty" yaml:"port,omitempty"`
+
+		// AllowTLS12 lowers the TLS floor from 1.3 to 1.2. It exists for a load
+		// balancer that cannot speak TLS 1.3 to its backends, such as an AWS
+		// Application Load Balancer with no HTTPS listener on a TLS 1.3 security
+		// policy. It cannot be combined with RequirePostQuantumKeyExchange.
+		AllowTLS12 bool `env:"ALLOW_TLS12" json:"allowTLS12,omitempty" yaml:"allowTLS12,omitempty"`
+
+		// RequirePostQuantumKeyExchange refuses a TLS client that offers no hybrid
+		// post-quantum key exchange, rather than falling back to a classical one.
+		// It is for a deployment that controls both ends. Like AllowTLS12 it
+		// shapes TLS where it is served, and does not turn TLS on.
+		RequirePostQuantumKeyExchange bool `env:"REQUIRE_POST_QUANTUM_KEY_EXCHANGE" json:"requirePostQuantumKeyExchange,omitempty" yaml:"requirePostQuantumKeyExchange,omitempty"`
 	}
 
 	Server struct {
@@ -103,15 +147,16 @@ func NewGRPCServer(
 		return nil, perrors.Wrap(err, "validating gRPC server config")
 	}
 
+	resolved := cfg.WithDefaults()
 	o := newOptions(opts)
 	logger := o.logger
 
-	maxReceive, err := resolveMessageSize("receive", cfg.MaxReceiveMessageSize, o.maxReceiveMessageSize)
+	maxReceive, err := resolveMessageSize("receive", resolved.MaxReceiveMessageSize, o.maxReceiveMessageSize)
 	if err != nil {
 		return nil, err
 	}
 
-	maxSend, err := resolveMessageSize("send", cfg.MaxSendMessageSize, o.maxSendMessageSize)
+	maxSend, err := resolveMessageSize("send", resolved.MaxSendMessageSize, o.maxSendMessageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -136,21 +181,33 @@ func NewGRPCServer(
 		grpc.ChainStreamInterceptor(stream...),
 		grpc.MaxRecvMsgSize(maxReceive),
 		grpc.MaxSendMsgSize(maxSend),
+		grpc.MaxConcurrentStreams(DefaultMaxConcurrentStreams),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             DefaultKeepaliveMinTime,
+			PermitWithoutStream: true,
+		}),
 	}
 
-	if cfg.TLSCertificateKeyFile != "" && cfg.TLSCertificateFile != "" {
-		serverCert, certErr := tls.LoadX509KeyPair(cfg.TLSCertificateFile, cfg.TLSCertificateKeyFile)
+	if resolved.TLSCertificateKeyFile != "" && resolved.TLSCertificateFile != "" {
+		serverCert, certErr := tls.LoadX509KeyPair(resolved.TLSCertificateFile, resolved.TLSCertificateKeyFile)
 		if certErr != nil {
 			return nil, certErr
 		}
 
 		// No client certificate is requested: this is server authentication,
 		// not mutual TLS.
-		config := tlspolicy.ServerConfig()
-		config.Certificates = []tls.Certificate{serverCert}
+		tlsConfig := tlspolicy.ServerConfig(tlspolicy.Options{
+			AllowTLS12:                    resolved.AllowTLS12,
+			RequirePostQuantumKeyExchange: resolved.RequirePostQuantumKeyExchange,
+		})
+		tlsConfig.Certificates = []tls.Certificate{serverCert}
 
-		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(config)))
+		serverOpts = append(serverOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
+
+	// The caller's options go last, because grpc-go lets a later option override
+	// an earlier one.
+	serverOpts = append(serverOpts, o.serverOptions...)
 
 	grpcServer := grpc.NewServer(serverOpts...)
 	for _, rf := range registrationFunctions {
@@ -172,7 +229,7 @@ func NewGRPCServer(
 
 	return &Server{
 		logger:                logging.NewNamedLogger(logger, name),
-		config:                cfg,
+		config:                &resolved,
 		grpcServer:            grpcServer,
 		tracerProvider:        tp,
 		maxReceiveMessageSize: maxReceive,
@@ -191,8 +248,9 @@ func (s *Server) MaxReceiveMessageSize() int {
 }
 
 // resolveMessageSize settles one direction's message-size bound: the Option if
-// one was named, else the Config field, else DefaultMaxMessageSize. The Option
-// wins because caller options are applied last everywhere else in this module.
+// one was named, else the Config field, which WithDefaults has already filled in.
+// The Option wins because caller options are applied last everywhere else in this
+// module.
 //
 // Zero from either source means "not configured" rather than "reject
 // everything", since a server bounded at zero bytes cannot answer a single call
@@ -205,10 +263,6 @@ func resolveMessageSize(direction string, configured, override int) (int, error)
 	size := configured
 	if override != 0 {
 		size = override
-	}
-
-	if size == 0 {
-		return DefaultMaxMessageSize, nil
 	}
 
 	if size < 0 || size > UnboundedMessageSize {
@@ -230,7 +284,12 @@ func resolveMessageSize(direction string, configured, override int) (int, error)
 // In-flight RPCs, including those served through ServeHTTP, are given until ctx
 // is done to finish. If ctx expires first the server is stopped hard and the
 // context's error is returned, so a caller can tell a clean drain from a forced
-// one.
+// one. A hard stop closes the connections and cancels the RPCs, but does not wait
+// for a handler that ignores its cancelled context.
+//
+// It may be called while Serve is draining because its own context is done.
+// Both drain the same server, so whichever deadline passes first ends the drain
+// for both, and is reported by the call it belonged to.
 func (s *Server) Shutdown(ctx context.Context) error {
 	stopped := make(chan struct{})
 	go func() {
@@ -249,8 +308,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		// GracefulStop, or the ServeHTTP drain ahead of it, is still blocked on
 		// in-flight RPCs; Stop unblocks both by cancelling them.
-		s.grpcServer.Stop()
-		<-stopped
+		//
+		// Neither is waited for without a bound. GracefulStop returns only once
+		// every handler has, and holds the lock Stop needs while it waits, so a
+		// handler that ignores cancellation would hold up both.
+		go s.grpcServer.Stop()
+
+		select {
+		case <-stopped:
+		case <-time.After(hardStopGrace):
+			s.logger.Info("gRPC handlers were still running after a hard stop")
+		}
+
 		err = ctx.Err()
 	}
 
@@ -262,6 +331,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // Serve serves gRPC traffic until Shutdown is called or ctx is done.
+//
+// When ctx is done it shuts the server down as Shutdown does, giving in-flight
+// RPCs Config.ShutdownTimeout to finish, and returns once they have. If they have
+// not by then the server is stopped hard and the error says so.
 //
 // A graceful stop reports nil; every other failure is returned. It used to
 // return nothing, and the only sentinel it checked was net/http's
@@ -283,13 +356,15 @@ func (s *Server) Serve(ctx context.Context) (err error) {
 
 	s.logger.WithValue("address", lis.Addr().String()).Info("Listening for GRPC requests")
 
-	// grpc.ErrServerStopped is what Stop and GracefulStop produce, and is the
-	// only "this is a normal shutdown" answer this server can get.
-	if err = s.grpcServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-		return perrors.Wrap(err, "serving gRPC traffic")
-	}
+	return drain.Serve(ctx, s.config.ShutdownTimeout.Duration(), func() error {
+		// grpc.ErrServerStopped is what Stop and GracefulStop produce, and is the
+		// only "this is a normal shutdown" answer this server can get.
+		if serveErr := s.grpcServer.Serve(lis); serveErr != nil && !errors.Is(serveErr, grpc.ErrServerStopped) {
+			return perrors.Wrap(serveErr, "serving gRPC traffic")
+		}
 
-	return nil
+		return nil
+	}, s.Shutdown)
 }
 
 // Addr is the address Serve bound, once it has.

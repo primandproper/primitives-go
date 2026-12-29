@@ -14,13 +14,16 @@ import (
 	_ "image/png"
 	"io"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 const (
 	imagePNG  = "image/png"
 	imageJPEG = "image/jpeg"
 	imageGIF  = "image/gif"
+
+	// formatGIF is the name image/gif registers its decoder under.
+	formatGIF = "gif"
 
 	// maxImageBytes caps the encoded image size we will read into memory.
 	maxImageBytes = 32 << 20 // 32 MiB
@@ -34,19 +37,26 @@ var (
 	ErrInvalidImageContentType = errors.New("invalid image content type")
 	// ErrInvalidThumbnailDimensions indicates a zero width or height was requested.
 	ErrInvalidThumbnailDimensions = errors.New("thumbnail width and height must both be greater than zero")
-	// ErrImageTooLarge indicates the image exceeds the configured size or dimension limits.
+	// ErrImageTooLarge indicates the image exceeds a limit on its encoded size, dimensions, pixels
+	// or frames.
 	ErrImageTooLarge = errors.New("image too large")
 )
 
 // Image is a decoded, in-memory image with its detected content type.
 type Image struct {
+	// limits are those Decode was given, or nil for the defaults.
+	limits *limits
+
 	ContentType string
 	Data        []byte
 }
 
 // Decode reads an image from r, validating that it is a supported, decodable image and
 // detecting its content type from the data itself (not from any filename).
-func Decode(r io.Reader) (*Image, error) {
+//
+// An image over the limits is rejected with ErrImageTooLarge before any of its pixels are decoded.
+// The defaults are DefaultMaxPixels, DefaultMaxFrames and DefaultMaxTotalPixels, and opts change them.
+func Decode(r io.Reader, opts ...Option) (*Image, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxImageBytes+1))
 	if err != nil {
 		return nil, errors.Wrap(err, "reading image data")
@@ -55,18 +65,18 @@ func Decode(r io.Reader) (*Image, error) {
 		return nil, errors.Wrapf(ErrImageTooLarge, "image exceeds maximum size of %d bytes", maxImageBytes)
 	}
 
-	// Check the declared dimensions from the header before decoding pixels, so an oversized image
-	// is rejected before it can force a huge allocation.
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	// Check what the headers declare before decoding pixels, so an oversized image is rejected before
+	// it can force a huge allocation.
+	l := newLimits(opts)
+	cfg, format, err := l.check(data)
 	if err != nil {
-		return nil, errors.Wrap(err, "decoding image config")
+		return nil, err
 	}
 	if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension {
 		return nil, errors.Wrapf(ErrImageTooLarge, "image dimensions %dx%d exceed maximum of %d", cfg.Width, cfg.Height, maxImageDimension)
 	}
 
-	_, format, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
+	if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
 		return nil, errors.Wrap(err, "decoding image")
 	}
 
@@ -77,7 +87,7 @@ func Decode(r io.Reader) (*Image, error) {
 		return nil, errors.Wrapf(ErrInvalidImageContentType, "%s", contentType)
 	}
 
-	return &Image{ContentType: contentType, Data: data}, nil
+	return &Image{ContentType: contentType, Data: data, limits: l}, nil
 }
 
 // DataURI returns the image encoded as a base64 data URI.
@@ -86,11 +96,32 @@ func (i *Image) DataURI() string {
 }
 
 // Thumbnail returns a resized copy of the image, re-encoded in its original format.
+//
+// It enforces the limits the image was decoded with, and returns ErrImageTooLarge for one that
+// exceeds them. An Image built by hand gets the defaults; pass its data through Decode to choose others.
 func (i *Image) Thumbnail(width, height uint) (*Image, error) {
 	t, err := newThumbnailer(i.ContentType)
 	if err != nil {
 		return nil, err
 	}
 
-	return t.Thumbnail(i, width, height)
+	thumb, err := t.Thumbnail(i, width, height)
+	if err != nil {
+		return nil, err
+	}
+	thumb.limits = i.limits
+
+	return thumb, nil
+}
+
+// checkLimits returns ErrImageTooLarge if the image exceeds its limits, without decoding its pixels.
+func (i *Image) checkLimits() error {
+	l := i.limits
+	if l == nil {
+		l = newLimits(nil)
+	}
+
+	_, _, err := l.check(i.Data)
+
+	return err
 }

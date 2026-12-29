@@ -1,11 +1,14 @@
 package encryptioncfg
 
 import (
+	"bytes"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/encryption"
-	perrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/cryptography/encryption"
+	"github.com/primandproper/primitives-go/v3/cryptography/encryption/xchacha"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
 
+	"github.com/caarlos0/env/v11"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -64,6 +67,30 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		// Rotation works by changing this value, so there is nothing sensible
 		// to default it to.
 		test.Error(t, (&Config{Provider: ProviderAES}).ValidateWithContext(t.Context()))
+	})
+
+	T.Run("accepts a provider per key, normalized", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.KeyProviders = map[string]string{"k1": " AES ", "k2": "XChaCha20Poly1305"}
+
+		test.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
+
+	T.Run("rejects an unknown provider for a key", func(t *testing.T) {
+		t.Parallel()
+
+		for _, provider := range []string{"salsa20", ""} {
+			cfg := validConfig()
+			cfg.KeyProviders = map[string]string{"k1": ProviderAES, "k2": provider}
+
+			// On the message for the reason given above.
+			err := cfg.ValidateWithContext(t.Context())
+			must.Error(t, err)
+			test.StrContains(t, err.Error(), perrors.ErrUnknownProvider.Error())
+			test.StrContains(t, err.Error(), `"k2"`)
+		}
 	})
 }
 
@@ -149,6 +176,92 @@ func TestNewKeyring(T *testing.T) {
 	})
 }
 
+func TestNewKeyring_KeyProviders(T *testing.T) {
+	T.Parallel()
+
+	keys := encryption.Keyset{"k1": keyOne, "k2": keyTwo}
+
+	T.Run("migrates from one algorithm to another by rotation", func(t *testing.T) {
+		t.Parallel()
+
+		before, err := NewKeyring(t.Context(), validConfig(), encryption.Keyset{"k1": keyOne})
+		must.NoError(t, err)
+
+		old, err := before.Encrypt(t.Context(), []byte("secret"), []byte("row-7"))
+		must.NoError(t, err)
+
+		after, err := NewKeyring(t.Context(), &Config{
+			Provider:     ProviderAES,
+			CurrentKeyID: "k2",
+			KeyProviders: map[string]string{"k2": " XChaCha20Poly1305 "},
+		}, keys)
+		must.NoError(t, err)
+
+		plaintext, err := after.Decrypt(t.Context(), old, []byte("row-7"))
+		must.NoError(t, err)
+		test.Eq(t, []byte("secret"), plaintext)
+
+		written, err := after.Encrypt(t.Context(), []byte("secret"), []byte("row-7"))
+		must.NoError(t, err)
+
+		// version || len(keyID) || keyID, then what the cipher produced.
+		header := []byte("\x01\x02k2")
+		must.True(t, bytes.HasPrefix(written, header))
+
+		// Opened with the cipher itself, since a ring that built k2 under AES
+		// would round trip its own output just as well.
+		c, err := xchacha.NewCipher(keyTwo)
+		must.NoError(t, err)
+
+		plaintext, err = c.Open(t.Context(), written[len(header):], append(bytes.Clone(header), "row-7"...))
+		must.NoError(t, err)
+		test.Eq(t, []byte("secret"), plaintext)
+	})
+
+	T.Run("Provider covers the keys not named", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider:     ProviderXChaCha,
+			KeyProviders: map[string]string{"k2": ProviderAES},
+		}
+
+		test.EqOp(t, ProviderXChaCha, cfg.providerFor("k1"))
+		test.EqOp(t, ProviderAES, cfg.providerFor("k2"))
+	})
+
+	T.Run("rejects an entry for a key not in the keyset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.KeyProviders = map[string]string{"k3": ProviderXChaCha}
+
+		ed, err := NewKeyring(t.Context(), cfg, keys)
+		must.ErrorContains(t, err, `"k3"`)
+		test.True(t, ed == nil)
+	})
+
+	T.Run("surfaces a key the named provider will not accept", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := validConfig()
+		cfg.KeyProviders = map[string]string{"k2": ProviderXChaCha}
+
+		ed, err := NewKeyring(t.Context(), cfg, encryption.Keyset{"k1": keyOne, "k2": encryption.MasterKey("short")})
+		test.ErrorIs(t, err, encryption.ErrIncorrectKeyLength)
+		test.True(t, ed == nil)
+	})
+}
+
+func TestConfig_KeyProvidersFromEnvironment(t *testing.T) {
+	t.Setenv("KEY_PROVIDERS", "k1:aes,k2:xchacha20poly1305")
+
+	var cfg Config
+	must.NoError(t, env.Parse(&cfg))
+
+	test.Eq(t, map[string]string{"k1": ProviderAES, "k2": ProviderXChaCha}, cfg.KeyProviders)
+}
+
 func TestNewCipher_unknownProvider(T *testing.T) {
 	T.Parallel()
 
@@ -161,7 +274,7 @@ func TestNewCipher_unknownProvider(T *testing.T) {
 		// provider list, and if they ever drift this is what catches it —
 		// silently falling through to AES would encrypt under an algorithm
 		// nobody configured.
-		_, err := newCipher(&Config{Provider: "salsa20"}, keyOne, newOptions(nil))
+		_, err := newCipher("salsa20", keyOne, newOptions(nil))
 		test.ErrorIs(t, err, perrors.ErrUnknownProvider)
 	})
 }

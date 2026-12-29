@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/sqlite"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/tenancy"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/sqlite"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/tenancy"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -42,6 +42,7 @@ func (*conventionClientConfig) GetPingWaitPeriod() time.Duration   { return time
 func (*conventionClientConfig) GetMaxIdleConns() int               { return 2 }
 func (*conventionClientConfig) GetMaxOpenConns() int               { return 2 }
 func (*conventionClientConfig) GetConnMaxLifetime() time.Duration  { return time.Minute }
+func (*conventionClientConfig) GetLogQueries() bool                { return false }
 
 // conventionStore is a store with one write and one read, written in the shapes
 // CLAUDE.md prescribes and nothing else.

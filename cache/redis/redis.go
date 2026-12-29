@@ -5,18 +5,19 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/cache/redis/slots"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/internal/redisclient"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/cache/redis/slots"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/redisclient"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -60,14 +61,23 @@ type scanDelClient interface {
 	Del(ctx context.Context, keys ...string) *redis.IntCmd
 }
 
+// multiKeyClient is the slice of redisClient that batched operations issue their
+// commands through. A redis.Pipeliner satisfies it too, which is what lets one
+// batch be sent directly to a single node or queued for a cluster.
+type multiKeyClient interface {
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
+	MGet(ctx context.Context, keys ...string) *redis.SliceCmd
+	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
+}
+
 type redisClient interface {
 	scanDelClient
+	multiKeyClient
 
 	Get(ctx context.Context, key string) *redis.StringCmd
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
 	SetArgs(ctx context.Context, key string, value any, a redis.SetArgs) *redis.StatusCmd
-	MGet(ctx context.Context, keys ...string) *redis.SliceCmd
-	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
+	Pipeline() redis.Pipeliner
 	Ping(ctx context.Context) *redis.StatusCmd
 	Close() error
 }
@@ -219,9 +229,13 @@ func (i *Cache[T]) Get(ctx context.Context, key string) (*T, error) {
 		}
 
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return nil, op.Error(err, "getting from cache")
 	}
+
+	// Redis answered. What this cache makes of the value it answered with is not
+	// evidence about redis.
+	i.circuitBreaker.Succeeded()
 
 	x, err := i.decode(res)
 	if err != nil {
@@ -234,7 +248,6 @@ func (i *Cache[T]) Get(ctx context.Context, key string) (*T, error) {
 		return nil, cache.ErrNotFound
 	}
 
-	i.circuitBreaker.Succeeded()
 	i.cacheHitCounter.Add(ctx, 1)
 
 	return x, nil
@@ -253,12 +266,13 @@ func (i *Cache[T]) Set(ctx context.Context, key string, value *T, opts ...cache.
 	encoded, err := i.encode(value)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
+		i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 		return op.Error(err, "encoding value for cache")
 	}
 
 	if setErr := i.client.Set(ctx, i.key(key), encoded, cache.EffectiveExpiry(i.expiration, opts...)).Err(); setErr != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, setErr)
 		// Every read path here reports through op.Error; the writes returned bare,
 		// so a trace showed a red span for a cache miss and a green one for a
 		// write that never reached redis.
@@ -296,6 +310,7 @@ func (i *Cache[T]) SetIfPresent(ctx context.Context, key string, value *T, opts 
 	encoded, err := i.encode(value)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
+		i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 
 		return op.Error(err, "encoding value for cache")
 	}
@@ -318,7 +333,7 @@ func (i *Cache[T]) SetIfPresent(ctx context.Context, key string, value *T, opts 
 		return cache.ErrNotFound
 	case setErr != nil:
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, setErr)
 
 		return op.Error(setErr, "setting cache value if present")
 	}
@@ -341,7 +356,7 @@ func (i *Cache[T]) Delete(ctx context.Context, key string) error {
 
 	if err := i.client.Del(ctx, i.key(key)).Err(); err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting from cache")
 	}
 
@@ -352,8 +367,8 @@ func (i *Cache[T]) Delete(ctx context.Context, key string) error {
 }
 
 // DeleteMany removes the given keys. In cluster mode a multi-key DEL requires
-// every key to share a hash slot, so the keys are bucketed by slot and
-// deleted one DEL per slot; a single-node client deletes them in one DEL.
+// every key to share a hash slot, so the keys are bucketed by slot and the DELs
+// are pipelined; a single-node client deletes them in one DEL.
 func (i *Cache[T]) DeleteMany(ctx context.Context, keys []string) error {
 	ctx, op := i.o11y.Begin(ctx, observability.WithValue("length", len(keys)))
 	defer op.End()
@@ -373,19 +388,25 @@ func (i *Cache[T]) DeleteMany(ctx context.Context, keys []string) error {
 		stored[idx] = i.key(k)
 	}
 
-	for _, group := range i.slotGroups(stored) {
-		if len(group) == 0 {
-			continue
-		}
+	var cmds []*redis.IntCmd
 
-		deleted, err := i.client.Del(ctx, group...).Result()
-		if err != nil {
-			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
-			return op.Error(err, "deleting many from cache")
-		}
+	err := i.runBySlot(ctx, stored, func(c multiKeyClient, group []string) redis.Cmder {
+		cmd := c.Del(ctx, group...)
+		cmds = append(cmds, cmd)
 
-		i.cacheDelCounter.Add(ctx, deleted)
+		return cmd
+	})
+
+	// Counted before the error is looked at: one slot's DEL failing does not
+	// undo the others. A failed command's count is zero.
+	for _, cmd := range cmds {
+		i.cacheDelCounter.Add(ctx, cmd.Val())
+	}
+
+	if err != nil {
+		i.cacheErrCounter.Add(ctx, 1)
+		circuitbreaking.Report(i.circuitBreaker, err)
+		return op.Error(err, "deleting many from cache")
 	}
 
 	i.circuitBreaker.Succeeded()
@@ -417,7 +438,7 @@ func (i *Cache[T]) DeleteByPrefix(ctx context.Context, prefix string) error {
 	i.cacheDelCounter.Add(ctx, deleted)
 	if err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 		return op.Error(err, "deleting by prefix from cache")
 	}
 
@@ -443,14 +464,17 @@ func (i *Cache[T]) Flush(ctx context.Context) error {
 // cache's own client is scanned directly.
 func (i *Cache[T]) deleteByPattern(ctx context.Context, pattern string) (int64, error) {
 	if clusterClient, ok := i.client.(*redis.ClusterClient); ok && i.isCluster {
-		var total int64
+		// ForEachMaster runs its function concurrently, one goroutine per master.
+		var total atomic.Int64
+
 		err := clusterClient.ForEachMaster(ctx, func(ctx context.Context, master *redis.Client) error {
 			n, scanErr := i.scanAndDelete(ctx, master, pattern)
-			total += n
+			total.Add(n)
+
 			return scanErr
 		})
 
-		return total, err
+		return total.Load(), err
 	}
 
 	return i.scanAndDelete(ctx, i.client, pattern)
@@ -510,7 +534,7 @@ func (i *Cache[T]) Ping(ctx context.Context) error {
 
 	if err := i.client.Ping(ctx).Err(); err != nil {
 		i.cacheErrCounter.Add(ctx, 1)
-		i.circuitBreaker.Failed()
+		circuitbreaking.Report(i.circuitBreaker, err)
 
 		return op.Error(err, "pinging cache")
 	}
@@ -522,8 +546,8 @@ func (i *Cache[T]) Ping(ctx context.Context) error {
 
 // GetMany fetches multiple keys, returning only those that were present. In
 // cluster mode MGET requires every key to share a hash slot, so the keys are
-// bucketed by slot and fetched one MGET per slot; a single-node client fetches
-// them all in one MGET. Results are keyed by the caller's bare keys.
+// bucketed by slot and the MGETs are pipelined; a single-node client fetches them
+// all in one MGET. Results are keyed by the caller's bare keys.
 func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, error) {
 	ctx, op := i.o11y.Begin(ctx, observability.WithValue("length", len(keys)))
 	defer op.End()
@@ -547,15 +571,27 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 		callerKey[sk] = k
 	}
 
-	for _, group := range i.slotGroups(stored) {
-		values, err := i.client.MGet(ctx, group...).Result()
-		if err != nil {
-			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
-			return nil, op.Error(err, "getting many from cache")
-		}
+	type slotRead struct {
+		cmd  *redis.SliceCmd
+		keys []string
+	}
 
-		for idx, v := range values {
+	var reads []*slotRead
+
+	err := i.runBySlot(ctx, stored, func(c multiKeyClient, group []string) redis.Cmder {
+		cmd := c.MGet(ctx, group...)
+		reads = append(reads, &slotRead{cmd: cmd, keys: group})
+
+		return cmd
+	})
+	if err != nil {
+		i.cacheErrCounter.Add(ctx, 1)
+		circuitbreaking.Report(i.circuitBreaker, err)
+		return nil, op.Error(err, "getting many from cache")
+	}
+
+	for _, read := range reads {
+		for idx, v := range read.cmd.Val() {
 			s, ok := v.(string)
 			if !ok {
 				// A nil element (or any non-string) is a missing key.
@@ -566,6 +602,8 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 			decoded, decodeErr := i.decode(s)
 			if decodeErr != nil {
 				i.cacheErrCounter.Add(ctx, 1)
+				// Redis answered; the value it holds is what is wrong.
+				i.circuitBreaker.Succeeded()
 				return nil, op.Error(decodeErr, "decoding cached value")
 			}
 
@@ -574,7 +612,7 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 				continue
 			}
 
-			out[callerKey[group[idx]]] = decoded
+			out[callerKey[read.keys[idx]]] = decoded
 			i.cacheHitCounter.Add(ctx, 1)
 		}
 	}
@@ -589,7 +627,8 @@ func (i *Cache[T]) GetMany(ctx context.Context, keys []string) (map[string]*T, e
 // writes and their expiry are applied together inside a single Lua script
 // (see batchSetScript), which is both atomic and a single round trip. In cluster
 // mode EVAL requires every key to share a hash slot, so the batch is split per
-// slot.
+// slot and the EVALs are pipelined; each slot's writes are atomic, the batch is
+// not.
 func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cache.WriteOption) error {
 	ctx, op := i.o11y.Begin(ctx, observability.WithValue("length", len(items)))
 	defer op.End()
@@ -612,6 +651,7 @@ func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cac
 		s, err := i.encode(value)
 		if err != nil {
 			i.cacheErrCounter.Add(ctx, 1)
+			i.circuitBreaker.Succeeded() // hands the call back: redis was never asked
 			return op.Error(err, "encoding value for cache")
 		}
 
@@ -621,24 +661,55 @@ func (i *Cache[T]) SetMany(ctx context.Context, items map[string]*T, opts ...cac
 	}
 
 	expiry := cache.EffectiveExpiry(i.expiration, opts...).Milliseconds()
-	for _, group := range i.slotGroups(stored) {
+
+	err := i.runBySlot(ctx, stored, func(c multiKeyClient, group []string) redis.Cmder {
 		args := make([]any, 0, len(group)+1)
 		args = append(args, expiry)
 		for _, key := range group {
 			args = append(args, encoded[key])
 		}
 
-		if err := i.client.Eval(ctx, batchSetScript, group, args...).Err(); err != nil {
-			i.cacheErrCounter.Add(ctx, 1)
-			i.circuitBreaker.Failed()
-			return op.Error(err, "setting many cache values")
-		}
+		return c.Eval(ctx, batchSetScript, group, args...)
+	})
+	if err != nil {
+		i.cacheErrCounter.Add(ctx, 1)
+		circuitbreaking.Report(i.circuitBreaker, err)
+		return op.Error(err, "setting many cache values")
 	}
 
 	i.circuitBreaker.Succeeded()
 	i.cacheSetCounter.Add(ctx, int64(len(stored)))
 
 	return nil
+}
+
+// runBySlot issues one multi-key command per batch of keys that may share one,
+// and reports the first error any of them met. issue is called once per batch
+// and must return the command it issued on c; the command's result is readable
+// once runBySlot returns.
+//
+// A single-node client takes every key in one command, sent as it is issued. In
+// cluster mode there is a command per hash slot, and they are queued on a
+// pipeline: the cluster client splits it by node and sends the nodes' shares
+// concurrently, so a batch costs a round trip per node rather than one per slot.
+//
+// The pipeline retries less than a command sent alone. go-redis follows MOVED and
+// ASK for every command in it, but retries the transient replies (TRYAGAIN,
+// CLUSTERDOWN, READONLY) only when the first command in a node's share met one.
+// Met by any other, it fails the batch, and retrying is left to the caller.
+func (i *Cache[T]) runBySlot(ctx context.Context, keys []string, issue func(c multiKeyClient, group []string) redis.Cmder) error {
+	if !i.isCluster {
+		return issue(i.client, keys).Err()
+	}
+
+	pipe := i.client.Pipeline()
+	for _, group := range groupBySlot(keys) {
+		issue(pipe, group)
+	}
+
+	_, err := pipe.Exec(ctx)
+
+	return err
 }
 
 // slotGroups splits keys into batches that are safe for a single
@@ -715,9 +786,11 @@ func (i *Cache[T]) decode(s string) (*T, error) {
 func buildRedisClient(cfg *Config) (redisClient, error) {
 	return redisclient.New(redisclient.Config{
 		Username:  cfg.Username,
-		Password:  cfg.Password,
+		Password:  cfg.Password.Reveal(),
 		Addresses: cfg.Addresses,
 		Cluster:   cfg.clusterMode(),
+		TLS:       cfg.TLS,
+		DB:        cfg.DB,
 	})
 }
 

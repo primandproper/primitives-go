@@ -1,10 +1,10 @@
 package ratelimiting
 
 import (
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the in-memory rate limiter this package constructs. The
@@ -58,11 +58,8 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
 }
 
-// WithClock supplies the clock the limiter ages its per-key state against.
-//
-// It measures idleness and paces the sweep, and nothing else — the token
-// buckets themselves are golang.org/x/time/rate's, which read the wall clock on
-// their own. So this makes eviction testable, not the limiting itself.
+// WithClock supplies the clock the limiter runs on: refilling the token buckets,
+// aging its per-key state, and pacing the sweep.
 func WithClock(c clock.Clock) Option {
 	return func(o *options) { o.clock = c }
 }

@@ -20,11 +20,12 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/retry"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/retry"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 )
 
 // ClosePools releases whatever was opened, for the failure paths after a
@@ -139,15 +140,16 @@ func WaitForPing(
 // overflowing however many attempts were asked for.
 func conflictDelay(cfg database.TxConfig, attempt uint) time.Duration {
 	return retrycfg.DelayFor(retrycfg.Config{
-		InitialDelay: cfg.ConflictBackoffInitial,
-		MaxDelay:     cfg.ConflictBackoffMax,
+		InitialDelay: config.Duration(cfg.ConflictBackoffInitial),
+		MaxDelay:     config.Duration(cfg.ConflictBackoffMax),
 		Multiplier:   2,
 	}, attempt)
 }
 
-// WithTransaction runs fn inside a transaction on writeDB under a span of its
-// own, committing on a nil return and rolling back on error or panic. See
-// database.RunInTransaction.
+// WithTransaction runs fn inside a transaction under a span of its own,
+// committing on a nil return and rolling back on error or panic. See
+// database.RunInTransaction. The transaction runs on writeDB, or on readDB when
+// opts include database.ReadOnly.
 //
 // isConflict is the client's answer to which errors database.RetryOnConflict
 // re-runs fn for. It belongs to the client because reading one means unwrapping
@@ -155,7 +157,7 @@ func conflictDelay(cfg database.TxConfig, attempt uint) time.Duration {
 func WithTransaction(
 	ctx context.Context,
 	o11y observability.Observer,
-	writeDB *sql.DB,
+	readDB, writeDB database.TxBeginner,
 	rollback func(ctx context.Context, tx database.SQLQueryExecutorAndTransactionManager),
 	isConflict func(error) bool,
 	fn func(tx database.Tx) error,
@@ -167,8 +169,15 @@ func WithTransaction(
 	cfg := database.NewTxConfig(opts...)
 	jitter := retry.Full(nil)
 
+	db := writeDB
+	if cfg.ReadOnly {
+		db = readDB
+	}
+
+	op.Set("db.transaction.read_only", cfg.ReadOnly).Set("db.transaction.isolation", cfg.Isolation.String())
+
 	for attempt := uint(1); ; attempt++ {
-		err := database.RunInTransaction(ctx, writeDB, rollback, fn)
+		err := database.RunInTransaction(ctx, db, rollback, fn, opts...)
 		if err == nil {
 			op.Set("db.transaction.attempts", attempt)
 

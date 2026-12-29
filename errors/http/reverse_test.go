@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -74,6 +74,13 @@ func TestErrorForCode(T *testing.T) {
 		test.Nil(t, ErrorForCode(ErrValidatingRequestInput))
 		test.Nil(t, ErrorForCode(ErrNothingSpecific))
 		test.Nil(t, ErrorForCode(ErrorCode("E999")))
+	})
+
+	T.Run("does not report a remote context error as the caller's own", func(t *testing.T) {
+		t.Parallel()
+
+		test.Nil(t, ErrorForCode(ErrRequestCanceled))
+		test.Nil(t, ErrorForCode(ErrRequestTimedOut))
 	})
 
 	T.Run("inverts the forward mapping for every code it claims", func(t *testing.T) {

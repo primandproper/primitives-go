@@ -3,13 +3,13 @@ package embeddingscfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/embeddings"
-	"github.com/primandproper/primitives-go/v2/embeddings/cohere"
-	embeddingsnoop "github.com/primandproper/primitives-go/v2/embeddings/noop"
-	"github.com/primandproper/primitives-go/v2/embeddings/ollama"
-	"github.com/primandproper/primitives-go/v2/embeddings/openai"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/embeddings"
+	"github.com/primandproper/primitives-go/v3/embeddings/cohere"
+	embeddingsnoop "github.com/primandproper/primitives-go/v3/embeddings/noop"
+	"github.com/primandproper/primitives-go/v3/embeddings/ollama"
+	"github.com/primandproper/primitives-go/v3/embeddings/openai"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // NewEmbedder provides an Embedder from config.

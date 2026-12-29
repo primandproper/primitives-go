@@ -2,10 +2,12 @@ package compression
 
 import (
 	"encoding/base64"
+	"fmt"
+	"math"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -51,6 +53,39 @@ func TestNewCompressor(T *testing.T) {
 		must.Error(t, err)
 		must.Nil(t, comp)
 	})
+}
+
+func TestNewCompressor_maxDecompressedBytes(T *testing.T) {
+	T.Parallel()
+
+	for _, a := range []Algorithm{AlgorithmZstd, AlgorithmS2} {
+		// The bounded copy reads limit+1 bytes. These limits overflowed that sum,
+		// and decompression returned nothing and no error.
+		for _, limit := range []uint64{math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+			T.Run(fmt.Sprintf("%s rejects %d", a, limit), func(t *testing.T) {
+				t.Parallel()
+
+				c, err := NewCompressor(a, WithMaxDecompressedBytes(limit))
+				test.Error(t, err)
+				test.Nil(t, c)
+			})
+		}
+
+		T.Run(string(a)+" round trips at the largest limit", func(t *testing.T) {
+			t.Parallel()
+
+			c, err := NewCompressor(a, WithMaxDecompressedBytes(math.MaxInt64-1))
+			must.NoError(t, err)
+
+			payload := []byte("a modest payload")
+			compressed, err := c.CompressBytes(payload)
+			must.NoError(t, err)
+
+			decompressed, err := c.DecompressBytes(compressed)
+			must.NoError(t, err)
+			test.Eq(t, payload, decompressed)
+		})
+	}
 }
 
 func Test_compressor_CompressBytes(T *testing.T) {
@@ -291,6 +326,33 @@ func TestCompressor_DecompressBytes_boundsConcatenatedFrames(T *testing.T) {
 		test.ErrorIs(t, err, ErrDecompressedTooLarge)
 		test.Nil(t, out)
 	})
+}
+
+// A zstd frame declares a window larger than its content, and the decoder used to
+// be held to a window no larger than the limit: a one-byte payload was refused
+// under any limit below 1 KiB, and one of 200,000 bytes under a limit equal to
+// its size.
+func TestCompressor_DecompressBytes_limitBelowTheWindow(T *testing.T) {
+	T.Parallel()
+
+	for _, a := range []Algorithm{AlgorithmZstd, AlgorithmS2} {
+		for _, size := range []int{1, 1024, 200_000} {
+			T.Run(fmt.Sprintf("%s, %d bytes", a, size), func(t *testing.T) {
+				t.Parallel()
+
+				c, err := NewCompressor(a, WithMaxDecompressedBytes(uint64(size)))
+				must.NoError(t, err)
+
+				payload := make([]byte, size)
+				compressed, err := c.CompressBytes(payload)
+				must.NoError(t, err)
+
+				decompressed, err := c.DecompressBytes(compressed)
+				must.NoError(t, err)
+				test.Eq(t, payload, decompressed)
+			})
+		}
+	}
 }
 
 func TestErrInvalidAlgorithm(T *testing.T) {

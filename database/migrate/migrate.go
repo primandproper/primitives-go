@@ -5,17 +5,18 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"math"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing/fnv"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing/fnv"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -32,12 +33,14 @@ var _ database.Migrator = (*Migrator)(nil)
 // genuinely stuck lock fails the deploy instead of hanging it.
 const (
 	// DefaultLockProbeInterval is how often a waiting process re-checks the
-	// advisory lock.
+	// migration lock.
 	DefaultLockProbeInterval = time.Second
-	// DefaultLockTimeout is how long Migrate waits to acquire the lock.
+	// DefaultLockTimeout is how long Migrate waits to acquire the lock. It is
+	// longer than the 30-second lease on the MySQL lock, so a replica queued
+	// behind one that died outlasts the dead one's lease.
 	DefaultLockTimeout = time.Minute
 	// DefaultUnlockProbeInterval is how often a process re-tries releasing the
-	// advisory lock.
+	// migration lock.
 	DefaultUnlockProbeInterval = time.Second
 	// DefaultUnlockTimeout is how long Migrate waits to release the lock.
 	DefaultUnlockTimeout = 30 * time.Second
@@ -91,8 +94,8 @@ func WithLogger(logger logging.Logger) Option {
 
 // WithTracerProvider attaches a tracer provider. Migrate is worth tracing: it
 // is typically the longest blocking step in service startup, and on Postgres
-// it can spend up to a minute waiting on the advisory lock behind a peer that
-// is migrating.
+// and MySQL it can spend up to a minute waiting on the migration lock behind a
+// peer that is migrating.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(m *Migrator) {
 		m.tracerProvider = tracerProvider
@@ -133,10 +136,11 @@ func WithGeneratedMigration(version uint64, name, body string) Option {
 	}
 }
 
-// WithLockKey partitions the Postgres advisory lock ID. Deployments sharing a
-// database should share a key (the default empty key is fine); schema-isolated
-// parallel tests pass their schema name so they migrate concurrently instead
-// of queueing on one global lock.
+// WithLockKey partitions the migration lock: the advisory lock ID on Postgres,
+// the lock table's row on MySQL. Deployments sharing a database should share a
+// key (the default empty key is fine); schema-isolated parallel tests pass their
+// schema name so they migrate concurrently instead of queueing on one global
+// lock.
 func WithLockKey(key string) Option {
 	return func(m *Migrator) {
 		m.lockKey = key
@@ -153,8 +157,8 @@ func WithLockKey(key string) Option {
 // and keep sharing one lock; test schemas resolve to themselves and never
 // contend, so parallel setup stays parallel rather than becoming a queue.
 //
-// It overrides WithLockKey, and it does nothing outside Postgres, where there is
-// no advisory lock to partition. A search_path naming only schemas that do not
+// It overrides WithLockKey, and it does nothing outside Postgres: a MySQL schema
+// is a database, and the lock table already lives in the one being migrated. A search_path naming only schemas that do not
 // exist has no current schema, and Migrate fails rather than silently falling
 // back to the global key.
 func WithSchemaScopedLockKey() Option {
@@ -163,18 +167,19 @@ func WithSchemaScopedLockKey() Option {
 	}
 }
 
-// WithoutLock disables the Postgres session advisory lock. Only safe when
-// exactly one process can be migrating at a time.
+// WithoutLock disables the migration lock, on Postgres and MySQL alike. Only
+// safe when exactly one process can be migrating at a time.
 func WithoutLock() Option {
 	return func(m *Migrator) {
 		m.withoutLock = true
 	}
 }
 
-// WithLockTimeout sets how long Migrate waits to acquire the Postgres advisory
-// lock, re-checking every probeInterval. Raise the timeout for a deployment
-// whose migrations legitimately run longer than a minute, so replicas queued
-// behind the winner do not give up mid-deploy.
+// WithLockTimeout sets how long Migrate waits to acquire the migration lock,
+// re-checking every probeInterval. Raise the timeout for a deployment whose
+// migrations legitimately run longer than a minute, so replicas queued behind
+// the winner do not give up mid-deploy. On MySQL, a timeout under the lock's
+// 30-second lease gives up before a dead peer's lock can expire.
 //
 // goose measures the probe interval in whole seconds, so probeInterval must be
 // a positive whole number of seconds and timeout must be at least one probe
@@ -187,10 +192,10 @@ func WithLockTimeout(probeInterval, timeout time.Duration) Option {
 	}
 }
 
-// WithUnlockTimeout sets how long Migrate waits to release the Postgres
-// advisory lock, re-trying every probeInterval. It carries the same
-// whole-seconds constraint as WithLockTimeout. Defaults are
-// DefaultUnlockProbeInterval and DefaultUnlockTimeout.
+// WithUnlockTimeout sets how long Migrate waits to release the migration lock,
+// re-trying every probeInterval. It carries the same whole-seconds constraint as
+// WithLockTimeout. Defaults are DefaultUnlockProbeInterval and
+// DefaultUnlockTimeout.
 func WithUnlockTimeout(probeInterval, timeout time.Duration) Option {
 	return func(m *Migrator) {
 		m.unlockProbeInterval = probeInterval
@@ -295,8 +300,13 @@ func (g *gooseLogger) Fatalf(format string, v ...any) {
 
 // Migrate implements database.Migrator: it applies all pending migrations,
 // and is idempotent — an up-to-date database is a no-op. Concurrent callers
-// against one Postgres database serialize on the session advisory lock, so
-// racing replicas wait for the winner instead of erroring.
+// against one Postgres or MySQL database serialize on the migration lock, so
+// racing replicas wait for the winner instead of erroring. SQLite takes no
+// lock.
+//
+// Under the MySQL lock, db needs a pool of at least two connections and a DSN
+// with parseTime=true; Migrate reports either one missing rather than waiting
+// out the lock timeout. See the package documentation.
 func (m *Migrator) Migrate(ctx context.Context, db *sql.DB) error {
 	ctx, op := m.o11y.Begin(ctx, observability.WithValue("migrate.dialect", string(m.dialect)))
 	defer op.End()
@@ -319,33 +329,18 @@ func (m *Migrator) Migrate(ctx context.Context, db *sql.DB) error {
 
 	providerOpts := []goose.ProviderOption{goose.WithLogger(&gooseLogger{logger: op.Logger()})}
 
-	locked := m.dialect == dialect.Postgres && !m.withoutLock
+	locked := m.dialect != dialect.SQLite && !m.withoutLock
 	op.Set("migrate.locked", locked)
 
 	if locked {
-		key, keyErr := m.resolveLockKey(ctx, db)
-		if keyErr != nil {
-			m.errCounter.Add(ctx, 1)
-
-			return op.Error(keyErr, "resolving migration lock key")
-		}
-
-		id := lockID(key)
-		op.Set(keys.LockKeyKey, key).Set(keys.LockIDKey, id)
-		op.Set("migrate.lock_timeout", m.lockTimeout)
-
-		locker, lockErr := lock.NewPostgresSessionLocker(
-			lock.WithLockID(id),
-			lock.WithLockTimeout(m.lockPeriod, m.lockThreshold),
-			lock.WithUnlockTimeout(m.unlockPeriod, m.unlockThreshold),
-		)
+		lockOption, lockErr := m.lockOption(ctx, db, op)
 		if lockErr != nil {
 			m.errCounter.Add(ctx, 1)
 
-			return op.Error(lockErr, "building migration session locker")
+			return op.Error(lockErr, "preparing migration lock")
 		}
 
-		providerOpts = append(providerOpts, goose.WithSessionLocker(locker))
+		providerOpts = append(providerOpts, lockOption)
 	}
 
 	// Instance-based provider: no package-global goose state, so parallel
@@ -358,7 +353,7 @@ func (m *Migrator) Migrate(ctx context.Context, db *sql.DB) error {
 	}
 
 	// Logged before Up rather than after, because Up is where a losing replica
-	// blocks on the advisory lock for up to the configured lock timeout.
+	// blocks on the migration lock for up to the configured lock timeout.
 	// Without this line, that wait is indistinguishable from a hang.
 	if locked {
 		op.Logger().Info("acquiring migration lock and applying migrations")
@@ -381,6 +376,75 @@ func (m *Migrator) Migrate(ctx context.Context, db *sql.DB) error {
 		Logger().
 		WithValue("duration_ms", time.Since(startTime).Milliseconds()).
 		Info("migrations applied")
+
+	return nil
+}
+
+// lockOption builds the dialect's migration lock as the provider option goose
+// takes it through. goose accepts a session locker or a table locker but not
+// both, so each dialect gets exactly one.
+func (m *Migrator) lockOption(ctx context.Context, db *sql.DB, op observability.Operation) (goose.ProviderOption, error) {
+	op.Set("migrate.lock_timeout", m.lockTimeout)
+
+	if m.dialect == dialect.MySQL {
+		if err := checkTableLockable(ctx, db); err != nil {
+			return nil, err
+		}
+
+		id := tableLockID(m.lockKey)
+		op.Set(keys.LockKeyKey, m.lockKey).Set(keys.LockIDKey, id)
+
+		locker, err := lock.NewMySQLTableLocker(
+			lock.WithTableLockID(id),
+			lock.WithTableLockTimeout(m.lockProbeInterval, m.lockThreshold),
+			lock.WithTableUnlockTimeout(m.unlockProbeInterval, m.unlockThreshold),
+		)
+		if err != nil {
+			return nil, errors.Wrap(err, "building migration table locker")
+		}
+
+		return goose.WithLocker(locker), nil
+	}
+
+	key, err := m.resolveLockKey(ctx, db)
+	if err != nil {
+		return nil, errors.Wrap(err, "resolving migration lock key")
+	}
+
+	id := lockID(key)
+	op.Set(keys.LockKeyKey, key).Set(keys.LockIDKey, id)
+
+	locker, err := lock.NewPostgresSessionLocker(
+		lock.WithLockID(id),
+		lock.WithLockTimeout(m.lockPeriod, m.lockThreshold),
+		lock.WithUnlockTimeout(m.unlockPeriod, m.unlockThreshold),
+	)
+	if err != nil {
+		return nil, errors.Wrap(err, "building migration session locker")
+	}
+
+	return goose.WithSessionLocker(locker), nil
+}
+
+// checkTableLockable reports a pool goose's MySQL table locker cannot work with.
+// Neither problem surfaces usefully on its own. goose holds one connection for
+// the run while the locker draws others from the same pool, so a pool of one
+// blocks until ctx ends, which may be never. And the locker scans its lease
+// into a time.Time, so without parseTime every attempt fails and is retried for
+// the whole lock timeout.
+func checkTableLockable(ctx context.Context, db *sql.DB) error {
+	if db.Stats().MaxOpenConnections == 1 {
+		return errors.New("the MySQL migration lock needs a pool of at least 2 open connections, got a maximum of 1; raise it or use WithoutLock")
+	}
+
+	var now any
+	if err := db.QueryRowContext(ctx, "SELECT NOW(6)").Scan(&now); err != nil {
+		return errors.Wrap(err, "reading the server time")
+	}
+
+	if _, ok := now.(time.Time); !ok {
+		return errors.New("the MySQL migration lock needs parseTime=true in the DSN; add it or use WithoutLock")
+	}
 
 	return nil
 }
@@ -448,4 +512,10 @@ func gooseDialect(d dialect.Dialect) (goose.Dialect, error) {
 // never corruption.
 func lockID(key string) int64 {
 	return int64(fnv.Sum64a([]byte("platform-migrations:" + key)))
+}
+
+// tableLockID is lockID for goose's table locker, which rejects an ID that is
+// not positive: the sign bit is dropped, and zero becomes one.
+func tableLockID(key string) int64 {
+	return max(lockID(key)&math.MaxInt64, 1)
 }

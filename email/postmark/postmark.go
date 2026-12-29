@@ -6,14 +6,15 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	"github.com/primandproper/primitives-go/v2/email"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/email"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
-	"github.com/keighl/postmark"
+	"github.com/mrz1836/postmark"
 )
 
 const (
@@ -44,12 +45,12 @@ type (
 )
 
 // NewPostmarkEmailer returns a new Postmark-backed Emailer.
-func NewPostmarkEmailer(cfg *Config, client *http.Client, circuitBreaker circuitbreaking.CircuitBreaker, opts ...Option) (*Emailer, error) {
+func NewPostmarkEmailer(cfg *Config, client *http.Client, opts ...Option) (*Emailer, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
 
-	if strings.TrimSpace(cfg.ServerToken) == "" {
+	if strings.TrimSpace(cfg.ServerToken.Reveal()) == "" {
 		return nil, ErrEmptyServerToken
 	}
 
@@ -76,7 +77,7 @@ func NewPostmarkEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		return nil, platformerrors.Wrap(err, "creating latency histogram")
 	}
 
-	pm := postmark.NewClient(cfg.ServerToken, "")
+	pm := postmark.NewClient(cfg.ServerToken.Reveal(), "")
 	pm.HTTPClient = client
 	if cfg.BaseURL != "" {
 		pm.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")
@@ -88,47 +89,65 @@ func NewPostmarkEmailer(cfg *Config, client *http.Client, circuitBreaker circuit
 		errorCounter:   errorCounter,
 		latencyHist:    latencyHist,
 		client:         pm,
-		circuitBreaker: circuitBreaker,
+		circuitBreaker: circuitbreakingcfg.EnsureCircuitBreaker(o.circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 	}
 
 	return e, nil
 }
 
 // SendEmail sends an email.
-func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) error {
+func (e *Emailer) SendEmail(ctx context.Context, details *email.OutboundEmailMessage) (*email.Receipt, error) {
 	ctx, op := e.o11y.Begin(ctx)
 	defer op.End()
 
-	if details == nil {
-		return platformerrors.New("nil outbound email message")
+	if err := details.Validate(); err != nil {
+		return nil, op.Error(err, "validating email")
 	}
 
 	defer op.Time(ctx, nil, e.latencyHist)()
 
 	op.Set(keys.EmailSubjectKey, details.Subject).Set(keys.EmailToAddressKey, details.ToAddress).Set(keys.EmailFromAddressKey, details.FromAddress)
 
+	from, err := email.FormatAddress(details.FromName, details.FromAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting from address")
+	}
+
+	to, err := email.FormatAddress(details.ToName, details.ToAddress)
+	if err != nil {
+		return nil, op.Error(err, "formatting to address")
+	}
+
+	replyTo, err := details.ReplyTo()
+	if err != nil {
+		return nil, op.Error(err, "formatting reply-to address")
+	}
+
 	if e.circuitBreaker.CannotProceed() {
-		return circuitbreaking.ErrCircuitBroken
+		return nil, circuitbreaking.ErrCircuitBroken
 	}
 
 	pmEmail := postmark.Email{
-		From:     email.FormatAddress(details.FromName, details.FromAddress),
-		To:       email.FormatAddress(details.ToName, details.ToAddress),
+		From:     from,
+		To:       to,
 		Subject:  details.Subject,
-		HtmlBody: details.HTMLContent,
-		ReplyTo:  details.ReplyTo(),
+		HTMLBody: details.HTMLContent,
+		TextBody: details.TextContent,
+		ReplyTo:  replyTo,
 	}
 
-	resp, err := e.client.SendEmail(pmEmail)
+	resp, err := e.client.SendEmail(ctx, pmEmail)
 	if err != nil {
-		e.circuitBreaker.Failed()
+		// net/http returns the context's cause in place of context.Canceled, so a
+		// cancellation that carries one is only recognizable from ctx.
+		circuitbreaking.Report(e.circuitBreaker, platformerrors.Join(err, ctx.Err()))
 		e.errorCounter.Add(ctx, 1)
-		return op.Error(err, "sending email")
+		return nil, op.Error(err, "sending email")
 	}
 
 	op.Set("email.message_id", resp.MessageID)
 
 	e.circuitBreaker.Succeeded()
 	e.sendCounter.Add(ctx, 1)
-	return nil
+	return &email.Receipt{ProviderMessageID: resp.MessageID}, nil
 }

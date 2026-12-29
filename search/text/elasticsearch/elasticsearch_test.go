@@ -9,14 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	"github.com/primandproper/primitives-go/v2/testutils/containers"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	"github.com/primandproper/primitives-go/v3/testutils/containers"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -96,7 +97,7 @@ func runWithContainerBackedElasticsearch(tb testing.TB, fn func(cfg *Config)) {
 				Address:               container.Settings.Address,
 				IndexOperationTimeout: 0,
 				Username:              "elastic",
-				Password:              container.Settings.Password,
+				Password:              config.Secret(container.Settings.Password),
 				CACert:                container.Settings.CACert,
 			})
 		},
@@ -119,6 +120,9 @@ func TestElasticsearch_Container(T *testing.T) {
 	}
 
 	runWithContainerBackedElasticsearch(T, func(cfg *Config) {
+		runFilterTests(T, cfg)
+		runRoundedFilterTests(T, cfg)
+
 		// --- ensureIndices ---
 
 		T.Run("ensureIndices creates index when it does not exist", func(t *testing.T) {
@@ -618,6 +622,14 @@ func Test_elasticsearchIsReadyToInit_Unit(T *testing.T) {
 
 func TestNewIndexManager_Unit(T *testing.T) {
 	T.Parallel()
+
+	T.Run("with nil config", func(t *testing.T) {
+		t.Parallel()
+
+		im, err := NewIndexManager[example](t.Context(), nil, "test", cbnoop.NewCircuitBreaker())
+		test.ErrorIs(t, err, ErrNilConfig)
+		test.Nil(t, im)
+	})
 
 	T.Run("succeeds with mock server", func(t *testing.T) {
 		t.Parallel()

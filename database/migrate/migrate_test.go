@@ -5,28 +5,33 @@ import (
 	"database/sql"
 	"embed"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/pgtest"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/mysqltest"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	_ "modernc.org/sqlite"
 )
@@ -476,6 +481,100 @@ func TestMigrator_Migrate_Failures(T *testing.T) {
 	})
 }
 
+// lockedAttribute runs a Migrator with a recording tracer and answers with the
+// migrate.locked attribute its span carried, along with Migrate's error.
+func lockedAttribute(t *testing.T, d dialect.Dialect, migrations fs.FS, db *sql.DB, opts ...Option) (locked bool, migrateErr error) {
+	t.Helper()
+
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { must.NoError(t, provider.Shutdown(context.Background())) })
+
+	m, err := New(d, migrations, append(opts, WithTracerProvider(provider))...)
+	must.NoError(t, err)
+
+	migrateErr = m.Migrate(t.Context(), db)
+
+	for _, span := range recorder.Ended() {
+		attrs := span.Attributes()
+		for idx := range attrs {
+			if attr := &attrs[idx]; string(attr.Key) == "migrate.locked" {
+				return attr.Value.AsBool(), migrateErr
+			}
+		}
+	}
+
+	t.Fatal("no span carried migrate.locked")
+
+	return false, migrateErr
+}
+
+func TestMigrator_Migrate_LockedAttribute(T *testing.T) {
+	T.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		dialect dialect.Dialect
+		opts    []Option
+		want    bool
+	}{
+		{name: "postgres", dialect: dialect.Postgres, want: true},
+		{name: "mysql", dialect: dialect.MySQL, want: true},
+		{name: "sqlite", dialect: dialect.SQLite, want: false},
+		{name: "postgres without lock", dialect: dialect.Postgres, opts: []Option{WithoutLock()}, want: false},
+		{name: "mysql without lock", dialect: dialect.MySQL, opts: []Option{WithoutLock()}, want: false},
+	} {
+		T.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The handle is SQLite whatever the dialect, so the others fail
+			// once they reach it. The attribute is set before that.
+			got, err := lockedAttribute(t, tc.dialect, testMigrations(t), openSQLite(t), tc.opts...)
+			test.EqOp(t, tc.want, got)
+			test.EqOp(t, tc.dialect != dialect.SQLite, err != nil)
+		})
+	}
+}
+
+func TestCheckTableLockable(T *testing.T) {
+	T.Parallel()
+
+	T.Run("rejects a pool of one connection", func(t *testing.T) {
+		t.Parallel()
+
+		db := openSQLite(t)
+		db.SetMaxOpenConns(1)
+
+		test.ErrorContains(t, checkTableLockable(t.Context(), db), "at least 2 open connections")
+	})
+
+	T.Run("reports a failure reading the server time", func(t *testing.T) {
+		t.Parallel()
+
+		// sqlite has no NOW function.
+		test.ErrorContains(t, checkTableLockable(t.Context(), openSQLite(t)), "reading the server time")
+	})
+}
+
+func TestTableLockID(T *testing.T) {
+	T.Parallel()
+
+	T.Run("always positive, stable per key, distinct across keys", func(t *testing.T) {
+		t.Parallel()
+
+		var sawNegative bool
+		for _, key := range []string{"", "a", "b", "public", "tenant-a", "billing"} {
+			sawNegative = sawNegative || lockID(key) < 0
+			test.Positive(t, tableLockID(key))
+			test.EqOp(t, lockID(key)&math.MaxInt64, tableLockID(key))
+		}
+
+		// Otherwise nothing above exercised the dropped sign bit.
+		test.True(t, sawNegative)
+		test.NotEqOp(t, tableLockID("a"), tableLockID("b"))
+	})
+}
+
 func TestLockID(T *testing.T) {
 	T.Parallel()
 
@@ -694,4 +793,131 @@ func TestMigrator_Migrate_PostgresContainer(T *testing.T) {
 			test.EqOp(t, 0, countRows(t, db, "migrate_test_order_items"))
 		})
 	}, pgtest.WithCredentials("migratetest", "migratetest", "migratetest"))
+}
+
+// slowMySQLMigrations records each application as a row, so a migration that ran
+// twice shows up as two. The sleep keeps the winner migrating long enough that
+// the other replicas always arrive while it is still at work.
+func slowMySQLMigrations() fs.FS {
+	return fstest.MapFS{
+		"00001_log.sql":    {Data: []byte("CREATE TABLE applied_log (seq INT AUTO_INCREMENT PRIMARY KEY, version INT NOT NULL);")},
+		"00002_slow.sql":   {Data: []byte("INSERT INTO applied_log (version) VALUES (2);\nDO SLEEP(2);")},
+		"00003_widget.sql": {Data: []byte("CREATE TABLE lock_test_widgets (id INT PRIMARY KEY);\nINSERT INTO applied_log (version) VALUES (3);")},
+	}
+}
+
+func TestMigrator_Migrate_MySQLContainer(T *testing.T) {
+	T.Parallel()
+
+	mysqltest.Run(T, func(ctx context.Context, my *mysqltest.Instance) {
+		root := my.Open(T, my.RootConnectionString(T))
+
+		// freshDSN creates an empty database for one subtest, since the lock and
+		// version tables are per-database.
+		freshDSN := func(t *testing.T, name, params string) string {
+			t.Helper()
+
+			_, err := root.ExecContext(ctx, "CREATE DATABASE "+name)
+			must.NoError(t, err)
+
+			host, err := my.Container.Host(ctx)
+			must.NoError(t, err)
+			port, err := my.Container.MappedPort(ctx, "3306/tcp")
+			must.NoError(t, err)
+
+			return "root:" + my.Password + "@tcp(" + host + ":" + port.Port() + ")/" + name + params
+		}
+
+		lockTables := func(t *testing.T, db *sql.DB) int {
+			t.Helper()
+
+			var n int
+			must.NoError(t, db.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'goose_lock'",
+			).Scan(&n))
+
+			return n
+		}
+
+		T.Run("concurrent replicas apply every migration exactly once", func(t *testing.T) {
+			t.Parallel()
+
+			const replicas = 3
+
+			dsn := freshDSN(t, "lock_concurrent", "?parseTime=true")
+
+			// Each "replica" gets its own pool, as separate processes would, at
+			// the smallest size the lock allows.
+			pools := make([]*sql.DB, replicas)
+			for idx := range pools {
+				pools[idx] = my.Open(t, dsn)
+				pools[idx].SetMaxOpenConns(2)
+			}
+
+			errs := make([]error, replicas)
+
+			var wg sync.WaitGroup
+			for idx := range replicas {
+				wg.Go(func() {
+					m, newErr := New(dialect.MySQL, slowMySQLMigrations())
+					if newErr != nil {
+						errs[idx] = newErr
+
+						return
+					}
+
+					errs[idx] = m.Migrate(t.Context(), pools[idx])
+				})
+			}
+			wg.Wait()
+
+			for idx, migrateErr := range errs {
+				must.NoError(t, migrateErr, must.Sprintf("replica %d", idx))
+			}
+
+			test.EqOp(t, 2, countRows(t, pools[0], "applied_log"))
+			test.EqOp(t, 0, countRows(t, pools[0], "lock_test_widgets"))
+			test.EqOp(t, 3, countRows(t, pools[0], "goose_db_version WHERE version_id > 0"))
+			test.EqOp(t, 1, lockTables(t, pools[0]))
+			test.EqOp(t, 0, countRows(t, pools[0], "goose_lock WHERE locked"))
+		})
+
+		T.Run("a successful run reports itself locked", func(t *testing.T) {
+			t.Parallel()
+
+			db := my.Open(t, freshDSN(t, "lock_attribute", "?parseTime=true"))
+
+			// WithSchemaScopedLockKey is documented to do nothing here, and
+			// would fail the run if it asked MySQL for current_schema().
+			locked, err := lockedAttribute(t, dialect.MySQL, testMigrations(t), db, WithSchemaScopedLockKey())
+			must.NoError(t, err)
+			test.True(t, locked)
+		})
+
+		T.Run("WithoutLock needs neither the lock table, a second connection nor parseTime", func(t *testing.T) {
+			t.Parallel()
+
+			db := my.Open(t, freshDSN(t, "lock_disabled", ""))
+			db.SetMaxOpenConns(1)
+
+			locked, err := lockedAttribute(t, dialect.MySQL, testMigrations(t), db, WithoutLock())
+			must.NoError(t, err)
+			test.False(t, locked)
+
+			test.EqOp(t, 0, countRows(t, db, "migrate_test_order_items"))
+			test.EqOp(t, 0, lockTables(t, db))
+		})
+
+		T.Run("a DSN without parseTime is rejected up front", func(t *testing.T) {
+			t.Parallel()
+
+			db := my.Open(t, freshDSN(t, "lock_no_parse_time", ""))
+
+			m, err := New(dialect.MySQL, testMigrations(t))
+			must.NoError(t, err)
+
+			test.ErrorContains(t, m.Migrate(t.Context(), db), "parseTime=true")
+			test.EqOp(t, 0, lockTables(t, db))
+		})
+	})
 }

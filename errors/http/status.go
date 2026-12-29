@@ -4,6 +4,11 @@ import (
 	"net/http"
 )
 
+// StatusClientClosedRequest is the status for a request whose client went away
+// before it was answered. It is nginx's, and net/http has no constant for it
+// because it was never registered.
+const StatusClientClosedRequest = 499
+
 // codeToStatus maps a known ErrorCode to the HTTP status code it should produce.
 // Codes not present here fall back to http.StatusInternalServerError, which keeps
 // unknown or server-side failures from leaking as anything other than a 500.
@@ -59,7 +64,11 @@ var codeToStatus = map[ErrorCode]int{
 	// perform. ErrRecipientUnverified is deliberately absent from this table and
 	// so resolves to 500: see its own documentation for why a trial account is
 	// the deployment's failure rather than the request's.
-	ErrRecipientOptedOut: http.StatusConflict, // E124
+	ErrRecipientOptedOut:    http.StatusConflict,             // E124
+	ErrUnsupportedMediaType: http.StatusUnsupportedMediaType, // E126
+	ErrUserAlreadyExists:    http.StatusConflict,             // E127
+	ErrRequestCanceled:      StatusClientClosedRequest,       // E128
+	ErrRequestTimedOut:      http.StatusGatewayTimeout,       // E129
 }
 
 // HTTPStatusForCode returns the HTTP status code that corresponds to an ErrorCode.

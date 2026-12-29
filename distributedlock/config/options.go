@@ -1,10 +1,11 @@
 package distributedlockcfg
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures how this package's constructors assemble their lockers.
@@ -21,6 +22,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	scoped          []distributedlock.ScopedOption
 }
 
 // newOptions applies opts, ignoring nil entries.
@@ -33,6 +35,15 @@ func newOptions(opts []Option) *options {
 	}
 
 	return o
+}
+
+// WithScopedOptions passes opts to the generic scoped adapter NewScopedLocker
+// wraps around the redis and memory lockers, which applies them after the
+// options it derives from configuration — so a caller can override anything,
+// Config.ScopedTTL included. The postgres and noop scoped lockers are not that
+// adapter and ignore them, as does NewLocker.
+func WithScopedOptions(opts ...distributedlock.ScopedOption) Option {
+	return func(o *options) { o.scoped = append(o.scoped, opts...) }
 }
 
 // WithLogger attaches a logger. An absent logger logs nowhere.

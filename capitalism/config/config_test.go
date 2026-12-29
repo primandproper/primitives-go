@@ -4,8 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/capitalism/revenuecat"
-	"github.com/primandproper/primitives-go/v2/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/capitalism/revenuecat"
+	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/config"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -20,7 +21,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -42,7 +43,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		test.NoError(t, (&Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}).ValidateWithContext(ctx))
 
 		test.Error(t, (&Config{Provider: RevenueCatProvider}).ValidateWithContext(ctx))
@@ -57,7 +58,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		// never named it.
 		cfg := &Config{
 			Provider:   StripeProvider,
-			Stripe:     &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:     &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 			RevenueCat: &revenuecat.Config{},
 		}
 
@@ -95,7 +96,7 @@ func TestNewPaymentManager(T *testing.T) {
 
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123"},
 		}
 
 		pm, err := NewPaymentManager(t.Context(), cfg)
@@ -103,17 +104,30 @@ func TestNewPaymentManager(T *testing.T) {
 		test.NotNil(t, pm)
 	})
 
-	T.Run("with revenuecat provider", func(t *testing.T) {
+	T.Run("requires an API key for stripe", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider: StripeProvider,
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
+		}
+
+		pm, err := NewPaymentManager(t.Context(), cfg)
+		test.ErrorIs(t, err, stripe.ErrAPIKeyNotConfigured)
+		test.Nil(t, pm)
+	})
+
+	T.Run("refuses a payment manager for revenuecat", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		pm, err := NewPaymentManager(t.Context(), cfg)
-		must.NoError(t, err)
-		test.NotNil(t, pm)
+		test.ErrorIs(t, err, revenuecat.ErrOutboundUnsupported)
+		test.Nil(t, pm)
 	})
 
 	T.Run("the noop provider returns the noop manager", func(t *testing.T) {
@@ -139,6 +153,71 @@ func TestNewPaymentManager(T *testing.T) {
 	})
 }
 
+func TestNewWebhookHandler(T *testing.T) {
+	T.Parallel()
+
+	T.Run("with stripe provider", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider: StripeProvider,
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
+		}
+
+		handler, err := NewWebhookHandler(t.Context(), cfg)
+		must.NoError(t, err)
+		test.NotNil(t, handler)
+	})
+
+	T.Run("requires a webhook secret for stripe", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider: StripeProvider,
+			Stripe:   &stripe.Config{APIKey: "sk_test_123"},
+		}
+
+		handler, err := NewWebhookHandler(t.Context(), cfg)
+		test.ErrorIs(t, err, stripe.ErrWebhookSecretNotConfigured)
+		test.Nil(t, handler)
+	})
+
+	T.Run("with revenuecat provider", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider:   RevenueCatProvider,
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
+		}
+
+		handler, err := NewWebhookHandler(t.Context(), cfg)
+		must.NoError(t, err)
+		test.NotNil(t, handler)
+	})
+
+	T.Run("the noop provider returns the noop handler", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: NoopProvider}
+
+		handler, err := NewWebhookHandler(t.Context(), cfg)
+		must.NoError(t, err)
+		test.NotNil(t, handler)
+	})
+
+	T.Run("with unknown provider", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Provider: "unknown",
+		}
+
+		handler, err := NewWebhookHandler(t.Context(), cfg)
+		test.Nil(t, handler)
+		test.Error(t, err)
+	})
+}
+
 func TestNewUsageReporter(T *testing.T) {
 	T.Parallel()
 
@@ -147,7 +226,7 @@ func TestNewUsageReporter(T *testing.T) {
 
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: config.Secret(t.Name())},
 		}
 
 		reporter, err := NewUsageReporter(t.Context(), cfg)
@@ -162,7 +241,7 @@ func TestNewUsageReporter(T *testing.T) {
 		// key could do nothing at all.
 		cfg := &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		_, err := NewUsageReporter(t.Context(), cfg)
@@ -178,7 +257,7 @@ func TestNewUsageReporter(T *testing.T) {
 		// from one that is billing.
 		cfg := &Config{
 			Provider:   RevenueCatProvider,
-			RevenueCat: &revenuecat.Config{WebhookSecret: t.Name()},
+			RevenueCat: &revenuecat.Config{WebhookSecret: config.Secret(t.Name())},
 		}
 
 		reporter, err := NewUsageReporter(t.Context(), cfg)
@@ -190,11 +269,11 @@ func TestNewUsageReporter(T *testing.T) {
 		// looking for the wrong thing.
 		test.False(t, errors.Is(err, revenuecat.ErrOutboundUnsupported))
 
-		// The same config still builds a payment manager, which is what makes this
-		// a refusal of one half rather than of the provider.
-		pm, err := NewPaymentManager(t.Context(), cfg)
+		// The same config still builds a webhook handler, which is what makes this
+		// a refusal of one direction rather than of the provider.
+		handler, err := NewWebhookHandler(t.Context(), cfg)
 		must.NoError(t, err)
-		test.NotNil(t, pm)
+		test.NotNil(t, handler)
 	})
 
 	T.Run("disabled returns noop", func(t *testing.T) {

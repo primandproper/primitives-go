@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -18,6 +18,10 @@ const (
 
 // buildClient constructs an HTTP client from resolved options.
 func (c *clientConfig) buildClient() (*http.Client, error) {
+	if c.transport != nil && len(c.dialGuards) > 0 {
+		return nil, ErrDialGuardWithTransport
+	}
+
 	obs, err := newTransportObserver(c.logger, c.tracerProvider, c.metricsProvider)
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "instrumenting the HTTP client")
@@ -25,12 +29,25 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 
 	transport := c.transport
 	if transport == nil {
+		dialer := &net.Dialer{
+			Timeout:   c.timeout,
+			KeepAlive: defaultKeepAlive,
+		}
+		proxy := http.ProxyFromEnvironment
+
+		if len(c.dialGuards) > 0 {
+			dialer.Control = dialControl(c.dialGuards)
+
+			// Through a proxy the guard would judge the proxy's address and
+			// never see the target's.
+			proxy = nil
+		}
+
 		transport = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   c.timeout,
-				KeepAlive: defaultKeepAlive,
-			}).DialContext,
+			Proxy:       proxy,
+			DialContext: dialer.DialContext,
+			// net/http turns automatic HTTP/2 off when DialContext is set.
+			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          c.maxIdleConns,
 			MaxIdleConnsPerHost:   c.maxIdleConnsPerHost,
 			TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
@@ -45,15 +62,18 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		// configured a provider of its own would have its client spans quietly
 		// go somewhere else. EnsureTracerProvider makes the absent case a noop
 		// provider rather than that global.
+		//
+		// spanURLTransport goes directly inside it, to take the query back out
+		// of the URL otelhttp records on the span.
 		transport = otelhttp.NewTransport(
-			transport,
+			&spanURLTransport{base: transport},
 			otelhttp.WithSpanNameFormatter(tracing.FormatSpan),
 			otelhttp.WithTracerProvider(tracing.EnsureTracerProvider(c.tracerProvider)),
 		)
 	}
 
 	// The middlewares wrap inside-out, so this reads bottom-up: the signer is
-	// nearest the wire and the response cache is outermost. The nesting is
+	// nearest the wire and the credential is outermost. The nesting is
 	// fixed rather than following the order the options were passed, because
 	// only one arrangement of them is correct and a caller who got it wrong
 	// would have a client that looks protected and is not.
@@ -112,12 +132,28 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 		layered = true
 	}
 
-	// Above even the cache, and only when there is something for it to
+	// The credential above the cache, which is the point of it: the cache keys on
+	// the Authorization header it sees, and one added below it would leave two
+	// tenants' requests looking identical.
+	if c.authorization != nil {
+		c.authorization.base = transport
+		c.authorization.obs = obs
+		transport = c.authorization
+		layered = true
+	}
+
+	// Above even the credential, and only when there is something for it to
 	// describe: a client with no middleware has nothing between the caller and
 	// the tracing transport, so a second span would only duplicate the one
 	// otelhttp already emits.
 	if layered {
 		transport = &observedTransport{base: transport, obs: obs}
+	}
+
+	// Outermost, because a cache hit never reaches the layers below. Installed
+	// only when a limit was named, since an exchange has the default already.
+	if c.maxResponseBody > 0 {
+		transport = &responseLimitTransport{base: transport, limit: c.maxResponseBody}
 	}
 
 	client := &http.Client{
@@ -128,8 +164,8 @@ func (c *clientConfig) buildClient() (*http.Client, error) {
 	// http.Client follows a redirect above the transport, so no layer built
 	// here can stop one; each hop is a new request through all of them. Only
 	// CheckRedirect sits where the decision is made. A nil one keeps
-	// http.Client's own policy, which is the default this package promises.
-	if !c.followRedirects {
+	// http.Client's own policy.
+	if !c.followsRedirects() {
 		client.CheckRedirect = refuseRedirect
 	}
 

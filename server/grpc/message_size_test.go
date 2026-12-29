@@ -17,15 +17,6 @@ import (
 func TestResolveMessageSize(T *testing.T) {
 	T.Parallel()
 
-	T.Run("nothing configured takes the default", func(t *testing.T) {
-		t.Parallel()
-
-		size, err := resolveMessageSize("send", 0, 0)
-
-		must.NoError(t, err)
-		test.EqOp(t, DefaultMaxMessageSize, size)
-	})
-
 	T.Run("the config field is used when no option names one", func(t *testing.T) {
 		t.Parallel()
 

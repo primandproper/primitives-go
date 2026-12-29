@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/search/internal/backenderr"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 )
@@ -49,6 +50,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 
 	b, err := json.Marshal(value)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return op.Error(err, "encoding value for indexing")
 	}
 
@@ -67,7 +69,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 		Header:              nil,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "indexing value")
 	}
 	defer func() {
@@ -78,7 +80,7 @@ func (sm *IndexManager[T]) Index(ctx context.Context, id string, value any) (err
 
 	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "indexing value")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "indexing value")
 	}
 
 	sm.circuitBreaker.Succeeded()
@@ -97,14 +99,16 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 		return nil, op.Error(circuitbreaking.ErrCircuitBroken, "searching index")
 	}
 
-	op.Set(keys.SearchQueryKey, req.Query)
+	op.Set(keys.SearchQueryLengthKey, len(req.Query))
 
 	if req.Query == "" {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(textsearch.ErrEmptyQueryProvided, "searching index")
 	}
 
 	from, err := textsearch.DecodeCursor(backendName, req.Cursor)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(err, "decoding cursor")
 	}
 
@@ -117,26 +121,48 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	// use yet — the opaque cursor exists so adding them will not change the
 	// interface.
 	if from+size > maxResultWindow {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(textsearch.ErrResultWindowExceeded, "paginating beyond the result window")
 	}
 
 	op.Set("search.from", from).Set("search.size", size)
 
 	resultIDs := []*T{}
-	q := searchQuery{
-		Query: queryContainer{
-			MultiMatch: multiMatchQuery{
-				Query:  req.Query,
-				Type:   "best_fields",
-				Fields: []string{"*"},
-			},
+	query := queryContainer{
+		MultiMatch: &multiMatchQuery{
+			Query:  req.Query,
+			Type:   "best_fields",
+			Fields: []string{"*"},
 		},
-		From: from,
-		Size: size,
 	}
+
+	if !req.Filter.IsZero() {
+		expr, filterErr := req.Filter.Expression()
+		if filterErr != nil {
+			sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
+			return nil, op.Error(filterErr, "validating search filter")
+		}
+
+		mappings, filterErr := sm.readFieldMappings(ctx, expr)
+		if filterErr != nil {
+			circuitbreaking.Report(sm.circuitBreaker, filterErr)
+			return nil, op.Error(filterErr, "reading the mapping of filtered fields")
+		}
+
+		clause, filterErr := renderFilter(expr, mappings)
+		if filterErr != nil {
+			sm.circuitBreaker.Succeeded() // the cluster answered, and the search is not sent
+			return nil, op.Error(filterErr, "rendering search filter")
+		}
+
+		query = queryContainer{Bool: &boolQuery{Must: query, Filter: clause}}
+	}
+
+	q := searchQuery{Query: query, From: from, Size: size}
 
 	queryBody, err := json.Marshal(q)
 	if err != nil {
+		sm.circuitBreaker.Succeeded() // hands the call back: the backend was never asked
 		return nil, op.Error(err, "encodign search query")
 	}
 
@@ -154,7 +180,7 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 	}()
 
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return nil, op.Error(err, "querying elasticsearch successfully")
 	}
 
@@ -166,19 +192,26 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 		// decoded and thrown away in favor of res.Warnings(), a slice that is
 		// empty on almost every error. What came back was an error whose whole
 		// message was the empty string.
-		return nil, op.Error(decodeErrorBody(res.Body, res.Status()), "querying elasticsearch")
+		return nil, op.Error(decodeErrorBody(res.Body, res.Status(), append(backenderr.FilterStrings(req.Filter), req.Query)...), "querying elasticsearch")
+	}
+
+	// Read before it is decoded, because the two failures say different things: a
+	// body cut short is the cluster's, and one that arrived whole and will not
+	// decode still proves that it answered.
+	responseBody, err := io.ReadAll(res.Body)
+	circuitbreaking.Report(sm.circuitBreaker, err)
+	if err != nil {
+		return nil, op.Error(err, "reading response")
 	}
 
 	var r esResponse
-	if err = json.NewDecoder(res.Body).Decode(&r); err != nil {
-		sm.circuitBreaker.Failed()
+	if err = json.Unmarshal(responseBody, &r); err != nil {
 		return nil, op.Error(err, "decoding response")
 	}
 
 	for _, hit := range r.Hits.Hits {
 		var c *T
 		if err = json.Unmarshal(hit.Source, &c); err != nil {
-			sm.circuitBreaker.Failed()
 			return nil, op.Error(err, "decoding response")
 		}
 		resultIDs = append(resultIDs, c)
@@ -196,8 +229,6 @@ func (sm *IndexManager[T]) search(ctx context.Context, req textsearch.SearchRequ
 			return nil, op.Error(err, "encoding next cursor")
 		}
 	}
-
-	sm.circuitBreaker.Succeeded()
 
 	return out, nil
 }
@@ -223,17 +254,22 @@ type errorResponse struct {
 // them. A body that will not decode is reported as such rather than swallowed,
 // because "the cluster answered something this client cannot read" is itself
 // worth knowing.
-func decodeErrorBody(body io.Reader, status string) error {
+//
+// What it quotes is bounded, and rid of searched: a reason can repeat the value that
+// would not parse.
+func decodeErrorBody(body io.Reader, status string, searched ...string) error {
 	var decoded errorResponse
 	if err := json.NewDecoder(body).Decode(&decoded); err != nil {
 		return platformerrors.Wrapf(err, "elasticsearch responded %s with an undecodable body", status)
 	}
 
+	errType, reason := backenderr.Text(decoded.Error.Type), backenderr.Text(decoded.Error.Reason, searched...)
+
 	switch {
-	case decoded.Error.Type != "" && decoded.Error.Reason != "":
-		return platformerrors.Newf("elasticsearch responded %s: %s: %s", status, decoded.Error.Type, decoded.Error.Reason)
-	case decoded.Error.Reason != "":
-		return platformerrors.Newf("elasticsearch responded %s: %s", status, decoded.Error.Reason)
+	case errType != "" && reason != "":
+		return platformerrors.Newf("elasticsearch responded %s: %s: %s", status, errType, reason)
+	case reason != "":
+		return platformerrors.Newf("elasticsearch responded %s: %s", status, reason)
 	default:
 		return platformerrors.Newf("elasticsearch responded %s", status)
 	}
@@ -261,7 +297,7 @@ func (sm *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 		Refresh: &refresh,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "wiping index")
 	}
 	defer func() {
@@ -272,7 +308,7 @@ func (sm *IndexManager[T]) Wipe(ctx context.Context) (err error) {
 
 	if res.IsError() {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "wiping index")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "wiping index")
 	}
 
 	sm.circuitBreaker.Succeeded()
@@ -298,7 +334,7 @@ func (sm *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 		DocumentID: id,
 	}.Do(ctx, sm.esClient)
 	if err != nil {
-		sm.circuitBreaker.Failed()
+		circuitbreaking.Report(sm.circuitBreaker, err)
 		return op.Error(err, "deleting from elasticsearch")
 	}
 	defer func() {
@@ -322,7 +358,7 @@ func (sm *IndexManager[T]) Delete(ctx context.Context, id string) (err error) {
 	// failed delete would count as a success and leave the document in place.
 	if res.IsError() {
 		sm.circuitBreaker.Failed()
-		return op.Error(platformerrors.New(res.String()), "deleting from elasticsearch")
+		return op.Error(platformerrors.New(backenderr.Text(res.String())), "deleting from elasticsearch")
 	}
 
 	op.Logger().Debug("removed from index")

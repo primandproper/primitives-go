@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strings"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // The paths this package mounts. They are the ones RFC 8414 and RFC 9728 fix
@@ -15,6 +15,11 @@ import (
 // to know them — and a deployment that wants them elsewhere mounts the handlers
 // itself. What must not vary is that the metadata and the mount agree, which is
 // what sharing these constants buys.
+//
+// An identifier with a path moves all of them. The endpoints are served under
+// the issuer's path, and the two .well-known paths are prefixes that the
+// issuer's or resource's path follows: see Server.MetadataPath and
+// ResourceMetadata.Paths.
 const (
 	PathAuthorizationServerMetadata = "/.well-known/oauth-authorization-server"
 	PathProtectedResourceMetadata   = "/.well-known/oauth-protected-resource"
@@ -22,6 +27,52 @@ const (
 	PathToken                       = "/token"
 	PathRegister                    = "/register"
 	PathRevoke                      = "/revoke"
+)
+
+// splitIdentifier cuts an issuer or resource identifier into what precedes its
+// path, the path without a trailing slash, and the query with its "?".
+//
+// It works on the string rather than on a parsed URL so that every identifier
+// has an answer, percent-encoding included: a resource identifier is not
+// required to parse. A fragment, which both RFCs forbid, is dropped.
+func splitIdentifier(identifier string) (origin, path, query string) {
+	identifier, _, _ = strings.Cut(identifier, "#")
+
+	if i := strings.IndexByte(identifier, '?'); i >= 0 {
+		identifier, query = identifier[:i], identifier[i:]
+	}
+
+	hostStart := 0
+	if i := strings.Index(identifier, "://"); i >= 0 {
+		hostStart = i + len("://")
+	}
+
+	origin = identifier
+	if i := strings.IndexByte(identifier[hostStart:], '/'); i >= 0 {
+		origin, path = identifier[:hostStart+i], identifier[hostStart+i:]
+	}
+
+	return origin, strings.TrimSuffix(path, "/"), query
+}
+
+// wellKnownLocation is where the metadata document for an identifier lives: its
+// URL, and the path of that URL.
+//
+// The well-known path is inserted between the host and the identifier's own
+// path, not appended to the identifier. RFC 8414 §3.1 and RFC 9728 §3.1 both
+// require that, and it is how a client that was given only the identifier finds
+// the document. A trailing slash on the identifier is removed first.
+func wellKnownLocation(identifier, wellKnownPath string) (location, path string) {
+	origin, identifierPath, query := splitIdentifier(identifier)
+	path = wellKnownPath + identifierPath
+
+	return origin + path + query, path
+}
+
+// The two URL schemes a web address can carry.
+const (
+	schemeHTTPS = "https"
+	schemeHTTP  = "http"
 )
 
 // AuthorizationServerMetadata is the RFC 8414 discovery document.
@@ -103,13 +154,15 @@ func normalizeIssuer(issuer string) (string, error) {
 		return "", platformerrors.Wrap(ErrInvalidIssuer, "parsing oauth2 issuer")
 	}
 
-	if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Host == "" {
+	// ForceQuery is a "?" with nothing after it, which String would write back out.
+	// Hostname rather than Host, because the Host of "https://:8443" is ":8443".
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.Hostname() == "" {
 		return "", platformerrors.Wrapf(ErrInvalidIssuer, "oauth2 issuer %q", issuer)
 	}
 
 	switch parsed.Scheme {
-	case "https":
-	case "http":
+	case schemeHTTPS:
+	case schemeHTTP:
 		if !loopbackHost(parsed.Hostname()) {
 			return "", platformerrors.Wrapf(ErrInvalidIssuer, "oauth2 issuer %q", issuer)
 		}

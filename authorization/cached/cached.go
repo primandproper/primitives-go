@@ -57,14 +57,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
-	"github.com/primandproper/primitives-go/v2/cache"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/authorization"
+	"github.com/primandproper/primitives-go/v3/cache"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // serviceName names the Resolver's logger, spans, and metrics.
@@ -302,8 +302,8 @@ func (r *Resolver) InvalidateAll() {
 }
 
 // key builds the cache key for a role set: format version, generation, then the
-// sorted role names. Sorting means the same roles in a different order share an
-// entry.
+// sorted, deduplicated role names. The same roles in a different order, or with
+// one repeated, therefore share an entry.
 //
 // NUL is the separator because it cannot appear in any sane role name — but a
 // name containing one would let {"a\x00b"} and {"a", "b"} produce the same key,
@@ -312,6 +312,7 @@ func (r *Resolver) InvalidateAll() {
 func (r *Resolver) key(roles []string) (string, error) {
 	sorted := slices.Clone(roles)
 	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
 
 	for _, name := range sorted {
 		if strings.ContainsRune(name, 0) {

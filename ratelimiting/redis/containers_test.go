@@ -4,9 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/redistest"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/redistest"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
@@ -15,13 +17,20 @@ import (
 func newContainerBackedLimiter(t *testing.T, requestsPerSec float64, burstSize int) ratelimiting.RateLimiter {
 	t.Helper()
 
-	container := redistest.Start(t)
+	return newNamedLimiter(t, redistest.Address(t, redistest.Start(t)), "test", requestsPerSec, burstSize)
+}
+
+// newNamedLimiter returns a limiter called name over the Redis at address, so a
+// test can put several on one Redis.
+func newNamedLimiter(t *testing.T, address, name string, requestsPerSec float64, burstSize int, opts ...Option) *RateLimiter {
+	t.Helper()
 
 	limiter, err := NewRedisRateLimiter(
 		t.Context(),
-		Config{Addresses: []string{redistest.Address(t, container)}},
+		Config{Name: name, Addresses: []string{address}},
 		requestsPerSec,
 		burstSize,
+		opts...,
 	)
 	must.NoError(t, err)
 	t.Cleanup(func() { _ = limiter.Close() })
@@ -29,7 +38,7 @@ func newContainerBackedLimiter(t *testing.T, requestsPerSec float64, burstSize i
 	return limiter
 }
 
-// TestRateLimiter_Container exercises both Lua scripts against a real Redis.
+// TestRateLimiter_Container exercises the Lua script against a real Redis.
 // The unit tests stub Eval, so this is the only thing that catches a script
 // that a stub happily accepts and Redis rejects.
 func TestRateLimiter_Container(T *testing.T) {
@@ -41,14 +50,14 @@ func TestRateLimiter_Container(T *testing.T) {
 		limiter := newContainerBackedLimiter(t, 1, 3)
 
 		for range 3 {
-			allowed, err := limiter.Allow(t.Context(), "burst-key")
+			decision, err := limiter.Allow(t.Context(), "burst-key")
 			must.NoError(t, err)
-			test.True(t, allowed)
+			test.True(t, decision.Allowed)
 		}
 
-		allowed, err := limiter.Allow(t.Context(), "burst-key")
+		decision, err := limiter.Allow(t.Context(), "burst-key")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 	})
 
 	T.Run("keeps keys independent", func(t *testing.T) {
@@ -56,17 +65,17 @@ func TestRateLimiter_Container(T *testing.T) {
 
 		limiter := newContainerBackedLimiter(t, 1, 1)
 
-		allowed, err := limiter.Allow(t.Context(), "key-a")
+		decision, err := limiter.Allow(t.Context(), "key-a")
 		must.NoError(t, err)
-		must.True(t, allowed)
+		must.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(t.Context(), "key-b")
+		decision, err = limiter.Allow(t.Context(), "key-b")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(t.Context(), "key-a")
+		decision, err = limiter.Allow(t.Context(), "key-a")
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, decision.Allowed)
 	})
 
 	T.Run("estimates the wait for a saturated window", func(t *testing.T) {
@@ -76,65 +85,112 @@ func TestRateLimiter_Container(T *testing.T) {
 		// of the window roughly a second from now.
 		limiter := newContainerBackedLimiter(t, 1, 1)
 
-		allowed, err := limiter.Allow(t.Context(), "hint-key")
+		decision, err := limiter.Allow(t.Context(), "hint-key")
 		must.NoError(t, err)
-		must.True(t, allowed)
+		must.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(t.Context(), "hint-key")
+		decision, err = limiter.Allow(t.Context(), "hint-key")
 		must.NoError(t, err)
-		must.False(t, allowed)
+		must.False(t, decision.Allowed)
 
-		delay, ok := ratelimiting.RetryAfterFor(t.Context(), limiter, "hint-key")
-		must.True(t, ok)
+		delay := decision.RetryAfter
 		test.Greater(t, time.Duration(0), delay)
 		test.LessEq(t, time.Second, delay)
 	})
 
-	T.Run("reports no hint for a window with room", func(t *testing.T) {
+	T.Run("charges a request its cost", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := newContainerBackedLimiter(t, 10, 5)
+		limiter := newContainerBackedLimiter(t, 0.1, 10)
 
-		allowed, err := limiter.Allow(t.Context(), "roomy-key")
-		must.NoError(t, err)
-		must.True(t, allowed)
-
-		_, ok := ratelimiting.RetryAfterFor(t.Context(), limiter, "roomy-key")
-		test.False(t, ok)
-	})
-
-	T.Run("reports no hint for a key it has never seen", func(t *testing.T) {
-		t.Parallel()
-
-		limiter := newContainerBackedLimiter(t, 10, 5)
-
-		_, ok := ratelimiting.RetryAfterFor(t.Context(), limiter, "unseen-key")
-		test.False(t, ok)
-	})
-
-	T.Run("asking for a hint does not change the next decision", func(t *testing.T) {
-		t.Parallel()
-
-		// The hint script is read-only, so consulting it cannot consume or
-		// evict anything the allow script would otherwise have counted.
-		limiter := newContainerBackedLimiter(t, 1, 2)
-
-		allowed, err := limiter.Allow(t.Context(), "readonly-key")
-		must.NoError(t, err)
-		must.True(t, allowed)
-
-		for range 5 {
-			_, _ = ratelimiting.RetryAfterFor(t.Context(), limiter, "readonly-key")
+		for _, remaining := range []int64{5, 0} {
+			decision, err := limiter.Allow(t.Context(), "cost-key", ratelimiting.WithCost(5))
+			must.NoError(t, err)
+			test.True(t, decision.Allowed)
+			test.EqOp(t, 10, decision.Limit)
+			test.EqOp(t, remaining, decision.Remaining)
+			test.EqOp(t, time.Duration(0), decision.RetryAfter)
 		}
 
-		// One token of the burst is left, and only one.
-		allowed, err = limiter.Allow(t.Context(), "readonly-key")
+		decision, err := limiter.Allow(t.Context(), "cost-key", ratelimiting.WithCost(5))
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.False(t, decision.Allowed)
+	})
 
-		allowed, err = limiter.Allow(t.Context(), "readonly-key")
+	T.Run("a refused cost spends nothing, and waits only for what it needs", func(t *testing.T) {
+		t.Parallel()
+
+		// Three tokens per 30s, spent a second apart.
+		limiter := newContainerBackedLimiter(t, 0.1, 3)
+
+		for range 2 {
+			decision, err := limiter.Allow(t.Context(), "partial-key")
+			must.NoError(t, err)
+			must.True(t, decision.Allowed)
+
+			time.Sleep(time.Second)
+		}
+
+		// One is left, so two need the first entry to leave and three need both.
+		two, err := limiter.Allow(t.Context(), "partial-key", ratelimiting.WithCost(2))
 		must.NoError(t, err)
-		test.False(t, allowed)
+		test.False(t, two.Allowed)
+		test.EqOp(t, 1, two.Remaining)
+
+		three, err := limiter.Allow(t.Context(), "partial-key", ratelimiting.WithCost(3))
+		must.NoError(t, err)
+		test.False(t, three.Allowed)
+		test.EqOp(t, 1, three.Remaining)
+		test.Greater(t, two.RetryAfter+500*time.Millisecond, three.RetryAfter)
+
+		// No wait makes room for more than the limit.
+		four, err := limiter.Allow(t.Context(), "partial-key", ratelimiting.WithCost(4))
+		must.NoError(t, err)
+		test.False(t, four.Allowed)
+		test.EqOp(t, time.Duration(0), four.RetryAfter)
+
+		one, err := limiter.Allow(t.Context(), "partial-key")
+		must.NoError(t, err)
+		test.True(t, one.Allowed)
+	})
+
+	T.Run("replicas whose clocks disagree enforce one limit", func(t *testing.T) {
+		t.Parallel()
+
+		// A two-second window, so that timing entries by either clock would put
+		// the other's outside it.
+		const (
+			skew   = 5 * time.Second
+			window = 2 * time.Second
+			burst  = 4
+		)
+
+		address := redistest.Address(t, redistest.Start(t))
+		skewed := func(by time.Duration) *RateLimiter {
+			return newNamedLimiter(t, address, "skewed", burst/window.Seconds(), burst,
+				WithClock(&clockmock.ClockMock{NowFunc: func() time.Time { return time.Now().Add(by) }}))
+		}
+		behind, ahead := skewed(0), skewed(skew)
+
+		for i, limiter := range []*RateLimiter{behind, ahead, behind, ahead} {
+			decision, err := limiter.Allow(t.Context(), "skew-key")
+			must.NoError(t, err)
+			must.True(t, decision.Allowed)
+			test.EqOp(t, int64(burst-1-i), decision.Remaining)
+		}
+
+		for _, limiter := range []*RateLimiter{ahead, behind} {
+			decision, err := limiter.Allow(t.Context(), "skew-key")
+			must.NoError(t, err)
+			test.False(t, decision.Allowed)
+			test.Greater(t, time.Duration(0), decision.RetryAfter)
+			test.LessEq(t, window, decision.RetryAfter)
+
+			// The reset is on the clock of the replica that reports it.
+			untilReset := decision.ResetAt.Sub(limiter.clock.Now())
+			test.Greater(t, time.Duration(0), untilReset)
+			test.LessEq(t, window, untilReset)
+		}
 	})
 
 	T.Run("lets a refused key back in once its window slides", func(t *testing.T) {
@@ -142,23 +198,100 @@ func TestRateLimiter_Container(T *testing.T) {
 
 		limiter := newContainerBackedLimiter(t, 20, 1)
 
-		allowed, err := limiter.Allow(t.Context(), "sliding-key")
+		decision, err := limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
-		must.True(t, allowed)
+		must.True(t, decision.Allowed)
 
-		allowed, err = limiter.Allow(t.Context(), "sliding-key")
+		decision, err = limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
-		must.False(t, allowed)
+		must.False(t, decision.Allowed)
 
-		delay, ok := ratelimiting.RetryAfterFor(t.Context(), limiter, "sliding-key")
-		must.True(t, ok)
+		delay := decision.RetryAfter
 
 		// The hint is documented as a floor, so waiting it out plus a margin is
 		// what a client honoring it would do.
 		time.Sleep(delay + 50*time.Millisecond)
 
-		allowed, err = limiter.Allow(t.Context(), "sliding-key")
+		decision, err = limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
-		test.True(t, allowed)
+		test.True(t, decision.Allowed)
+	})
+}
+
+// TestRateLimiter_Container_Names covers several limiters on one Redis, all
+// consulted with the same key.
+func TestRateLimiter_Container_Names(T *testing.T) {
+	T.Parallel()
+
+	const key = "ip:203.0.113.7"
+
+	T.Run("exhausting one limiter leaves another its full allowance", func(t *testing.T) {
+		t.Parallel()
+
+		// Slow enough that neither window slides during the test.
+		const burst = 3
+
+		address := redistest.Address(t, redistest.Start(t))
+		first := newNamedLimiter(t, address, "first", 0.01, burst)
+		second := newNamedLimiter(t, address, "second", 0.01, burst)
+
+		for _, limiter := range []*RateLimiter{first, second} {
+			for range burst {
+				decision, err := limiter.Allow(t.Context(), key)
+				must.NoError(t, err)
+				test.True(t, decision.Allowed)
+			}
+
+			decision, err := limiter.Allow(t.Context(), key)
+			must.NoError(t, err)
+			test.False(t, decision.Allowed)
+		}
+	})
+
+	T.Run("a loose limiter's traffic does not reset a strict one", func(t *testing.T) {
+		t.Parallel()
+
+		address := redistest.Address(t, redistest.Start(t))
+		// Two, not one: on a shared set the loose limiter's own entry would fill
+		// an allowance of one and hide that the strict limiter's was erased.
+		const strictBurst = 2
+		strict := newNamedLimiter(t, address, "login", 0.01, strictBurst)
+		// Ten per 10ms: a window short enough to outlast, so that a shared set
+		// would have the strict limiter's entry trimmed from it.
+		loose := newNamedLimiter(t, address, "api", 1000, 10)
+
+		for range strictBurst {
+			decision, err := strict.Allow(t.Context(), key)
+			must.NoError(t, err)
+			must.True(t, decision.Allowed)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+
+		decision, err := loose.Allow(t.Context(), key)
+		must.NoError(t, err)
+		must.True(t, decision.Allowed)
+
+		decision, err = strict.Allow(t.Context(), key)
+		must.NoError(t, err)
+		test.False(t, decision.Allowed)
+	})
+
+	T.Run("the key written to Redis includes the name", func(t *testing.T) {
+		t.Parallel()
+
+		address := redistest.Address(t, redistest.Start(t))
+		limiter := newNamedLimiter(t, address, "login", 0.01, 1)
+
+		decision, err := limiter.Allow(t.Context(), key)
+		must.NoError(t, err)
+		must.True(t, decision.Allowed)
+
+		client := redis.NewClient(&redis.Options{Addr: address})
+		t.Cleanup(func() { _ = client.Close() })
+
+		keys, err := client.Keys(t.Context(), "*").Result()
+		must.NoError(t, err)
+		test.Eq(t, []string{"ratelimit:login:" + key}, keys)
 	})
 }

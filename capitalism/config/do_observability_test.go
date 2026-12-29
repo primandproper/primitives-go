@@ -3,9 +3,9 @@ package capitalismcfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/capitalism"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -33,6 +33,21 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 		RegisterPaymentManager(i)
 
 		_, err := do.Invoke[capitalism.PaymentManager](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
+
+	T.Run("RegisterWebhookHandler", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterWebhookHandler(i)
+
+		_, err := do.Invoke[capitalism.WebhookHandler](i)
 		must.Error(t, err)
 		test.ErrorIs(t, err, errBuild)
 	})

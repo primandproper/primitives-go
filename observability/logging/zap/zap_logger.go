@@ -22,9 +22,9 @@ package zap
 import (
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -57,7 +57,7 @@ type Logger struct {
 // for its whole life, and the one line saying so scrolls past in the first
 // second of startup — which is the same failure the config packages refuse when
 // they will not substitute a provider nobody named.
-func NewZapLogger(lvl logging.Level) (*Logger, error) {
+func NewZapLogger(lvl logging.Level, opts ...Option) (*Logger, error) {
 	atomicLevel := zap.NewAtomicLevel()
 
 	var cfg zap.Config
@@ -88,7 +88,7 @@ func NewZapLogger(lvl logging.Level) (*Logger, error) {
 		return nil, errors.Wrap(err, "building zap logger")
 	}
 
-	return &Logger{logger: l, atomicLevel: atomicLevel}, nil
+	return &Logger{requestIDFunc: newOptions(opts).requestIDFunc, logger: l, atomicLevel: atomicLevel}, nil
 }
 
 // WithName is our obligatory contract fulfillment function.
@@ -113,13 +113,6 @@ func (l *Logger) SetLevel(level logging.Level) {
 	}
 
 	l.atomicLevel.SetLevel(lvl)
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // write emits an entry attributed to the caller of the exported logging method,
@@ -221,8 +214,8 @@ func (l *Logger) attachRequestToLog(req *http.Request) *zap.Logger {
 	if ri.Path != "" {
 		l2 = l2.With(zap.String("path", ri.Path))
 	}
-	if ri.Query != "" {
-		l2 = l2.With(zap.String(keys.URLQueryKey, ri.Query))
+	if len(ri.QueryKeys) > 0 {
+		l2 = l2.With(zap.Strings(keys.URLQueryKeysKey, ri.QueryKeys))
 	}
 	if ri.RequestID != "" {
 		l2 = l2.With(zap.String(keys.RequestIDKey, ri.RequestID))

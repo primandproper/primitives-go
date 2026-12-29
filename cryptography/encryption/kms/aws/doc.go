@@ -17,6 +17,36 @@ stops paying for itself the moment the unwrap is on the hot path.
 Absent a client, one is built from the default credential chain, so the
 deployment's usual role and region resolution apply.
 
+# Bringing your own client
+
+CryptoKeyClient is the seam, and it is written in this module's types rather
+than the AWS SDK's, so an SDK release cannot change this package's API. A caller
+that already holds a configured *kms.Client — a custom endpoint, LocalStack, a
+credential provider of its own — forwards to it:
+
+	type kmsClient struct{ c *kms.Client }
+
+	func (k kmsClient) Encrypt(ctx context.Context, keyID string, plaintext []byte, ec map[string]string) ([]byte, error) {
+		out, err := k.c.Encrypt(ctx, &kms.EncryptInput{KeyId: &keyID, Plaintext: plaintext, EncryptionContext: ec})
+		if err != nil {
+			return nil, err
+		}
+		return out.CiphertextBlob, nil
+	}
+
+	func (k kmsClient) Decrypt(ctx context.Context, keyID string, ciphertext []byte, ec map[string]string) ([]byte, error) {
+		out, err := k.c.Decrypt(ctx, &kms.DecryptInput{KeyId: &keyID, CiphertextBlob: ciphertext, EncryptionContext: ec})
+		if err != nil {
+			return nil, err
+		}
+		return out.Plaintext, nil
+	}
+
+Send the key ID on Decrypt as well, and pass the encryption context through
+untouched: the KeyWrapper has already encoded its associated data into it, and
+an implementation that re-encoded it would produce ciphertexts this package's
+own client cannot open.
+
 # Associated data is not a structured encryption context
 
 AWS models associated data as an encryption context — a map of printable

@@ -6,14 +6,14 @@ import (
 	"strconv"
 	"testing"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/search/text/algolia"
-	"github.com/primandproper/primitives-go/v2/search/text/elasticsearch"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/search/text/algolia"
+	"github.com/primandproper/primitives-go/v3/search/text/elasticsearch"
 
 	"github.com/shoenig/test"
 	"go.opentelemetry.io/otel/metric"
@@ -109,9 +109,10 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			},
 		}
 
-		// Provider is canonicalized (trimmed) before validation, matching dispatch.
+		// Provider is canonicalized (trimmed) before validation, matching
+		// dispatch — in the copy validation reads, not in the caller's config.
 		test.NoError(t, cfg.ValidateWithContext(ctx))
-		test.EqOp(t, ElasticsearchProvider, cfg.Provider)
+		test.EqOp(t, "  "+ElasticsearchProvider+"  ", cfg.Provider)
 	})
 
 	T.Run("provider case insensitive", func(t *testing.T) {
@@ -125,9 +126,10 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 			},
 		}
 
-		// Provider is canonicalized (lowercased) before validation, matching dispatch.
+		// Provider is canonicalized (lowercased) before validation, matching
+		// dispatch — in the copy validation reads, not in the caller's config.
 		test.NoError(t, cfg.ValidateWithContext(ctx))
-		test.EqOp(t, ElasticsearchProvider, cfg.Provider)
+		test.EqOp(t, "ELASTICSEARCH", cfg.Provider)
 	})
 
 	T.Run("nil context", func(t *testing.T) {
@@ -164,6 +166,51 @@ func TestConfig_ZeroValue(T *testing.T) {
 		test.Nil(t, cfg.Algolia)
 		test.Nil(t, cfg.Elasticsearch)
 	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults the circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}.WithDefaults()
+
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, Config{Provider: ProviderNoop}, cfg)
+	})
+}
+
+func TestConfig_ValidateWithContext_LeavesUnselectedSubConfigsInPlace(t *testing.T) {
+	t.Parallel()
+
+	empty := &algolia.Config{}
+	cfg := &Config{Provider: ProviderNoop, Algolia: empty}
+
+	test.NoError(t, cfg.ValidateWithContext(t.Context()))
+	// Releasing the unconfigured sub-config is validation's business, done to
+	// its own copy; the caller's pointer is still there.
+	test.True(t, cfg.Algolia == empty)
+}
+
+func TestNewIndex_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Provider: " NOOP "}
+
+	idx, err := NewIndex[struct{}](t.Context(), cfg, "idx")
+	test.NoError(t, err)
+	test.NotNil(t, idx)
+
+	test.Eq(t, &Config{Provider: " NOOP "}, cfg)
 }
 
 func TestConfig_Constants(T *testing.T) {

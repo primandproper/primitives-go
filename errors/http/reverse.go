@@ -3,12 +3,14 @@ package http
 import (
 	"database/sql"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 // codeToError inverts PlatformMapper for the codes that came from exactly one
@@ -19,6 +21,11 @@ import (
 // mapper; there is no single error to hand back for it, and picking one would
 // be a guess a client would then branch on. The entries below are the ones
 // where the forward mapping is a bijection, so the round trip is lossless.
+//
+// ErrRequestCanceled and ErrRequestTimedOut are left out although each has one
+// error behind it. context.Canceled and context.DeadlineExceeded are how a
+// caller recognizes that its own context ended, and handing one back for a
+// context that ended in another process would tell it that wrongly.
 var codeToError = map[ErrorCode]error{
 	ErrCircuitBroken:          circuitbreaking.ErrCircuitBroken,
 	ErrDataNotFound:           sql.ErrNoRows,
@@ -32,6 +39,8 @@ var codeToError = map[ErrorCode]error{
 	ErrResourceConflict:       platformerrors.ErrResourceInUse,
 	ErrSearchWindowExceeded:   textsearch.ErrResultWindowExceeded,
 	ErrTooManyRequests:        ratelimiting.ErrRateLimited,
+	ErrUnsupportedMediaType:   encoding.ErrUnsupportedContentType,
+	ErrUserAlreadyExists:      database.ErrUserAlreadyExists,
 	ErrUserIsNotAuthorized:    platformerrors.ErrPermissionDenied,
 }
 

@@ -4,22 +4,26 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	"github.com/primandproper/primitives-go/v2/database"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 // PlatformMapper maps platform-level errors to HTTP error codes and messages.
 // It does not depend on any domain.
 //
+// Context errors are not here. ToAPIError matches them itself, after the
+// registered mappers, which run after this one.
+//
 // "Platform" is a narrower word here than it looks. It means the primitives —
-// database, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
+// database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
 // search indexes, sms, and the platformerrors sentinels — and nothing built on
 // them.
 // The mappings for dataprivacy, links, operations and sessions used to live in
@@ -43,7 +47,7 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrDataNotFound, "data not found", true
 	case errors.Is(err, database.ErrUserAlreadyExists):
-		return ErrValidatingRequestInput, "user already exists", true
+		return ErrUserAlreadyExists, "user already exists", true
 	case errors.Is(err, circuitbreaking.ErrCircuitBroken):
 		return ErrCircuitBroken, "service temporarily unavailable", true
 	case errors.Is(err, platformerrors.ErrPermissionDenied):
@@ -112,14 +116,20 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 	//
 	// The rest of the search sentinels are deliberately absent, and the audit
 	// that left them out is worth stating. vectorsearch's ErrNilConfig,
-	// ErrNilDatabaseClient, ErrInvalidMetric and ErrInvalidDimension, pgvector's
-	// ErrInvalidIdentifier and ErrInvalidFilter, qdrant's ErrUnsupportedID, and
+	// ErrNilDatabaseClient, ErrInvalidMetric, ErrInvalidDimension and
+	// ErrIndexMismatch, pgvector's ErrInvalidIdentifier and ErrSchemaMissing, and
 	// elasticsearch's ErrNotReady are all raised while wiring an index up or
 	// building a query in code, never in answer to something a client sent. They
 	// reach a client only through a service that shipped broken, and a 500 is the
 	// honest answer to that. qdrant's ErrUnexpectedStatus is the one that is
 	// neither: it is the index's own dependency misbehaving, which is a 500 for
 	// the same reason every other unwrapped provider failure is one.
+	//
+	// searchfilter's ErrInvalidFilter and ErrUnsupportedFilter are absent for a
+	// different reason. They are usually a filter built wrong in code, but a value
+	// a client supplied can cause them too: one with a NUL in it, or one starting
+	// with a hyphen on Algolia. The error does not say which it was, so it stays a
+	// 500, and a service that filters on client input validates it first.
 	//
 	// That they are all provider-package sentinels is not a coincidence. This
 	// mapper imports the packages it maps, and importing a provider would put
@@ -148,6 +158,10 @@ func (platformMapper) Map(err error) (code ErrorCode, msg string, ok bool) {
 		return ErrRecipientUnverified, "messaging is not fully provisioned for this deployment", true
 	case errors.Is(err, sms.ErrInvalidRecipient):
 		return ErrValidatingRequestInput, "invalid recipient phone number", true
+	// The message does not say which types are accepted: the header the client sent
+	// is its own, and the accepted one is in the API's document.
+	case errors.Is(err, encoding.ErrUnsupportedContentType):
+		return ErrUnsupportedMediaType, "unsupported content type", true
 	case errors.Is(err, platformerrors.ErrNilInputParameter),
 		errors.Is(err, platformerrors.ErrEmptyInputParameter),
 		errors.Is(err, platformerrors.ErrInvalidIDProvided),

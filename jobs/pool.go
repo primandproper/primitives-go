@@ -4,18 +4,19 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/panicking"
-	"github.com/primandproper/primitives-go/v2/retry"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/clock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/panicking"
+	"github.com/primandproper/primitives-go/v3/retry"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -78,8 +79,6 @@ type Handler func(ctx context.Context, payload []byte) error
 // started by Run and stopped by Close.
 type Pool struct {
 	consumer messagequeue.Consumer
-	handler  Handler
-	deadLtr  DeadLetterFunc
 	policy   retry.Policy
 	clock    clock.Clock
 	o11y     observability.Observer
@@ -88,23 +87,15 @@ type Pool struct {
 	// the consumer's context and not a request context: it is canceled only
 	// when Close gives up waiting for the drain, at which point telling the
 	// in-flight handlers to stop is the only lever left.
-	workerCtx    context.Context
-	cancelWorker context.CancelFunc
+	workerCtx context.Context
 
-	// work has no buffer, so a consumed message is handed straight to a free
-	// worker. Buffering it would let the Pool acknowledge more messages than it
-	// can currently process, and those extra messages are lost on a crash.
-	//
-	// It is never closed. Closing it would be the obvious way to retire the
-	// workers, but a send on a closed channel panics even from inside a select
-	// that also offers a ready alternative — so a consumer that calls its
-	// handler once more after Consume has returned would take the process down.
-	// noMoreWork retires the workers instead, and submit's select on stop is
-	// what makes a late message an error rather than a crash.
-	work       chan *message
-	noMoreWork chan struct{}
-	stop       chan struct{}
-	done       chan struct{}
+	// provider is closed when Run finishes, and is nil unless the Pool was told
+	// it owns the one it was given.
+	provider messagequeue.ConsumerProvider
+
+	// err is why the consumer stopped by itself. It is written before done is
+	// closed, and read only after.
+	err error
 
 	receivedCounter    metrics.Int64Counter
 	processedCounter   metrics.Int64Counter
@@ -128,10 +119,35 @@ type Pool struct {
 
 	topicAttr metric.MeasurementOption
 
+	handler      Handler
+	deadLtr      DeadLetterFunc
+	cancelWorker context.CancelFunc
+
+	// work has no buffer, so a consumed message is handed straight to a free
+	// worker. Buffering it would let the Pool acknowledge more messages than it
+	// can currently process, and those extra messages are lost on a crash.
+	//
+	// It is never closed. Closing it would be the obvious way to retire the
+	// workers, but a send on a closed channel panics even from inside a select
+	// that also offers a ready alternative — so a consumer that calls its
+	// handler once more after Consume has returned would take the process down.
+	// noMoreWork retires the workers instead, and submit's select on stop is
+	// what makes a late message an error rather than a crash.
+	work       chan *message
+	noMoreWork chan struct{}
+	stop       chan struct{}
+	done       chan struct{}
+
 	cfg PoolConfig
 
-	wg       sync.WaitGroup
-	stopOnce sync.Once
+	wg           sync.WaitGroup
+	stopOnce     sync.Once
+	ownsProvider bool
+
+	// claimed is set by whichever of Run and Shutdown comes first. A Shutdown that
+	// finds it unset has nothing to drain, and a Run that finds it set has
+	// nothing to start.
+	claimed atomic.Bool
 }
 
 // NewPool subscribes to cfg.Topic and returns a Pool bound to handler. It does
@@ -151,17 +167,18 @@ func NewPool(ctx context.Context, cfg *PoolConfig, provider messagequeue.Consume
 		return nil, ErrNilHandler
 	}
 
-	cfg.EnsureDefaults()
+	// The Pool keeps the defaulted copy; the caller's config is never written.
+	resolved := cfg.WithDefaults()
 
 	p := &Pool{
-		cfg:        *cfg,
+		cfg:        resolved,
 		handler:    handler,
 		clock:      clock.NewClock(),
 		work:       make(chan *message),
 		noMoreWork: make(chan struct{}),
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
-		topicAttr:  metric.WithAttributes(attribute.String(keys.TopicKey, cfg.Topic)),
+		topicAttr:  metric.WithAttributes(attribute.String(keys.TopicKey, resolved.Topic)),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -204,13 +221,16 @@ func NewPool(ctx context.Context, cfg *PoolConfig, provider messagequeue.Consume
 		return nil, err
 	}
 
-	consumer, err := provider.NewConsumer(ctx, p.cfg.Topic, messagequeue.ConsumerFunc(p.submit))
+	consumer, err := provider.NewConsumer(ctx, p.cfg.Topic, p.submit, messagequeue.WithErrorHandler(p.reportMessageError))
 	if err != nil {
 		p.cancelWorker()
 
 		return nil, platformerrors.Wrapf(err, "building consumer for topic %q", p.cfg.Topic)
 	}
 	p.consumer = consumer
+	if p.ownsProvider {
+		p.provider = provider
+	}
 
 	return p, nil
 }
@@ -261,13 +281,21 @@ func (p *Pool) buildInstruments() error {
 	return nil
 }
 
-// Run starts the workers and the consumer, and blocks until Close.
+// Run starts the workers and the consumer, and blocks until Close, or until the
+// consumer stops by itself. Either way it drains before returning. Err says which
+// it was, and Done is how another goroutine finds out.
 //
 // Like outbox.Relay.Run it takes no context. A background consumer tied to a
 // request-scoped or server-scoped context stops mid-message when that context
 // is canceled; the owner ends it explicitly with Close instead, which drains
 // first.
+//
+// A Pool runs once. Run returns at once if the Pool has already run or been shut down.
 func (p *Pool) Run() {
+	if !p.claimed.CompareAndSwap(false, true) {
+		return
+	}
+
 	defer close(p.done)
 
 	p.wg.Add(p.cfg.Concurrency)
@@ -277,76 +305,98 @@ func (p *Pool) Run() {
 
 	p.o11y.Logger().WithValue(concurrencyKey, p.cfg.Concurrency).Info("job pool started")
 
-	errs := make(chan error, p.cfg.Concurrency)
-
 	// The consumer gets its own cancellable context, derived from workerCtx
 	// rather than being workerCtx: stopping the consumer must not cancel the
 	// handlers still running, which is the whole point of the ordering below.
 	consumeCtx, stopConsuming := context.WithCancel(p.workerCtx)
 	defer stopConsuming()
 
-	consumeDone := make(chan struct{})
-	go func() {
-		defer close(consumeDone)
-		p.consumer.Consume(consumeCtx, errs)
-	}()
-
-	// The consumer reports transport-level failures here; a handler error never
-	// reaches this channel, because submit hands the message off and returns nil
-	// before the handler has run.
-	//
-	// The drain runs on its own goroutine, and keeps running through shutdown,
-	// because a consumer whose error channel has backed up blocks inside its own
-	// read loop — and would then never see the stop signal it is being asked to
-	// act on. It ends on consumeDone rather than on a close of errs: errs was
-	// handed to code this package does not own, and closing a channel out from
-	// under a sender is how that turns into a panic.
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-
-		for {
-			select {
-			case err := <-errs:
-				p.reportConsumerError(err)
-			case <-consumeDone:
-				// Consume has returned, so no further error can arrive and
-				// whatever is buffered is the last of them.
-				for {
-					select {
-					case err := <-errs:
-						p.reportConsumerError(err)
-					default:
-						return
-					}
-				}
-			}
-		}
-	}()
-
-	<-p.stop
+	consumeDone := make(chan error, 1)
+	go func() { consumeDone <- p.consumer.Consume(consumeCtx) }()
 
 	// The order here is the drain. Stopping the consumer first is what makes it
 	// safe to retire the workers at all: once Consume has returned there is no
 	// sender left, so a worker that sees noMoreWork knows every message has
 	// already been handed out — and the one it may still be holding is finished
 	// before it exits.
-	stopConsuming()
-	<-consumeDone
-	<-drained
+	select {
+	case <-p.stop:
+		stopConsuming()
+		<-consumeDone
+	case err := <-consumeDone:
+		p.consumerStopped(err)
+	}
+
+	// Close has nothing left to wait for, and a canceled context would only
+	// make it say so less clearly.
+	p.releaseConsumer(context.WithoutCancel(p.workerCtx))
 	close(p.noMoreWork)
 	p.wg.Wait()
 }
 
-// reportConsumerError records a transport-level failure the consumer surfaced.
-func (p *Pool) reportConsumerError(err error) {
+// consumerStopped records that Consume returned without Run having stopped it.
+// Nothing will be consumed from here on, so the Pool ends rather than idling with
+// live workers, which would look exactly like a healthy pool on a quiet topic.
+func (p *Pool) consumerStopped(err error) {
+	select {
+	case <-p.stop:
+		// A Close whose context was already done cancels the consumer directly,
+		// and Run can notice that first. It is still a Close.
+		return
+	default:
+	}
+
+	p.err = platformerrors.Join(ErrConsumerStopped, err)
 	p.consumerErrCounter.Add(p.workerCtx, 1, p.topicAttr)
-	p.o11y.Logger().Error("consuming messages", err)
+	p.o11y.Logger().Error("consuming messages", p.err)
+}
+
+// releaseConsumer closes a consumer that is not consuming, so that its
+// provider can build another for the topic, and the provider if it is the Pool's.
+func (p *Pool) releaseConsumer(ctx context.Context) {
+	if err := p.consumer.Close(ctx); err != nil {
+		p.o11y.Logger().Error("closing consumer", err)
+	}
+
+	if p.provider != nil {
+		p.provider.Close()
+	}
+}
+
+// Done is closed once Run has returned: after Close, or because the consumer
+// stopped by itself. A process that runs a Pool in the background selects on it
+// to learn that the Pool is no longer consuming.
+func (p *Pool) Done() <-chan struct{} { return p.done }
+
+// Err returns nil while the Pool is running and after a Close, and otherwise why
+// it stopped: ErrConsumerStopped, joined to what the consumer returned.
+//
+// A Pool that stopped is finished. Restarting means building another, after
+// whatever backoff suits the failure; the topic has been released for it.
+func (p *Pool) Err() error {
+	select {
+	case <-p.done:
+		return p.err
+	default:
+		return nil
+	}
+}
+
+// reportMessageError records a message the consumer could not account for: one
+// submit turned away because the Pool is stopping, or one the broker would not
+// acknowledge. A Handler's error never arrives here, because submit has returned
+// nil before the Handler runs.
+func (p *Pool) reportMessageError(ctx context.Context, _ messagequeue.Message, err error) {
+	p.consumerErrCounter.Add(ctx, 1, p.topicAttr)
+	p.o11y.Logger().Error("consuming message", err)
 }
 
 // Close stops the consumer, waits for the in-flight messages to finish, and
 // returns. Safe to call more than once, and only meaningful after Run — there
 // is nothing to drain before it, so Close would wait out its whole context.
+// Shutdown is the one to call when Run may never have been.
+//
+// It returns nil for a Pool that had already stopped by itself; Err has why.
 //
 // If ctx expires first, the worker context is canceled so that in-flight
 // handlers and their backoff sleeps are told to stop, and the error is
@@ -370,10 +420,29 @@ func (p *Pool) Close(ctx context.Context) error {
 	}
 }
 
+// Shutdown is Close under the name a do container calls, for a Pool that may
+// never have been run. Such a Pool has nothing to drain, so Shutdown releases the
+// topic and returns, and a later Run does nothing.
+func (p *Pool) Shutdown(ctx context.Context) error {
+	if p.claimed.CompareAndSwap(false, true) {
+		p.releaseConsumer(ctx)
+		p.cancelWorker()
+		close(p.done)
+
+		return nil
+	}
+
+	return p.Close(ctx)
+}
+
 // submit is the messagequeue handler. It hands the payload to a worker and
 // returns nil without waiting for the result, which is the entire reason the
 // Pool can run more than one message at a time: the consumer calls its handler
 // serially, so anything that blocks here bounds throughput at one.
+//
+// The consumer is left at its default concurrency for that reason. Raising it
+// would only put more messages in line for the same workers, past the bound
+// PoolConfig.Concurrency promises.
 //
 // The consequence is that the Pool, not the transport, owns the message from
 // here on. For a transport that acknowledges when its handler returns, the
@@ -383,21 +452,21 @@ func (p *Pool) Close(ctx context.Context) error {
 //
 // It returns an error only when the Pool is shutting down and the message
 // cannot be placed, so that the transport does not treat it as handled.
-func (p *Pool) submit(ctx context.Context, payload []byte) error {
+func (p *Pool) submit(ctx context.Context, delivered messagequeue.Message) error {
 	p.receivedCounter.Add(ctx, 1, p.topicAttr)
 
 	// Copied because the payload belongs to the consumer, which is free to reuse
 	// its buffer once its handler returns — and this one returns immediately,
 	// while a worker still holds the slice.
 	msg := &message{
-		payload: make([]byte, len(payload)),
+		payload: make([]byte, len(delivered.Body)),
 		// Carried so the handler's trace can point back at the consume that
 		// produced it. Taken here because this is the last place the consumer's
 		// context is in scope: the worker runs on the Pool's own context, and
 		// without this the two halves of a message's life are unrelated traces.
 		origin: trace.SpanContextFromContext(ctx),
 	}
-	copy(msg.payload, payload)
+	copy(msg.payload, delivered.Body)
 
 	queuedAt := p.clock.Now()
 
@@ -408,6 +477,8 @@ func (p *Pool) submit(ctx context.Context, payload []byte) error {
 		return nil
 	case <-p.stop:
 		return platformerrors.New("job pool is shutting down")
+	case <-p.noMoreWork:
+		return platformerrors.New("job pool has stopped")
 	}
 }
 
@@ -508,7 +579,7 @@ func (p *Pool) invoke(ctx context.Context, payload []byte, attempt uint) (err er
 
 	if p.cfg.HandlerTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, p.cfg.HandlerTimeout)
+		ctx, cancel = context.WithTimeout(ctx, p.cfg.HandlerTimeout.Duration())
 		defer cancel()
 	}
 

@@ -20,9 +20,9 @@ package tableaccess
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
 )
 
 // serviceName scopes this package's spans and logger.
@@ -89,7 +89,7 @@ func (m *Manager) DatabaseExists(ctx context.Context, _ string) (bool, error) {
 	return false, m.refuse(ctx, "checking whether database exists")
 }
 
-func (m *Manager) GrantUserAccessToTable(ctx context.Context, _, _, _, _ string) error {
+func (m *Manager) GrantUserAccessToTable(ctx context.Context, _, _, _ string, _ database.Privilege) error {
 	return m.refuse(ctx, "granting table access")
 }
 

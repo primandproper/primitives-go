@@ -3,7 +3,7 @@ package revenuecat
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -198,6 +198,29 @@ func TestSubscriptionStatus_folds(T *testing.T) {
 		}
 	})
 
+	T.Run("reports a billing error cancellation as past due", func(t *testing.T) {
+		t.Parallel()
+
+		// RevenueCat sends this when the charge fails, not when the grace period
+		// runs out, so it must not revoke. A trial that fails to convert is past due
+		// all the same.
+		for _, periodType := range []string{PeriodTypeNormal, PeriodTypeTrial, ""} {
+			got, known := subscriptionStatus(&webhookEvent{Type: EventTypeCancellation, CancelReason: "BILLING_ERROR", PeriodType: periodType})
+
+			test.True(t, known, test.Sprintf("period type %q", periodType))
+			test.EqOp(t, capitalism.SubscriptionStatusPastDue, got, test.Sprintf("period type %q", periodType))
+		}
+	})
+
+	T.Run("still ends access when a billing error expires", func(t *testing.T) {
+		t.Parallel()
+
+		got, known := subscriptionStatus(&webhookEvent{Type: EventTypeExpiration, CancelReason: CancelReasonBillingError})
+
+		test.True(t, known)
+		test.EqOp(t, capitalism.SubscriptionStatusCanceled, got)
+	})
+
 	T.Run("ends access for the cancellations that end access", func(t *testing.T) {
 		t.Parallel()
 
@@ -215,7 +238,6 @@ func TestSubscriptionStatus_folds(T *testing.T) {
 		// Spelled out separately from the set, so a reason added to it without a
 		// reason to be there fails here.
 		test.Eq(t, map[string]struct{}{
-			"BILLING_ERROR":       {},
 			"DEVELOPER_INITIATED": {},
 			"CUSTOMER_SUPPORT":    {},
 		}, cancellationsThatEndAccess)

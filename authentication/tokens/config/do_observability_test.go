@@ -3,9 +3,9 @@ package tokenscfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authentication/tokens"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -32,7 +32,22 @@ func TestRegister_failingObservabilityIsAnError(T *testing.T) {
 
 		RegisterTokenIssuer(i)
 
-		_, err := do.Invoke[tokens.Issuer](i)
+		_, err := do.Invoke[tokens.IssuerVerifier](i)
+		must.Error(t, err)
+		test.ErrorIs(t, err, errBuild)
+	})
+
+	T.Run("RegisterTokenVerifier", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.Provide(i, func(do.Injector) (metrics.Provider, error) {
+			return nil, errBuild
+		})
+
+		RegisterTokenVerifier(i)
+
+		_, err := do.Invoke[tokens.Verifier](i)
 		must.Error(t, err)
 		test.ErrorIs(t, err, errBuild)
 	})

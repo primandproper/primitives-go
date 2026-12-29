@@ -1,25 +1,28 @@
 package sqs
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/messagequeue/internal/mqmetrics"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/publishing"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/topics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
 type (
@@ -32,14 +35,24 @@ type (
 		encoder     encoding.ClientEncoder
 		publisher   messagePublisher
 		instruments *mqmetrics.Publisher
+		evict       func()
 		topic       string
 	}
 )
 
+// maxMessageAttributes is how many message attributes SQS allows on a message.
+const maxMessageAttributes = 10
+
+// ErrBodyNotText is returned by Publish for a body that is not valid UTF-8. SQS
+// carries text only, and the SDK would replace the offending bytes rather than
+// refuse them. Encode binary data, as base64 for instance, before publishing it.
+var ErrBodyNotText = errors.New("SQS message body is not valid UTF-8")
+
 var _ messagequeue.Publisher = (*sqsPublisher)(nil)
 
-// Stop does nothing.
-func (p *sqsPublisher) Stop() {}
+// Stop releases the topic, and is otherwise a no-op: the client is shared, and
+// has nothing to close.
+func (p *sqsPublisher) Stop() { p.evict() }
 
 // Publish publishes a message onto an SQS event queue.
 //
@@ -59,17 +72,23 @@ func (p *sqsPublisher) Publish(ctx context.Context, data any, opts ...messageque
 
 	o := messagequeue.NewPublishOptions(opts...)
 
-	var b bytes.Buffer
-	if err := p.encoder.Encode(ctx, &b, data); err != nil {
+	body, err := publishing.Body(ctx, p.encoder, data)
+	if err != nil {
 		p.instruments.Failed(ctx)
 		return observability.PrepareError(err, op.Span(), "encoding topic message")
 	}
 
-	op.Set(keys.LengthKey, b.Len())
+	if !utf8.Valid(body) {
+		p.instruments.Failed(ctx)
+		return observability.PrepareError(ErrBodyNotText, op.Span(), "encoding topic message")
+	}
+
+	op.Set(keys.LengthKey, len(body))
 
 	input := &sqs.SendMessageInput{
-		MessageBody: aws.String(b.String()),
-		QueueUrl:    aws.String(p.topic),
+		MessageBody:       aws.String(string(body)),
+		QueueUrl:          aws.String(p.topic),
+		MessageAttributes: messageAttributes(ctx, o.Attributes),
 	}
 
 	// Absent has to stay a nil pointer: the SDK omits a nil field from the
@@ -84,7 +103,7 @@ func (p *sqsPublisher) Publish(ctx context.Context, data any, opts ...messageque
 		input.MessageDeduplicationId = aws.String(o.DeduplicationKey)
 	}
 
-	if _, err := p.publisher.SendMessage(ctx, input); err != nil {
+	if _, err = p.publisher.SendMessage(ctx, input); err != nil {
 		p.instruments.Failed(ctx)
 		return observability.PrepareError(err, op.Span(), "publishing message")
 	}
@@ -92,6 +111,23 @@ func (p *sqsPublisher) Publish(ctx context.Context, data any, opts ...messageque
 	p.instruments.Published(ctx, startTime)
 
 	return nil
+}
+
+// messageAttributes renders attributes and ctx's trace context for SQS. Where
+// there is no room for both, the trace context is what is left off: losing a link
+// between two traces is better than failing a publish the caller got right.
+func messageAttributes(ctx context.Context, attributes map[string]string) map[string]types.MessageAttributeValue {
+	all := publishing.Attributes(ctx, attributes)
+	if len(all) > maxMessageAttributes {
+		all = attributes
+	}
+
+	rendered := make(map[string]types.MessageAttributeValue, len(all))
+	for name, value := range all {
+		rendered[name] = types.MessageAttributeValue{DataType: aws.String("String"), StringValue: aws.String(value)}
+	}
+
+	return rendered
 }
 
 // PublishAsync publishes a message onto an SQS event queue.
@@ -102,7 +138,7 @@ func (p *sqsPublisher) PublishAsync(ctx context.Context, data any, opts ...messa
 }
 
 // provideSQSPublisher provides a sqs-backed Publisher.
-func provideSQSPublisher(logger logging.Logger, sqsClient messagePublisher, tracerProvider tracing.Provider, metricsProvider metrics.Provider, topic string) (*sqsPublisher, error) {
+func provideSQSPublisher(logger logging.Logger, sqsClient messagePublisher, tracerProvider tracing.Provider, metricsProvider metrics.Provider, topic string, evict func()) (*sqsPublisher, error) {
 	instruments, err := mqmetrics.NewPublisher(metricsProvider, topic)
 	if err != nil {
 		return nil, err
@@ -111,6 +147,7 @@ func provideSQSPublisher(logger logging.Logger, sqsClient messagePublisher, trac
 	return &sqsPublisher{
 		publisher:   sqsClient,
 		topic:       topic,
+		evict:       evict,
 		encoder:     encoding.NewClientEncoder(encoding.ContentTypeJSON, encoding.WithLogger(logger), encoding.WithTracerProvider(tracerProvider)),
 		o11y:        observability.NewObserverWithValues(fmt.Sprintf("%s_publisher", topic), logger, tracerProvider, map[string]any{keys.TopicKey: topic}),
 		instruments: instruments,
@@ -135,12 +172,13 @@ type PublisherProvider struct {
 // NewSQSPublisherProvider returns a PublisherProvider for a given address.
 func NewSQSPublisherProvider(ctx context.Context, queueCfg Config, opts ...Option) (*PublisherProvider, error) {
 	o := newOptions(opts)
+	resolved := queueCfg.WithDefaults()
 
 	var loadOpts []func(*config.LoadOptions) error
-	if queueCfg.QueueAddress != "" {
+	if resolved.QueueAddress != "" {
 		// Override the AWS endpoint (e.g. to point at localstack) when configured,
 		// mirroring the consumer provider.
-		loadOpts = append(loadOpts, config.WithBaseEndpoint(queueCfg.QueueAddress))
+		loadOpts = append(loadOpts, config.WithBaseEndpoint(resolved.QueueAddress))
 	}
 
 	cfg, err := config.LoadDefaultConfig(ctx, loadOpts...)
@@ -174,7 +212,14 @@ func (p *PublisherProvider) NewPublisher(ctx context.Context, topic string) (mes
 		return cachedPub, nil
 	}
 
-	pub, err := provideSQSPublisher(logger, p.sqsClient, p.tracerProvider, p.metricsProvider, topic)
+	var (
+		pub *sqsPublisher
+		err error
+	)
+
+	pub, err = provideSQSPublisher(logger, p.sqsClient, p.tracerProvider, p.metricsProvider, topic, func() {
+		topics.Evict[messagequeue.Publisher](&p.publisherCacheHat, p.publisherCache, topic, pub)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -189,3 +234,10 @@ func (p *PublisherProvider) Ping(context.Context) error { return nil }
 // Close is a no-op: the SQS client is a stateless HTTP client with nothing to
 // release.
 func (p *PublisherProvider) Close() {}
+
+// Shutdown is Close under the name a do container calls.
+func (p *PublisherProvider) Shutdown(context.Context) error {
+	p.Close()
+
+	return nil
+}

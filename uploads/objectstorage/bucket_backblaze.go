@@ -3,6 +3,8 @@ package objectstorage
 import (
 	"context"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
@@ -11,9 +13,9 @@ type (
 	BackblazeB2Config struct {
 		_ struct{} `json:"-" yaml:"-"`
 
-		ApplicationKeyID string `env:"APPLICATION_KEY_ID" json:"applicationKeyID,omitempty" yaml:"applicationKeyID,omitempty"`
-		ApplicationKey   string `env:"APPLICATION_KEY"    json:"applicationKey,omitempty"   yaml:"applicationKey,omitempty"`
-		Region           string `env:"REGION"             json:"region,omitempty"           yaml:"region,omitempty"`
+		ApplicationKeyID string        `env:"APPLICATION_KEY_ID" json:"applicationKeyID,omitempty" yaml:"applicationKeyID,omitempty"`
+		ApplicationKey   config.Secret `env:"APPLICATION_KEY"    json:"applicationKey,omitzero"    yaml:"applicationKey,omitempty"`
+		Region           string        `env:"REGION"             json:"region,omitempty"           yaml:"region,omitempty"`
 	}
 )
 

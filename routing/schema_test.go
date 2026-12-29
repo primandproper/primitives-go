@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -487,6 +487,26 @@ func TestSchema_Parameters(T *testing.T) {
 		test.True(t, byName["id"]["required"] == true)
 		// non-path params are not marked required
 		test.MapNotContainsKey(t, byName["q"], "required")
+	})
+
+	T.Run("a tagged parameter is required", func(t *testing.T) {
+		t.Parallel()
+
+		tagged := buildTestRouter(t)
+		routing.Get(tagged, "/tagged", func(_ context.Context, _ struct {
+			Tenant string `query:"tenant" required:"true"`
+		}) (routing.Empty, error) {
+			return routing.Empty{}, nil
+		})
+
+		taggedOp := dig(t, specDoc(t, tagged), "paths", "/tagged", "get")
+		params, ok := taggedOp["parameters"].([]any)
+		must.True(t, ok)
+		must.SliceLen(t, 1, params)
+
+		param, ok := params[0].(map[string]any)
+		must.True(t, ok)
+		test.True(t, param["required"] == true)
 	})
 
 	T.Run("parameter schemas reflect field types", func(t *testing.T) {

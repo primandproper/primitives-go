@@ -1,11 +1,9 @@
 package grpc
 
 import (
-	"context"
-
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // MetadataKey is the incoming metadata entry carrying the key. gRPC lowercases
@@ -30,7 +28,6 @@ type (
 	ClientOption func(*clientConfig)
 
 	config struct {
-		principal    func(context.Context) (string, error)
 		methodFilter func(string) bool
 
 		logger          logging.Logger
@@ -89,20 +86,6 @@ func WithMethodFilter(filter func(fullMethod string) bool) Option {
 	return func(c *config) {
 		if filter != nil {
 			c.methodFilter = filter
-		}
-	}
-}
-
-// WithPrincipalExtractor supplies the caller identity folded into the
-// fingerprint.
-//
-// Supplying it matters for a multi-tenant service: without it, two callers
-// sending the same key for the same request would share a record, and the
-// second would be handed the first's reply.
-func WithPrincipalExtractor(extract func(context.Context) (string, error)) Option {
-	return func(c *config) {
-		if extract != nil {
-			c.principal = extract
 		}
 	}
 }

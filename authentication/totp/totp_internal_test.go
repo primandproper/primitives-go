@@ -4,7 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/pquerna/otp/totp"
 	"github.com/shoenig/test"
@@ -13,14 +14,20 @@ import (
 
 const exampleInternalSecret = "HEREISASECRETWHICHIVEMADEUPBECAUSEIWANNATESTRELIABLY"
 
+// exampleTime is pinned so that "000000" is known not to be a valid code.
+var exampleTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
 // newRecordingVerifier builds a verifier with a RecordingObserver swapped in, so a
-// test can drive Verify and assert that it opened and closed an operation.
-func newRecordingVerifier(t *testing.T) (*TOTPVerifier, *observability.RecordingObserver) {
+// test can drive Verify at exampleTime and assert that it opened and closed an operation.
+func newRecordingVerifier(t *testing.T) (*CodeVerifier, *observability.RecordingObserver) {
 	t.Helper()
 
 	obs := observability.NewRecordingObserver()
 
-	return &TOTPVerifier{o11y: obs}, obs
+	v := NewVerifier(WithClock(&clockmock.ClockMock{NowFunc: func() time.Time { return exampleTime }}))
+	v.o11y = obs
+
+	return v, obs
 }
 
 func TestVerifier_Verify_observability(T *testing.T) {
@@ -31,14 +38,16 @@ func TestVerifier_Verify_observability(T *testing.T) {
 
 		v, obs := newRecordingVerifier(t)
 
-		code, err := totp.GenerateCode(exampleInternalSecret, time.Now().UTC())
+		code, err := totp.GenerateCode(exampleInternalSecret, exampleTime)
 		must.NoError(t, err)
 
-		test.NoError(t, v.Verify(t.Context(), exampleInternalSecret, code))
+		_, err = v.Verify(t.Context(), exampleInternalSecret, code)
+		test.NoError(t, err)
 
 		must.SliceLen(t, 1, obs.Operations)
 		must.True(t, obs.Operations[0].Ended)
 		must.SliceEmpty(t, obs.Operations[0].Errors)
+		test.MapEmpty(t, obs.Operations[0].Values)
 	})
 
 	T.Run("empty code still ends the operation", func(t *testing.T) {
@@ -46,7 +55,8 @@ func TestVerifier_Verify_observability(T *testing.T) {
 
 		v, obs := newRecordingVerifier(t)
 
-		test.ErrorIs(t, v.Verify(t.Context(), exampleInternalSecret, ""), ErrCodeRequired)
+		_, err := v.Verify(t.Context(), exampleInternalSecret, "")
+		test.ErrorIs(t, err, ErrCodeRequired)
 
 		must.SliceLen(t, 1, obs.Operations)
 		must.True(t, obs.Operations[0].Ended)
@@ -57,14 +67,15 @@ func TestVerifier_Verify_observability(T *testing.T) {
 
 		v, obs := newRecordingVerifier(t)
 
-		test.ErrorIs(t, v.Verify(t.Context(), exampleInternalSecret, "000000"), ErrInvalidCode)
+		_, err := v.Verify(t.Context(), exampleInternalSecret, "000000")
+		test.ErrorIs(t, err, ErrInvalidCode)
 
 		must.SliceLen(t, 1, obs.Operations)
 		must.True(t, obs.Operations[0].Ended)
 	})
 }
 
-func TestTOTPVerifier_RecordsFailures(T *testing.T) {
+func TestCodeVerifier_RecordsFailures(T *testing.T) {
 	T.Parallel()
 
 	// A failed second factor is the interesting half of this package, so it has
@@ -82,11 +93,15 @@ func TestTOTPVerifier_RecordsFailures(T *testing.T) {
 
 			v, obs := newRecordingVerifier(t)
 
-			test.ErrorIs(t, v.Verify(t.Context(), exampleInternalSecret, tc.code), tc.sentinel)
+			_, err := v.Verify(t.Context(), exampleInternalSecret, tc.code)
+			test.ErrorIs(t, err, tc.sentinel)
 
 			must.SliceLen(t, 1, obs.Operations)
 			must.SliceLen(t, 1, obs.Operations[0].Errors)
 			test.ErrorIs(t, obs.Operations[0].Errors[0], tc.sentinel)
+
+			// Neither the code nor the secret may reach telemetry.
+			test.MapEmpty(t, obs.Operations[0].Values)
 		})
 	}
 }

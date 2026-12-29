@@ -3,174 +3,103 @@ package redis
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 )
 
-// buildRedisBackedConsumer builds a Redis container-backed messagequeue.Consumer.
-func buildRedisBackedConsumer(t *testing.T, cfg *Config, topic string, handlerFunc func(context.Context, []byte) error) messagequeue.Consumer {
+// fakeSubscription is a subscription whose messages a test supplies.
+type fakeSubscription struct {
+	messages chan *redis.Message
+	closes   atomic.Int64
+}
+
+func (f *fakeSubscription) Channel(...redis.ChannelOption) <-chan *redis.Message { return f.messages }
+
+func (f *fakeSubscription) Close() error {
+	f.closes.Add(1)
+
+	return nil
+}
+
+func newFakeSubscription(payloads ...string) *fakeSubscription {
+	f := &fakeSubscription{messages: make(chan *redis.Message, len(payloads))}
+	for _, payload := range payloads {
+		f.messages <- &redis.Message{Payload: payload}
+	}
+
+	return f
+}
+
+func buildTestConsumer(t *testing.T, subscription channelProvider, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (*redisConsumer, *observability.RecordingObserver) {
 	t.Helper()
 
-	provider, err := NewRedisConsumerProvider(t.Context(), *cfg)
+	instruments, err := mqmetrics.NewConsumer(nil, t.Name())
 	must.NoError(t, err)
 
-	consumer, err := provider.NewConsumer(t.Context(), topic, handlerFunc)
+	o, err := messagequeue.NewConsumerOptions(opts...)
 	must.NoError(t, err)
 
-	return consumer
+	obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: t.Name()})
+
+	return newRedisConsumer(obs, instruments, subscription, handler, o, nil), obs
 }
 
 func Test_redisConsumer_Consume(T *testing.T) {
 	T.Parallel()
 
-	T.Run("standard", func(t *testing.T) {
+	T.Run("carries on after a handler error", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := t.Context()
+		errHandler := errors.New("handler failed")
+		subscription := newFakeSubscription("bad", "good")
+		ctx, cancel := context.WithCancel(t.Context())
 
-		cfg, containerShutdown, err := BuildContainerBackedRedisConfigForTest(t)
-		if err != nil {
-			t.Skipf("Skipping test due to container setup failure: %v", err)
-		}
-		defer func() {
-			if containerShutdown != nil {
-				test.NoError(t, containerShutdown(ctx))
+		var reported []error
+
+		c, obs := buildTestConsumer(t, subscription, func(_ context.Context, msg messagequeue.Message) error {
+			if string(msg.Body) == "bad" {
+				return errHandler
 			}
-		}()
 
-		hf := func(context.Context, []byte) error {
+			cancel()
+
 			return nil
-		}
-
-		consumer := buildRedisBackedConsumer(t, cfg, t.Name(), hf)
-		must.NotNil(t, consumer)
-
-		actual, isConsumer := consumer.(*redisConsumer)
-		must.True(t, isConsumer)
-
-		// Seeded as provideRedisConsumer seeds it: the subscription is to one
-		// topic, so the topic is stated at construction rather than read off
-		// each message.
-		obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: t.Name()})
-		actual.o11y = obs
-
-		errorsChan := make(chan error, 1)
-		done := make(chan struct{})
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		go func() {
-			consumer.Consume(consumeCtx, errorsChan)
-			close(done)
-		}()
-
-		publisher := buildRedisBackedPublisher(t, cfg, t.Name())
-		must.NoError(t, publisher.Publish(ctx, []byte("blah")))
-
-		<-time.After(time.Second)
-		stopConsuming()
-		// Wait for Consume to return so its observations are visible here without
-		// racing the consume goroutine.
-		<-done
-
-		// The consume opened and ended an observed operation carrying the topic
-		// and the (encoded) payload length, with no recorded error on the happy
-		// path. The length reflects the on-the-wire payload, not the raw input.
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.TopicKey: t.Name(),
-		})
-		op.Observed(t, observability.ObservedKeyFunc(keys.LengthKey, func(v any) bool {
-			n, ok := v.(int)
-			return ok && n > 0
+		}, messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+			reported = append(reported, err)
 		}))
-		test.SliceEmpty(t, op.Errors)
+
+		test.ErrorIs(t, c.Consume(ctx), context.Canceled)
+		test.EqOp(t, int64(1), subscription.closes.Load())
+		must.SliceLen(t, 1, reported)
+		test.ErrorIs(t, reported[0], errHandler)
+
+		op := obs.ObservedOperationWithData(t, map[string]any{keys.TopicKey: t.Name(), keys.LengthKey: len("bad")})
+		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("with error handling message", func(t *testing.T) {
+	T.Run("says so when the subscription goes away", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := t.Context()
+		subscription := newFakeSubscription()
+		close(subscription.messages)
 
-		cfg, containerShutdown, err := BuildContainerBackedRedisConfigForTest(t)
-		if err != nil {
-			t.Skipf("Skipping test due to container setup failure: %v", err)
-		}
-		defer func() {
-			if containerShutdown != nil {
-				test.NoError(t, containerShutdown(ctx))
-			}
-		}()
-
-		anticipatedError := errors.New("blah")
-		hf := func(context.Context, []byte) error {
-			return anticipatedError
-		}
-
-		consumer := buildRedisBackedConsumer(t, cfg, t.Name(), hf)
-		must.NotNil(t, consumer)
-
-		actual, isConsumer := consumer.(*redisConsumer)
-		must.True(t, isConsumer)
-
-		// Seeded as provideRedisConsumer seeds it: the subscription is to one
-		// topic, so the topic is stated at construction rather than read off
-		// each message.
-		obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: t.Name()})
-		actual.o11y = obs
-
-		errorsChan := make(chan error, 1)
-		done := make(chan struct{})
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		go func() {
-			consumer.Consume(consumeCtx, errorsChan)
-			close(done)
-		}()
-
-		publisher := buildRedisBackedPublisher(t, cfg, t.Name())
-		must.NoError(t, publisher.Publish(ctx, []byte("blah")))
-
-		select {
-		case receivedErr := <-errorsChan:
-			test.Error(t, receivedErr)
-			test.ErrorIs(t, receivedErr, anticipatedError)
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for handler error on errorsChan")
-		}
-
-		// Stop the consumer and wait for Consume to return — the error is sent on
-		// errorsChan before op.End(), so we must let the goroutine finish before
-		// asserting, both for End and to avoid racing its observations.
-		select {
-		default:
-			stopConsuming()
-		case <-time.After(time.Second):
-		}
-		<-done
-
-		// The consume opened and ended an observed operation carrying the topic
-		// and the (encoded) payload length, and recorded the handler failure on it.
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.TopicKey: t.Name(),
-		})
-		op.Observed(t, observability.ObservedKeyFunc(keys.LengthKey, func(v any) bool {
-			n, ok := v.(int)
-			return ok && n > 0
-		}))
-		must.SliceLen(t, 1, op.Errors)
-		test.ErrorIs(t, op.Errors[0], anticipatedError)
+		c, _ := buildTestConsumer(t, subscription, nil)
+		test.ErrorContains(t, c.Consume(t.Context()), "subscription was closed")
 	})
 }
 
@@ -196,7 +125,7 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		must.NoError(t, err)
 		must.NotNil(t, conPro)
 
-		hf := func(context.Context, []byte) error { return nil }
+		hf := func(context.Context, messagequeue.Message) error { return nil }
 		actual, err := conPro.NewConsumer(ctx, t.Name(), hf)
 		test.NoError(t, err)
 		test.NotNil(t, actual)
@@ -221,7 +150,7 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		must.NoError(t, err)
 		must.NotNil(t, conPro)
 
-		hf := func(context.Context, []byte) error { return nil }
+		hf := func(context.Context, messagequeue.Message) error { return nil }
 
 		first, err := conPro.NewConsumer(ctx, t.Name(), hf)
 		test.NoError(t, err)
@@ -264,7 +193,7 @@ func Test_provideRedisConsumer(T *testing.T) {
 			},
 		}
 
-		actual, err := provideRedisConsumer(t.Context(), loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil)
+		actual, err := provideRedisConsumer(t.Context(), loggingnoop.NewLogger(), tracingnoop.NewTracerProvider(), mp, nil, "t", nil, &messagequeue.ConsumerOptions{}, nil)
 		test.Error(t, err)
 		test.Nil(t, actual)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/filtering"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/nullable"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/filtering"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -153,8 +153,8 @@ func filterValues(d dialect.Dialect, values map[string]any, filter *filtering.Qu
 	values[CreatedBeforeArg] = filterTime(d, filter.CreatedBefore)
 	values[UpdatedAfterArg] = filterTime(d, filter.UpdatedAfter)
 	values[UpdatedBeforeArg] = filterTime(d, filter.UpdatedBefore)
-	values[IncludeArchivedArg] = database.NullBoolFromBoolPointer(filter.IncludeArchived)
-	values[CursorArg] = database.NullStringFromStringPointer(filter.Cursor)
+	values[IncludeArchivedArg] = nullable.NullBoolFromBoolPointer(filter.IncludeArchived)
+	values[CursorArg] = nullable.NullStringFromStringPointer(filter.Cursor)
 	values[LimitArg] = filterLimit(d, filter.MaxResponseSize)
 }
 
@@ -174,7 +174,7 @@ func filterValues(d dialect.Dialect, values map[string]any, filter *filtering.Qu
 // than a page of some other size — and only absence is defaulted here.
 func filterLimit(d dialect.Dialect, size *uint16) any {
 	if size != nil || d != dialect.MySQL {
-		return database.NullInt32FromUint16Pointer(size)
+		return nullable.NullInt32FromUint16Pointer(size)
 	}
 
 	return int32(filtering.DefaultQueryFilterLimit)
@@ -201,7 +201,7 @@ func filterLimit(d dialect.Dialect, size *uint16) any {
 // where the current driver gets it right by accident.
 func filterTime(d dialect.Dialect, at *time.Time) any {
 	if d != dialect.SQLite {
-		return database.NullTimeFromTimePointer(at)
+		return nullable.NullTimeFromTimePointer(at)
 	}
 
 	if at == nil {
@@ -395,7 +395,7 @@ func TestFilterValues(T *testing.T) {
 			values = map[string]any{}
 			filterValues(d, values, &filtering.QueryFilter{})
 
-			test.EqOp(t, any(database.NullInt32FromUint16Pointer(nil)), values[LimitArg],
+			test.EqOp(t, any(nullable.NullInt32FromUint16Pointer(nil)), values[LimitArg],
 				test.Sprintf("dialect %q", d))
 		}
 	})

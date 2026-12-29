@@ -5,21 +5,17 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestNewSecretSource(T *testing.T) {
@@ -140,10 +136,8 @@ func TestKubernetesSecretSource_GetSecret(T *testing.T) {
 		t.Parallel()
 		cfg := &Config{Namespace: "default"}
 		mc := &mockSecretGetter{
-			secret: &corev1.Secret{
-				Data: map[string][]byte{
-					"password": []byte("s3cret"),
-				},
+			secret: map[string][]byte{
+				"password": []byte("s3cret"),
 			},
 		}
 		source, obs := newRecordingSource(t, cfg, mc)
@@ -175,10 +169,8 @@ func TestKubernetesSecretSource_GetSecret(T *testing.T) {
 		t.Parallel()
 		cfg := &Config{Namespace: "default"}
 		mc := &mockSecretGetter{
-			secret: &corev1.Secret{
-				Data: map[string][]byte{
-					"username": []byte("admin"),
-				},
+			secret: map[string][]byte{
+				"username": []byte("admin"),
 			},
 		}
 		source, obs := newRecordingSource(t, cfg, mc)
@@ -260,12 +252,12 @@ func TestResolveName(T *testing.T) {
 }
 
 type mockSecretGetter struct {
-	secret   *corev1.Secret
+	secret   map[string][]byte
 	err      error
 	lastName string
 }
 
-func (m *mockSecretGetter) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.Secret, error) {
+func (m *mockSecretGetter) GetSecret(_ context.Context, name string) (map[string][]byte, error) {
 	m.lastName = name
 	if m.err != nil {
 		return nil, m.err
@@ -276,31 +268,19 @@ func (m *mockSecretGetter) Get(_ context.Context, name string, _ metav1.GetOptio
 func TestKubernetesSecretSource_GetSecret_ErrorMapping(T *testing.T) {
 	T.Parallel()
 
-	T.Run("a missing secret maps to the platform sentinel", func(t *testing.T) {
+	T.Run("a client's not-found reaches the caller with its cause", func(t *testing.T) {
 		t.Parallel()
 
-		mc := &mockSecretGetter{
-			err: apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "db-creds"),
-		}
+		underlying := errors.New("no such secret")
+		mc := &mockSecretGetter{err: errors.Join(secrets.ErrSecretNotFound, underlying)}
 		source, _ := newRecordingSource(t, &Config{Namespace: "default"}, mc)
 
 		got, err := source.GetSecret(t.Context(), "db-creds/password")
-		// Mapped rather than passed through, so a caller can tell "no such
-		// secret" from "could not reach the provider" without knowing which
-		// provider it got.
+		// A caller can tell "no such secret" from "could not reach the
+		// provider" without knowing which provider it got.
 		test.ErrorIs(t, err, secrets.ErrSecretNotFound)
-		test.EqOp(t, "", got)
-	})
-
-	T.Run("a missing secret preserves the underlying cause", func(t *testing.T) {
-		t.Parallel()
-
-		underlying := apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "db-creds")
-		mc := &mockSecretGetter{err: underlying}
-		source, _ := newRecordingSource(t, &Config{Namespace: "default"}, mc)
-
-		_, err := source.GetSecret(t.Context(), "db-creds/password")
 		test.ErrorIs(t, err, underlying)
+		test.EqOp(t, "", got)
 	})
 
 	T.Run("an unreachable API server is not reported as not-found", func(t *testing.T) {

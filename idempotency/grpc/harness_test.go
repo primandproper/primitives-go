@@ -5,13 +5,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	cachememory "github.com/primandproper/primitives-go/v2/cache/memory"
-	cachemock "github.com/primandproper/primitives-go/v2/cache/mock"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	dlmemory "github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	"github.com/primandproper/primitives-go/v3/cache"
+	cachememory "github.com/primandproper/primitives-go/v3/cache/memory"
+	cachemock "github.com/primandproper/primitives-go/v3/cache/mock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	dlmemory "github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 
 	"github.com/shoenig/test/must"
 	"google.golang.org/grpc"
@@ -52,6 +52,7 @@ func newTestInterceptor(tb testing.TB, opts ...Option) grpc.UnaryServerIntercept
 	return newInterceptorFor(tb, newTestManager(tb), opts...)
 }
 
+// newInterceptorFor builds an interceptor with one global key space.
 func newInterceptorFor(
 	tb testing.TB,
 	manager *idempotency.Manager[Response],
@@ -59,7 +60,19 @@ func newInterceptorFor(
 ) grpc.UnaryServerInterceptor {
 	tb.Helper()
 
-	i, err := NewUnaryServerInterceptor(manager, opts...)
+	return newScopedInterceptor(tb, manager, idempotency.NoPrincipal, opts...)
+}
+
+// newScopedInterceptor builds an interceptor scoped by principal.
+func newScopedInterceptor(
+	tb testing.TB,
+	manager *idempotency.Manager[Response],
+	principal func(context.Context) (string, error),
+	opts ...Option,
+) grpc.UnaryServerInterceptor {
+	tb.Helper()
+
+	i, err := NewUnaryServerInterceptor(manager, principal, opts...)
 	must.NoError(tb, err)
 
 	return i

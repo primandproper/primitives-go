@@ -14,14 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	distributedlockmock "github.com/primandproper/primitives-go/v2/distributedlock/mock"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	messagequeuemock "github.com/primandproper/primitives-go/v2/messagequeue/mock"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	distributedlockmock "github.com/primandproper/primitives-go/v3/distributedlock/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	messagequeuemock "github.com/primandproper/primitives-go/v3/messagequeue/mock"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -36,7 +37,7 @@ func newObservedPool(t *testing.T, handler Handler) (*Pool, *observability.Recor
 	t.Helper()
 
 	provider := &messagequeuemock.ConsumerProviderMock{
-		NewConsumerFunc: func(context.Context, string, messagequeue.ConsumerFunc) (messagequeue.Consumer, error) {
+		NewConsumerFunc: func(context.Context, string, messagequeue.Handler, ...messagequeue.ConsumerOption) (messagequeue.Consumer, error) {
 			return &messagequeuemock.ConsumerMock{}, nil
 		},
 	}
@@ -46,8 +47,8 @@ func newObservedPool(t *testing.T, handler Handler) (*Pool, *observability.Recor
 		Concurrency: 1,
 		Retry: retrycfg.Config{
 			MaxAttempts:  2,
-			InitialDelay: time.Millisecond,
-			MaxDelay:     time.Millisecond,
+			InitialDelay: config.Duration(time.Millisecond),
+			MaxDelay:     config.Duration(time.Millisecond),
 			Multiplier:   1,
 		},
 	}, provider, handler)
@@ -154,6 +155,8 @@ func newObservedScheduler(t *testing.T, locker distributedlock.Locker) (*Schedul
 func TestScheduler_observability(T *testing.T) {
 	T.Parallel()
 
+	const slotKey = "2026-03-07T12:00:00Z"
+
 	job := Job{
 		Name:     "observed-job",
 		Interval: time.Minute,
@@ -173,12 +176,13 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &job, job.Interval)
+		scheduler.tick(t.Context(), &job, slot{name: slotKey, window: job.Interval})
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			jobNameKey:      job.Name,
 			jobIntervalKey:  job.Interval,
-			keys.LockKeyKey: DefaultLockKeyPrefix + job.Name,
+			keys.LockKeyKey: DefaultLockKeyPrefix + job.Name + "@" + slotKey,
+			jobSlotKey:      slotKey,
 			keys.LockTTLKey: job.LeaseTTL,
 			jobRanKey:       true,
 		})
@@ -194,7 +198,7 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &job, job.Interval)
+		scheduler.tick(t.Context(), &job, slot{name: slotKey, window: job.Interval})
 
 		// "Did this replica decline, or did nobody run it" is the question a
 		// missed job raises, and only a traced skip can answer it.
@@ -225,7 +229,7 @@ func TestScheduler_observability(T *testing.T) {
 		}
 
 		scheduler, obs := newObservedScheduler(t, locker)
-		scheduler.tick(t.Context(), &scheduled, 24*time.Hour)
+		scheduler.tick(t.Context(), &scheduled, slot{name: slotKey, window: 24 * time.Hour, instant: true})
 
 		// The expression as written, so the trace answers "when is this
 		// supposed to run" without the reader deriving it from the window.
@@ -233,7 +237,8 @@ func TestScheduler_observability(T *testing.T) {
 			jobNameKey:      scheduled.Name,
 			jobScheduleKey:  spec,
 			jobIntervalKey:  24 * time.Hour,
-			keys.LockKeyKey: DefaultLockKeyPrefix + scheduled.Name,
+			keys.LockKeyKey: DefaultLockKeyPrefix + scheduled.Name + "@" + slotKey,
+			jobSlotKey:      slotKey,
 			keys.LockTTLKey: scheduled.LeaseTTL,
 			jobRanKey:       true,
 		})

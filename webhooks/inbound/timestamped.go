@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing/hmac"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 const (
@@ -67,13 +67,13 @@ type (
 	// TimestampedHMACVerifier verifies a t=…,v1=… header against the timestamp
 	// and body it signs.
 	TimestampedHMACVerifier struct {
-		cfg     *verifierConfig
-		scheme  TimestampedHMACScheme
-		hashers []hashing.Hasher
+		keys      *signingKeys
+		scheme    TimestampedHMACScheme
+		freshness requestsigning.Freshness
 	}
 )
 
-var _ Verifier = (*TimestampedHMACVerifier)(nil)
+var _ DeliveryVerifier = (*TimestampedHMACVerifier)(nil)
 
 // NewTimestampedHMACVerifier builds a Verifier for a provider that signs
 // "<timestamp>.<body>" under scheme.
@@ -82,7 +82,7 @@ var _ Verifier = (*TimestampedHMACVerifier)(nil)
 // meaningful: the value compared against the clock is inside the signed
 // material, so an attacker replaying a captured delivery cannot move it.
 //
-// Reads WithAdditionalSecrets, WithTolerance, WithClock, and
+// Reads WithAdditionalSecrets, WithSecretSource, WithTolerance, WithClock, and
 // WithVerificationTime.
 //
 // A header may carry several v1 elements and any one of them matching is
@@ -108,23 +108,19 @@ func NewTimestampedHMACVerifier(scheme *TimestampedHMACScheme, secret string, op
 
 	cfg := newVerifierConfig(opts)
 
-	secrets := cfg.secretsWith(secret)
-	if len(secrets) == 0 {
-		return nil, ErrNoSecret
+	keys, err := cfg.signingKeys(secret, hmac.NewHMACSHA256Hasher)
+	if err != nil {
+		return nil, err
 	}
 
-	hashers := make([]hashing.Hasher, 0, len(secrets))
-	for _, key := range secrets {
-		hashers = append(hashers, hmac.NewHMACSHA256Hasher([]byte(key)))
-	}
-
-	return &TimestampedHMACVerifier{cfg: cfg, scheme: s, hashers: hashers}, nil
+	return &TimestampedHMACVerifier{keys: keys, scheme: s, freshness: cfg.Freshness}, nil
 }
 
 // NewStripeVerifier builds a Verifier for Stripe's Stripe-Signature header.
 //
 // secret is the endpoint's signing secret, the "whsec_…" value. Reads
-// WithAdditionalSecrets, WithTolerance, WithClock, and WithVerificationTime.
+// WithAdditionalSecrets, WithSecretSource, WithTolerance, WithClock, and
+// WithVerificationTime.
 func NewStripeVerifier(secret string, opts ...VerifierOption) (*TimestampedHMACVerifier, error) {
 	return NewTimestampedHMACVerifier(&TimestampedHMACScheme{
 		Provider: providerStripe,
@@ -138,8 +134,12 @@ func NewStripeVerifier(secret string, opts ...VerifierOption) (*TimestampedHMACV
 // secret is the signing secret shown on the webhook integration in RevenueCat's
 // dashboard, which is a different value from the Authorization header
 // configured on the same page — see RevenueCatSignatureHeader on why only the
-// signed scheme is implemented. Reads WithAdditionalSecrets, WithTolerance,
-// WithClock, and WithVerificationTime.
+// signed scheme is implemented. Reads WithAdditionalSecrets, WithSecretSource,
+// WithTolerance, WithClock, and WithVerificationTime.
+//
+// RevenueCat rotates a secret with no overlap window: it signs under the new
+// one from the moment it is changed. Holding a previous secret therefore only
+// helps when the new value is stored before RevenueCat is switched to it.
 //
 // RevenueCat re-signs on every delivery attempt, so the timestamp is when that
 // particular request was signed rather than when the event happened. A retry of
@@ -156,15 +156,46 @@ func NewRevenueCatVerifier(secret string, opts ...VerifierOption) (*TimestampedH
 // Provider returns the scheme's provider label.
 func (v *TimestampedHMACVerifier) Provider() string { return v.scheme.Provider }
 
-// Verify checks the scheme's header against body.
+// Verify checks the scheme's header against body, and its timestamp against the
+// verifier's clock. For a delivery taken off a queue, use VerifyDelivery.
+func (v *TimestampedHMACVerifier) Verify(ctx context.Context, headers http.Header, body []byte) error {
+	return v.verify(ctx, headers, body, v.freshness)
+}
+
+// VerifyDelivery checks a delivery a Receiver published, comparing the signed
+// timestamp to delivery.ReceivedAt instead of to now. The tolerance is the
+// verifier's own, and the signature check is the one Verify makes. ReceivedAt
+// wins over WithClock and WithVerificationTime.
 //
-// The staleness check runs before any HMAC work, so a flood of replayed
-// deliveries costs a parse rather than a hash per key. It runs on the
-// timestamp as presented, which is unauthenticated at that point — but a
-// forged timestamp only ever moves a delivery out of the window or leaves it
-// signed under a payload whose MAC will not match, so nothing is decided on an
-// unverified value.
-func (v *TimestampedHMACVerifier) Verify(_ context.Context, headers http.Header, body []byte) error {
+// A delivery with no ReceivedAt is refused with ErrStaleSignature: there is
+// nothing to compare against, and comparing to now would be Verify.
+func (v *TimestampedHMACVerifier) VerifyDelivery(ctx context.Context, delivery *Delivery) error {
+	if delivery == nil {
+		return platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil webhook delivery")
+	}
+
+	// Freshness reads a zero At as "not pinned", so it cannot be left to refuse
+	// this itself.
+	if delivery.ReceivedAt.IsZero() {
+		return platformerrors.Wrap(ErrStaleSignature, "delivery does not say when it was received")
+	}
+
+	freshness := v.freshness
+	freshness.At = delivery.ReceivedAt
+
+	return v.verify(ctx, delivery.Headers, delivery.Body, freshness)
+}
+
+// verify checks the scheme's header against body, and its timestamp against
+// freshness.
+//
+// The staleness check runs before any secret is resolved and any HMAC work, so
+// a flood of replayed deliveries costs a parse rather than a hash per key. It
+// runs on the timestamp as presented, which is unauthenticated at that point —
+// but a forged timestamp only ever moves a delivery out of the window or leaves
+// it signed under a payload whose MAC will not match, so nothing is decided on
+// an unverified value.
+func (v *TimestampedHMACVerifier) verify(ctx context.Context, headers http.Header, body []byte, freshness requestsigning.Freshness) error {
 	// A nil header bag reads as an absent header rather than a special case, which is what
 	// http.Header.Get already does.
 	presented := headers.Get(v.scheme.Header)
@@ -177,7 +208,12 @@ func (v *TimestampedHMACVerifier) Verify(_ context.Context, headers http.Header,
 		return platformerrors.Wrapf(ErrInvalidSignature, "malformed %s header", v.scheme.Header)
 	}
 
-	if err := v.cfg.Check(sig.timestamp); err != nil {
+	if err := freshness.Check(sig.timestamp); err != nil {
+		return err
+	}
+
+	hashers, err := v.keys.hashers(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -192,7 +228,7 @@ func (v *TimestampedHMACVerifier) Verify(_ context.Context, headers http.Header,
 
 	// Every secret against every presented v1 element, without
 	// short-circuiting; see hmac.MatchesAny.
-	if !hmac.MatchesAny(v.hashers, signed, sig.candidates...) {
+	if !hmac.MatchesAny(hashers, signed, sig.candidates...) {
 		return ErrInvalidSignature
 	}
 

@@ -5,8 +5,11 @@ import (
 	"context"
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/primandproper/primitives-go/v3/clock"
 
 	"golang.org/x/time/rate"
 )
@@ -43,9 +46,14 @@ const capacityHeadroomDivisor = 16
 // limiterEntry is one key's bucket, plus when it was last consulted.
 type limiterEntry struct {
 	limiter *rate.Limiter
+	// spending makes reading the clock, spending, and reading back what is left
+	// one step. rate.Limiter locks each call but not the sequence, so without it
+	// another caller could spend in between, and a decision would report a
+	// balance that was never the result of it.
+	spending sync.Mutex
 	// lastSeen is a Unix nanosecond stamp rather than a time.Time so touching
-	// it is a single atomic store. Allow touches it on every call, and a lock
-	// here would serialize keys that otherwise share nothing.
+	// it is a single atomic store, and so an eviction scan can read it without
+	// taking the lock of every key it passes.
 	lastSeen atomic.Int64
 }
 
@@ -66,6 +74,67 @@ func (e *limiterEntry) idleFor(now time.Time) time.Duration {
 	return now.Sub(time.Unix(0, e.lastSeen.Load()))
 }
 
+// spend takes cost tokens from the bucket if it holds that many, and describes
+// the bucket afterward.
+func (e *limiterEntry) spend(c clock.Clock, cost int64) Decision {
+	e.spending.Lock()
+	defer e.spending.Unlock()
+
+	now := c.Now()
+	burst := int64(max(e.limiter.Burst(), 0))
+
+	decision := Decision{
+		Allowed: e.limiter.AllowN(now, int(min(cost, math.MaxInt))),
+		Limit:   burst,
+	}
+
+	perSec := float64(e.limiter.Limit())
+	if math.IsInf(perSec, 1) {
+		decision.Remaining = burst
+		decision.ResetAt = now
+
+		return decision
+	}
+
+	// AllowN forgives a deficit worth less than a nanosecond, which can leave
+	// the balance a hair below zero.
+	tokens := max(e.limiter.TokensAt(now), 0)
+	decision.Remaining = int64(tokens)
+
+	if wait, ok := refillTime(float64(burst)-tokens, perSec); ok {
+		decision.ResetAt = now.Add(wait)
+	}
+
+	// A bucket never holds more than its burst, so no wait helps a larger cost.
+	if !decision.Allowed && cost <= burst {
+		if wait, ok := refillTime(float64(cost)-tokens, perSec); ok {
+			decision.RetryAfter = wait
+		}
+	}
+
+	return decision
+}
+
+// refillTime is how long a bucket takes to gain tokens at perSec, rounded up so
+// that a caller who waits it out finds them there. It reports false when the
+// bucket does not refill, or not within the range of a time.Duration.
+func refillTime(tokens, perSec float64) (time.Duration, bool) {
+	if tokens <= 0 {
+		return 0, true
+	}
+
+	if perSec <= 0 {
+		return 0, false
+	}
+
+	nanoseconds := math.Ceil(tokens / perSec * float64(time.Second))
+	if nanoseconds >= math.MaxInt64 {
+		return 0, false
+	}
+
+	return time.Duration(nanoseconds), true
+}
+
 // limiterWindow is how long a key's bucket takes to refill from empty to a full
 // burst at the steady rate, which is the longest a bucket can hold any history
 // worth keeping.
@@ -77,7 +146,8 @@ func (e *limiterEntry) idleFor(now time.Time) time.Duration {
 // same principle.
 //
 // A zero or negative rate and a zero or negative burst are both read as one,
-// matching the redis backend, so the window is always positive.
+// matching the redis backend, so the window is always positive. One too long for
+// a time.Duration is the longest there is.
 func limiterWindow(requestsPerSec float64, burstSize int) time.Duration {
 	burst := max(float64(burstSize), 1)
 
@@ -90,7 +160,26 @@ func limiterWindow(requestsPerSec float64, burstSize int) time.Duration {
 		return time.Nanosecond
 	}
 
-	return max(time.Duration(burst/perSec*float64(time.Second)), time.Nanosecond)
+	nanoseconds := burst / perSec * float64(time.Second)
+	if nanoseconds >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+
+	return max(time.Duration(nanoseconds), time.Nanosecond)
+}
+
+// limiterIdleTTL is how long a key goes unconsulted before its bucket is
+// dropped: twice the window, by when the bucket is full again.
+//
+// A rate of zero or less never refills a bucket, so there is no such time, and
+// dropping one would hand its key a second burst. Those buckets are kept, and
+// only WithMaxLimiters bounds them.
+func limiterIdleTTL(requestsPerSec float64, window time.Duration) time.Duration {
+	if requestsPerSec <= 0 || window > math.MaxInt64/2 {
+		return math.MaxInt64
+	}
+
+	return 2 * window
 }
 
 // sweepEvery evicts idle limiters on every tick until Close.

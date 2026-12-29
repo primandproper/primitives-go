@@ -3,11 +3,13 @@ package tokenscfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 )
@@ -19,15 +21,19 @@ func TestOptions(T *testing.T) {
 		t.Parallel()
 
 		var logger logging.Logger = loggingnoop.NewLogger()
-		tracerProvider := tracingnoop.NewTracerProvider()
+		var tracerProvider tracing.Provider = tracingnoop.NewTracerProvider()
+
+		var metricsProvider metrics.Provider = metricsnoop.NewMetricsProvider()
 
 		o := newOptions([]Option{
 			WithLogger(logger),
 			WithTracerProvider(tracerProvider),
+			WithMetricsProvider(metricsProvider),
 		})
 
 		test.Eq(t, logger, o.logger)
 		test.Eq(t, tracerProvider, o.tracerProvider)
+		test.Eq(t, metricsProvider, o.metricsProvider)
 	})
 
 	T.Run("nil options are ignored", func(t *testing.T) {
@@ -37,6 +43,7 @@ func TestOptions(T *testing.T) {
 
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
+		test.Nil(t, o.metricsProvider)
 	})
 
 	T.Run("WithPillars supplies every dependency this package takes", func(t *testing.T) {
@@ -52,7 +59,7 @@ func TestOptions(T *testing.T) {
 
 		test.Eq(t, pillars.Logger, o.logger)
 		test.Eq(t, pillars.TracerProvider, o.tracerProvider)
-		// MetricsProvider is not a dependency this package takes — see Option.
+		test.Eq(t, pillars.MetricsProvider, o.metricsProvider)
 	})
 
 	T.Run("a nil Pillars attaches nothing", func(t *testing.T) {
@@ -62,6 +69,7 @@ func TestOptions(T *testing.T) {
 
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
+		test.Nil(t, o.metricsProvider)
 	})
 
 	T.Run("a later option overrides what the pillars supplied", func(t *testing.T) {

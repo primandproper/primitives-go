@@ -3,11 +3,15 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/XSAM/otelsql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shoenig/test"
@@ -34,9 +38,7 @@ func recordingTracerProvider(t *testing.T) (tracing.Provider, *tracetest.SpanRec
 	return provider, recorder
 }
 
-// buildRecordingPgxTracer is newPgxTracer against a recording provider, with the
-// semantic-convention mode pinned so the assertions do not depend on the
-// environment the suite happens to run in.
+// buildRecordingPgxTracer is newPgxTracer against a recording provider.
 func buildRecordingPgxTracer(t *testing.T, logQueries bool) (*pgxTracer, *tracetest.SpanRecorder) {
 	t.Helper()
 
@@ -44,7 +46,6 @@ func buildRecordingPgxTracer(t *testing.T, logQueries bool) (*pgxTracer, *tracet
 
 	tracer := newPgxTracer(provider, spanAttributes, logQueries)
 	must.NotNil(t, tracer)
-	tracer.semconv = semconvLegacy
 
 	return tracer, recorder
 }
@@ -81,58 +82,69 @@ func TestNewPgxTracer(T *testing.T) {
 	})
 }
 
-func TestParseSemconvOptIn(T *testing.T) {
-	T.Parallel()
+func attributeKeys(span sdktrace.ReadOnlySpan) []attribute.Key {
+	attributes := span.Attributes()
+	keys := make([]attribute.Key, 0, len(attributes))
 
-	cases := map[string]semconvMode{
-		"":                          semconvLegacy,
-		"http":                      semconvLegacy,
-		"database":                  semconvStable,
-		"  database  ":              semconvStable,
-		"database/dup":              semconvDup,
-		"http,database":             semconvStable,
-		"database,database/dup":     semconvDup,
-		"database/dup,database":     semconvDup,
-		"http/dup,database/dup,foo": semconvDup,
+	for i := range attributes {
+		keys = append(keys, attributes[i].Key)
 	}
 
-	for value, expected := range cases {
-		T.Run(value, func(t *testing.T) {
-			t.Parallel()
+	slices.Sort(keys)
 
-			test.EqOp(t, expected, parseSemconvOptIn(value))
-		})
-	}
+	return keys
 }
 
-func TestSemconvMode_statementAttributes(T *testing.T) {
-	T.Parallel()
+// The pgx tracer's query text key is a copy of otelsql's decision, so this runs
+// the same statement through both and compares what they said. An otelsql
+// upgrade that renames the attribute, or that brings the environment variable
+// back, fails here.
+func TestPgxTracer_AgreesWithOtelsql(T *testing.T) {
+	for _, optIn := range []string{"", "database", "database/dup", "http/dup,database/dup", "unknown"} {
+		T.Run("opt-in "+strconv.Quote(optIn), func(t *testing.T) {
+			t.Setenv("OTEL_SEMCONV_STABILITY_OPT_IN", optIn)
 
-	T.Run("legacy reports the pre-stable key", func(t *testing.T) {
-		t.Parallel()
+			const statement = "SELECT 1"
 
-		attrs := semconvLegacy.statementAttributes("SELECT 1")
-		must.SliceLen(t, 1, attrs)
-		test.EqOp(t, attribute.Key("db.statement"), attrs[0].Key)
-		test.EqOp(t, "SELECT 1", attrs[0].Value.AsString())
-	})
+			tracer, native := buildRecordingPgxTracer(t, true)
+			ctx := tracer.TraceQueryStart(t.Context(), nil, pgx.TraceQueryStartData{SQL: statement})
+			tracer.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
 
-	T.Run("stable reports the stable key", func(t *testing.T) {
-		t.Parallel()
+			mockDB, mock, err := sqlmock.NewWithDSN(t.Name())
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = mockDB.Close() })
+			mock.ExpectExec(statement).WillReturnResult(sqlmock.NewResult(0, 0))
 
-		attrs := semconvStable.statementAttributes("SELECT 1")
-		must.SliceLen(t, 1, attrs)
-		test.EqOp(t, attribute.Key("db.query.text"), attrs[0].Key)
-	})
+			provider, derived := recordingTracerProvider(t)
+			db, err := otelsql.Open("sqlmock", t.Name(),
+				otelsql.WithAttributes(spanAttributes...),
+				otelsql.WithTracerProvider(provider),
+			)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
 
-	T.Run("dup reports both", func(t *testing.T) {
-		t.Parallel()
+			_, err = db.ExecContext(t.Context(), statement)
+			must.NoError(t, err)
 
-		attrs := semconvDup.statementAttributes("SELECT 1")
-		must.SliceLen(t, 2, attrs)
-		test.EqOp(t, attribute.Key("db.statement"), attrs[0].Key)
-		test.EqOp(t, attribute.Key("db.query.text"), attrs[1].Key)
-	})
+			nativeSpans := native.Ended()
+			must.SliceLen(t, 1, nativeSpans)
+
+			derivedSpans := slices.DeleteFunc(derived.Ended(), func(span sdktrace.ReadOnlySpan) bool {
+				return span.Name() != "sql.conn.exec"
+			})
+			must.SliceLen(t, 1, derivedSpans)
+
+			expected := []attribute.Key{"db.query.text", "service.name"}
+			test.Eq(t, expected, attributeKeys(nativeSpans[0]))
+			test.Eq(t, expected, attributeKeys(derivedSpans[0]))
+
+			for _, span := range []sdktrace.ReadOnlySpan{nativeSpans[0], derivedSpans[0]} {
+				text, ok := attributeValue(t, span, "db.query.text")
+				must.True(t, ok)
+				test.EqOp(t, statement, text.AsString())
+			}
+		})
+	}
 }
 
 func TestPgxTracer_Query(T *testing.T) {
@@ -156,7 +168,7 @@ func TestPgxTracer_Query(T *testing.T) {
 		must.True(t, ok)
 		test.EqOp(t, "database", service.AsString())
 
-		statement, ok := attributeValue(t, spans[0], "db.statement")
+		statement, ok := attributeValue(t, spans[0], "db.query.text")
 		must.True(t, ok)
 		test.EqOp(t, "SELECT 1", statement.AsString())
 	})
@@ -172,7 +184,7 @@ func TestPgxTracer_Query(T *testing.T) {
 		spans := recorder.Ended()
 		must.SliceLen(t, 1, spans)
 
-		_, ok := attributeValue(t, spans[0], "db.statement")
+		_, ok := attributeValue(t, spans[0], "db.query.text")
 		test.False(t, ok)
 	})
 
@@ -228,10 +240,12 @@ func TestPgxTracer_Batch(T *testing.T) {
 		events := spans[0].Events()
 		must.SliceLen(t, 2, events)
 		test.EqOp(t, pgxBatchQueryEvent, events[0].Name)
+		must.SliceLen(t, 1, events[0].Attributes)
+		test.EqOp(t, attribute.Key("db.query.text"), events[0].Attributes[0].Key)
 		test.EqOp(t, "INSERT INTO a VALUES (1)", events[0].Attributes[0].Value.AsString())
 
 		// The batch is not the statement, so the span itself names no SQL.
-		_, ok := attributeValue(t, spans[0], "db.statement")
+		_, ok := attributeValue(t, spans[0], "db.query.text")
 		test.False(t, ok)
 	})
 
@@ -287,7 +301,7 @@ func TestPgxTracer_CopyFrom(T *testing.T) {
 		must.SliceLen(t, 1, spans)
 		test.EqOp(t, pgxCopyFromSpanName, spans[0].Name())
 
-		statement, ok := attributeValue(t, spans[0], "db.statement")
+		statement, ok := attributeValue(t, spans[0], "db.query.text")
 		must.True(t, ok)
 		test.EqOp(t, `COPY "public"."users" (id, name) FROM STDIN`, statement.AsString())
 	})
@@ -308,7 +322,7 @@ func TestPgxTracer_Prepare(T *testing.T) {
 		must.SliceLen(t, 1, spans)
 		test.EqOp(t, pgxPrepareSpanName, spans[0].Name())
 
-		statement, ok := attributeValue(t, spans[0], "db.statement")
+		statement, ok := attributeValue(t, spans[0], "db.query.text")
 		must.True(t, ok)
 		test.EqOp(t, "SELECT 1", statement.AsString())
 	})

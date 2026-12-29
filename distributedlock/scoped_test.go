@@ -7,13 +7,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	clockmock "github.com/primandproper/primitives-go/v2/clock/mock"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/distributedlock/distributedlocktest"
-	"github.com/primandproper/primitives-go/v2/distributedlock/memory"
-	distributedlockmock "github.com/primandproper/primitives-go/v2/distributedlock/mock"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	clockmock "github.com/primandproper/primitives-go/v3/clock/mock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock/distributedlocktest"
+	"github.com/primandproper/primitives-go/v3/distributedlock/memory"
+	distributedlockmock "github.com/primandproper/primitives-go/v3/distributedlock/mock"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -260,6 +260,7 @@ func TestScopedLocker_WithScopedClock(T *testing.T) {
 				}
 
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return nil },
 				}, nil
 			},
@@ -300,6 +301,7 @@ func TestScopedLocker_WithScopedClock(T *testing.T) {
 				}
 
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return nil },
 				}, nil
 			},
@@ -375,6 +377,7 @@ func TestScopedLocker_LockerFailures(T *testing.T) {
 		raw := &distributedlockmock.LockerMock{
 			AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return errReleaseBroken },
 				}, nil
 			},
@@ -400,6 +403,7 @@ func TestScopedLocker_LockerFailures(T *testing.T) {
 		raw := &distributedlockmock.LockerMock{
 			AcquireFunc: func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
 				return &distributedlockmock.LockMock{
+					TokenFunc:   func() uint64 { return 1 },
 					ReleaseFunc: func(context.Context) error { return distributedlock.ErrLockNotHeld },
 				}, nil
 			},
@@ -678,4 +682,85 @@ func TestScopedLocker_Conformance(T *testing.T) {
 
 		return scoped
 	})
+}
+
+// unfencedLocker offers AcquireUnfenced beside a mock's Acquire.
+type unfencedLocker struct {
+	*distributedlockmock.LockerMock
+	acquireUnfenced func(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error)
+}
+
+func (l *unfencedLocker) AcquireUnfenced(ctx context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+	return l.acquireUnfenced(ctx, key, ttl)
+}
+
+func TestWithoutFencing(T *testing.T) {
+	T.Parallel()
+
+	const fencedToken = uint64(7)
+
+	// acquirer hands out locks carrying token, counting them in calls.
+	acquirer := func(calls *int, token uint64) func(context.Context, string, time.Duration) (distributedlock.Lock, error) {
+		return func(_ context.Context, key string, ttl time.Duration) (distributedlock.Lock, error) {
+			*calls++
+			if key != scopedTestKey || ttl != scopedLockTTL {
+				return nil, errors.New("unexpected key or TTL")
+			}
+
+			return &distributedlockmock.LockMock{
+				TokenFunc:   func() uint64 { return token },
+				ReleaseFunc: func(context.Context) error { return nil },
+			}, nil
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		opts         []distributedlock.ScopedOption
+		offers       bool
+		wantUnfenced bool
+	}{
+		"the default is fenced":                      {offers: true},
+		"the option takes unfenced locks":            {offers: true, opts: []distributedlock.ScopedOption{distributedlock.WithoutFencing()}, wantUnfenced: true},
+		"a locker without unfenced locks still runs": {opts: []distributedlock.ScopedOption{distributedlock.WithoutFencing()}},
+	} {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var fenced, unfenced int
+			raw := &distributedlockmock.LockerMock{AcquireFunc: acquirer(&fenced, fencedToken)}
+
+			var locker distributedlock.Locker = raw
+			if tc.offers {
+				locker = &unfencedLocker{LockerMock: raw, acquireUnfenced: acquirer(&unfenced, 0)}
+			}
+
+			scoped, err := distributedlock.NewScopedLocker(locker,
+				append(tc.opts, distributedlock.WithScopedLockTTL(scopedLockTTL))...)
+			must.NoError(t, err)
+
+			wantToken, wantFenced, wantUnfenced := fencedToken, 2, 0
+			if tc.wantUnfenced {
+				wantToken, wantFenced, wantUnfenced = 0, 0, 2
+			}
+
+			var runs int
+			fn := func(ctx context.Context) error {
+				runs++
+				token, ok := distributedlock.TokenFromContext(ctx)
+				test.True(t, ok)
+				test.EqOp(t, wantToken, token)
+
+				return nil
+			}
+
+			must.NoError(t, scoped.WithLock(t.Context(), scopedTestKey, fn))
+			acquired, err := scoped.TryWithLock(t.Context(), scopedTestKey, fn)
+			must.NoError(t, err)
+			test.True(t, acquired)
+
+			test.EqOp(t, 2, runs)
+			test.EqOp(t, wantFenced, fenced)
+			test.EqOp(t, wantUnfenced, unfenced)
+		})
+	}
 }

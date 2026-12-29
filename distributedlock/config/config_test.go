@@ -8,16 +8,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	pglock "github.com/primandproper/primitives-go/v2/distributedlock/postgres"
-	redislock "github.com/primandproper/primitives-go/v2/distributedlock/redis"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	pglock "github.com/primandproper/primitives-go/v3/distributedlock/postgres"
+	redislock "github.com/primandproper/primitives-go/v3/distributedlock/redis"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -39,7 +41,7 @@ func (c *stubDBClient) CurrentTime() time.Time            { return time.Now() }
 func (c *stubDBClient) RollbackTransaction(_ context.Context, _ database.SQLQueryExecutorAndTransactionManager) {
 }
 
-func (c *stubDBClient) WithTransaction(_ context.Context, _ func(tx database.Tx) error) error {
+func (c *stubDBClient) WithTransaction(_ context.Context, _ func(tx database.Tx) error, _ ...database.TxOption) error {
 	return nil
 }
 
@@ -97,6 +99,12 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		test.Error(t, cfg.ValidateWithContext(t.Context()))
 	})
 
+	T.Run("negative scoped TTL is invalid", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{Provider: MemoryProvider, ScopedTTL: config.Duration(-time.Second)}
+		test.ErrorContains(t, cfg.ValidateWithContext(t.Context()), "scopedTTL")
+	})
+
 	T.Run("empty provider is invalid", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{}
@@ -129,6 +137,27 @@ func TestNewLocker(T *testing.T) {
 		lock, err := l.Acquire(t.Context(), "k", time.Second)
 		must.NoError(t, err)
 		must.NoError(t, lock.Release(t.Context()))
+	})
+
+	T.Run("does not write to the config or its sub-configs", func(t *testing.T) {
+		t.Parallel()
+
+		newConfig := func() *Config {
+			return &Config{
+				Provider: PostgresProvider,
+				Postgres: &pglock.Config{Namespace: 7},
+				Redis:    &redislock.Config{Addresses: []string{"localhost:6379"}},
+			}
+		}
+		cfg := newConfig()
+		postgres := cfg.Postgres
+
+		l, err := NewLocker(t.Context(), cfg, &stubDBClient{})
+		must.NoError(t, err)
+		must.NotNil(t, l)
+
+		test.Eq(t, newConfig(), cfg)
+		test.EqOp(t, time.Duration(0), postgres.ConnWaitTimeout.Duration())
 	})
 
 	T.Run("noop provider", func(t *testing.T) {
@@ -360,6 +389,66 @@ func TestNewScopedLocker(T *testing.T) {
 	})
 }
 
+// TestNewScopedLocker_scopedTTL drives the memory provider in a synctest bubble,
+// where its expiry runs on the bubble's clock, so a hold longer than the default
+// TTL costs no real time.
+func TestNewScopedLocker_scopedTTL(T *testing.T) {
+	T.Parallel()
+
+	// hold runs a chore of the given length under a locker built from cfg. It
+	// reports whether a second caller got the lock just before the chore ended,
+	// and what WithLock returned. The locker is built outside the bubble because
+	// its circuit breaker starts goroutines that never exit.
+	hold := func(t *testing.T, cfg *Config, length time.Duration, opts ...Option) (stolen bool, err error) {
+		t.Helper()
+
+		s, buildErr := NewScopedLocker(t.Context(), cfg, nil, opts...)
+		must.NoError(t, buildErr)
+
+		synctest.Test(t, func(t *testing.T) {
+			err = s.WithLock(t.Context(), "chore", func(ctx context.Context) error {
+				time.Sleep(length)
+
+				var tryErr error
+				stolen, tryErr = s.TryWithLock(ctx, "chore", func(context.Context) error { return nil })
+
+				return tryErr
+			})
+		})
+
+		return stolen, err
+	}
+
+	T.Run("the default lapses under a 45 second chore", func(t *testing.T) {
+		t.Parallel()
+
+		stolen, err := hold(t, &Config{Provider: MemoryProvider}, 45*time.Second)
+		test.True(t, stolen)
+		test.ErrorIs(t, err, distributedlock.ErrLockNotHeld)
+	})
+
+	T.Run("ScopedTTL holds the lock past 30 seconds", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: MemoryProvider, ScopedTTL: config.Duration(2 * time.Minute)}
+
+		stolen, err := hold(t, cfg, 45*time.Second)
+		test.False(t, stolen)
+		test.NoError(t, err)
+	})
+
+	T.Run("WithScopedOptions overrides ScopedTTL", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: MemoryProvider, ScopedTTL: config.Duration(time.Second)}
+
+		stolen, err := hold(t, cfg, 45*time.Second,
+			WithScopedOptions(distributedlock.WithScopedLockTTL(2*time.Minute)))
+		test.False(t, stolen)
+		test.NoError(t, err)
+	})
+}
+
 // TestNewLocker_nilInterfaceOnError guards the narrowing from a provider's own
 // concrete type back to distributedlock.Locker. Returning a constructor's result
 // straight through — `return memory.NewLocker(...)` — converts a nil
@@ -396,5 +485,56 @@ func TestNewLocker_nilInterfaceOnError(T *testing.T) {
 		l, err := NewLocker(t.Context(), &Config{Provider: MemoryProvider}, nil, WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.True(t, l == nil, test.Sprintf("expected a nil distributedlock.Locker, got a non-nil interface holding %T", l))
+	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults present sub-configs and the circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Redis:    &redislock.Config{},
+			Postgres: &pglock.Config{},
+		}.WithDefaults()
+
+		test.EqOp(t, redislock.DefaultKeyPrefix, cfg.Redis.KeyPrefix)
+		test.EqOp(t, pglock.DefaultConnWaitTimeout, cfg.Postgres.ConnWaitTimeout.Duration())
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+		test.EqOp(t, distributedlock.DefaultScopedLockTTL, cfg.ScopedTTL.Duration())
+	})
+
+	T.Run("keeps a configured scoped TTL", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{ScopedTTL: config.Duration(2 * time.Minute)}.WithDefaults()
+
+		test.EqOp(t, 2*time.Minute, cfg.ScopedTTL.Duration())
+	})
+
+	T.Run("leaves absent sub-configs absent", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{}.WithDefaults()
+
+		test.Nil(t, cfg.Redis)
+		test.Nil(t, cfg.Postgres)
+	})
+
+	T.Run("never writes through the caller's pointers", func(t *testing.T) {
+		t.Parallel()
+
+		redis := &redislock.Config{}
+		postgres := &pglock.Config{}
+		cfg := Config{Redis: redis, Postgres: postgres}
+
+		resolved := cfg.WithDefaults()
+
+		test.Eq(t, &redislock.Config{}, redis)
+		test.Eq(t, &pglock.Config{}, postgres)
+		test.True(t, resolved.Redis != redis)
+		test.True(t, resolved.Postgres != postgres)
+		test.Eq(t, circuitbreakingcfg.Config{}, cfg.CircuitBreaker)
 	})
 }

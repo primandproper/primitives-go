@@ -4,12 +4,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/analytics/posthog"
-	"github.com/primandproper/primitives-go/v2/analytics/segment"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/analytics/posthog"
+	"github.com/primandproper/primitives-go/v3/analytics/segment"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -25,7 +26,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 		}
 
 		must.NoError(t, cfg.ValidateWithContext(ctx))
@@ -48,7 +49,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			// A proxy source with no provider/credentials must fail validation rather
 			// than silently degrading to a noop at runtime.
 			ProxySources: ProxySourcesConfig{
@@ -65,9 +66,9 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			ProxySources: ProxySourcesConfig{
-				"web": {Provider: ProviderSegment, Segment: &segment.Config{APIToken: t.Name()}},
+				"web": {Provider: ProviderSegment, Segment: &segment.Config{APIToken: config.Secret(t.Name())}},
 			},
 		}
 
@@ -91,13 +92,18 @@ func TestConfig_NewCollector(T *testing.T) {
 		for _, provider := range allProviders {
 			cfg := &Config{
 				Provider:       provider,
-				Segment:        &segment.Config{APIToken: t.Name()},
-				Posthog:        &posthog.Config{APIKey: t.Name()},
+				Segment:        &segment.Config{APIToken: config.Secret(t.Name())},
+				Posthog:        &posthog.Config{APIKey: config.Secret(t.Name())},
 				CircuitBreaker: circuitbreakingcfg.Config{},
 			}
 
+			before := *cfg
+
 			_, err := cfg.NewCollector(ctx)
 			must.NoError(t, err)
+
+			// Built from a defaulted copy; the receiver is as the caller wrote it.
+			test.Eq(t, before, *cfg)
 		}
 	})
 
@@ -165,7 +171,7 @@ func TestConfig_NewCollector(T *testing.T) {
 		ctx := t.Context()
 		cfg := &Config{
 			Provider: ProviderSegment,
-			Segment:  &segment.Config{APIToken: t.Name()},
+			Segment:  &segment.Config{APIToken: config.Secret(t.Name())},
 			CircuitBreaker: circuitbreakingcfg.Config{
 				Name:                   t.Name(),
 				ErrorRate:              99,
@@ -188,47 +194,74 @@ func TestConfig_NewCollector(T *testing.T) {
 	})
 }
 
-func TestSourceConfig_EnsureDefaults(T *testing.T) {
+func TestSourceConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &SourceConfig{}
-		cfg.EnsureDefaults()
+		cfg := SourceConfig{}.WithDefaults()
 
 		test.NotEq(t, "", cfg.CircuitBreaker.Name)
 		test.NotEq(t, float64(0), cfg.CircuitBreaker.ErrorRate)
 		test.NotEq(t, uint64(0), cfg.CircuitBreaker.MinimumSampleThreshold)
 	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := SourceConfig{Provider: ProviderNoop}
+		_ = cfg.WithDefaults()
+
+		test.Eq(t, SourceConfig{Provider: ProviderNoop}, cfg)
+	})
 }
 
-func TestConfig_EnsureDefaults(T *testing.T) {
+func TestConfig_WithDefaults(T *testing.T) {
 	T.Parallel()
 
 	T.Run("with nil proxy sources", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{}
-		cfg.EnsureDefaults()
+		cfg := Config{}.WithDefaults()
 
 		test.NotEq(t, "", cfg.CircuitBreaker.Name)
+		test.Nil(t, cfg.ProxySources)
 	})
 
 	T.Run("with both proxy sources set", func(t *testing.T) {
 		t.Parallel()
 
-		cfg := &Config{
+		cfg := Config{
 			ProxySources: ProxySourcesConfig{
 				"ios": {},
 				"web": {},
 			},
-		}
-		cfg.EnsureDefaults()
+		}.WithDefaults()
 
 		test.NotEq(t, "", cfg.CircuitBreaker.Name)
 		test.NotEq(t, "", cfg.ProxySources["ios"].CircuitBreaker.Name)
 		test.NotEq(t, "", cfg.ProxySources["web"].CircuitBreaker.Name)
+	})
+
+	T.Run("leaves the receiver and its proxy sources alone", func(t *testing.T) {
+		t.Parallel()
+
+		ios := &SourceConfig{Provider: ProviderNoop}
+		cfg := Config{
+			ProxySources: ProxySourcesConfig{
+				"ios":  ios,
+				"none": nil,
+			},
+		}
+
+		resolved := cfg.WithDefaults()
+
+		test.Eq(t, &SourceConfig{Provider: ProviderNoop}, ios)
+		test.Eq(t, "", cfg.CircuitBreaker.Name)
+		test.True(t, resolved.ProxySources["ios"] != ios)
+		test.Nil(t, resolved.ProxySources["none"])
+		test.EqOp(t, 2, len(resolved.ProxySources))
 	})
 }
 

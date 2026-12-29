@@ -3,7 +3,7 @@ package filtering
 import (
 	"database/sql"
 
-	"github.com/primandproper/primitives-go/v2/database/nullable"
+	"github.com/primandproper/primitives-go/v3/database/nullable"
 )
 
 // The SQL-side spelling of QueryFilter: the argument names a filtered read
@@ -161,7 +161,7 @@ func ToSQLArgs(filter *QueryFilter) SQLArgs {
 // default when none was asked for, and the clamp when too much was.
 func boundResponseSize(size *uint16) uint16 {
 	if size == nil {
-		return DefaultQueryFilterLimit
+		return defaultResponseSize()
 	}
 
 	return ClampResponseSize(uint64(*size))

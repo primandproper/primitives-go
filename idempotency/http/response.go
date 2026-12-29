@@ -10,7 +10,7 @@ import (
 // Response is the recorded half of an HTTP exchange: enough to answer a
 // duplicate request without running the handler again.
 //
-// Its fields are exported and its types are gob-friendly, because the record
+// Its fields are exported and its types are plain data, because the record
 // store serializes it.
 type Response struct {
 	// Header holds the headers worth replaying, already filtered to the
@@ -83,8 +83,21 @@ func newRecorder(res http.ResponseWriter, maxBody int) (http.ResponseWriter, *re
 // The snapshot happens here because this is when the headers go on the wire. A
 // handler that mutates them afterwards changes nothing the client sees, and
 // recording those late edits would make a replay differ from the original.
+//
+// An informational status is passed through and not latched. net/http sends
+// a 1xx immediately and lets the handler go on to write its real status, so a
+// handler that sends 103 Early Hints and then 201 has answered 201: latching
+// the 103 recorded the wrong status and swallowed the 201 on its way to the
+// client. 101 is the exception, as it is in net/http — it switches protocols,
+// and nothing follows it.
 func (r *recorder) WriteHeader(status int) {
 	if r.wroteHeader {
+		return
+	}
+
+	if informational(status) {
+		r.ResponseWriter.WriteHeader(status)
+
 		return
 	}
 
@@ -93,6 +106,12 @@ func (r *recorder) WriteHeader(status int) {
 	r.header = r.ResponseWriter.Header().Clone()
 
 	r.ResponseWriter.WriteHeader(status)
+}
+
+// informational reports whether status is a 1xx that net/http sends ahead of
+// the final status rather than as it.
+func informational(status int) bool {
+	return status >= 100 && status <= 199 && status != http.StatusSwitchingProtocols
 }
 
 // Write passes bytes through and keeps a copy up to the cap.

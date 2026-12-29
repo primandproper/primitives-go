@@ -3,14 +3,19 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/database/internal/sqlclient"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/XSAM/otelsql"
 	"go.opentelemetry.io/otel/attribute"
@@ -20,27 +25,32 @@ import (
 
 const (
 	tracingName = "db_client"
+
+	// busyTimeout is how long a connection waits for another's write lock before
+	// failing with SQLITE_BUSY. SQLite's own default is not to wait at all. A DSN
+	// that sets busy_timeout itself keeps what it says.
+	busyTimeout = 5 * time.Second
 )
 
 // Client is the primary database querying client.
 type Client struct {
 	o11y     observability.Observer
-	timeFunc func() time.Time
 	config   database.ClientConfig
+	timeFunc func() time.Time
 	readDB   *sql.DB
 	writeDB  *sql.DB
+	closing  teardown.Once
 }
 
 var (
-	_ database.Client          = (*Client)(nil)
-	_ database.RawAccess       = (*Client)(nil)
-	_ database.TxOptionsAccess = (*Client)(nil)
+	_ database.Client    = (*Client)(nil)
+	_ database.RawAccess = (*Client)(nil)
 )
 
 // NewDatabaseClient provides a new DataManager client.
 // If a metrics provider is supplied via WithMetricsProvider, the DB driver will
-// use it so SQL latency and other db.sql.* metrics are emitted (e.g.
-// db_sql_latency_milliseconds_bucket in Prometheus).
+// use it to emit the db.client.operation.duration histogram, in seconds, and the
+// db.sql.connection.* pool metrics.
 func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...Option) (*Client, error) {
 	o := newOptions(opts)
 	o11y := observability.NewObserver(tracingName, o.logger, o.tracerProvider)
@@ -55,15 +65,19 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 				Value: attribute.StringValue("database"),
 			},
 		),
+		// otelsql otherwise resolves the global provider, which would send the
+		// query spans somewhere other than the provider this client was given,
+		// and would give a client built with none spans it never asked for.
+		otelsql.WithTracerProvider(tracing.EnsureTracerProvider(o.tracerProvider)),
 	}
 	if o.metricsProvider != nil {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithMeterProvider(o.metricsProvider.MeterProvider()))
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
-	if lq, ok := cfg.(interface{ GetLogQueries() bool }); ok && !lq.GetLogQueries() {
+	if !cfg.GetLogQueries() {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
 	}
 
@@ -147,14 +161,22 @@ func connect(ctx context.Context, connStr string, cfg database.ClientConfig, opt
 	// the single connection that served it, leaving every other pooled/recycled conn with
 	// enforcement off. Setting it in the DSN makes modernc.org/sqlite apply it on every
 	// connection it opens.
-	db, err := otelsql.Open("sqlite", withSQLitePragma(connStr, "foreign_keys(1)"), opts...)
+	dsn := withSQLitePragma(connStr, "foreign_keys(1)")
+
+	// busy_timeout is per-connection too. It is for file databases: shared-cache
+	// connections contend on table locks, which it does not govern.
+	inMemory := isMemorySQLiteDSN(connStr)
+	if !inMemory && !setsBusyTimeout(connStr) {
+		dsn = withSQLitePragma(dsn, "busy_timeout("+strconv.FormatInt(busyTimeout.Milliseconds(), 10)+")")
+	}
+
+	db, err := otelsql.Open("sqlite", dsn, opts...)
 	if err != nil {
 		return nil, errors.Wrap(err, "connecting to sqlite database")
 	}
 
-	// journal_mode=WAL is persisted in the database file, so setting it once is sufficient.
-	if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		return nil, errors.Wrap(err, "enabling WAL mode")
+	if err = enableWALOrClose(ctx, db); err != nil {
+		return nil, err
 	}
 
 	if isWriter {
@@ -164,22 +186,72 @@ func connect(ctx context.Context, connStr string, cfg database.ClientConfig, opt
 		db.SetMaxOpenConns(cfg.GetMaxOpenConns())
 	}
 
-	db.SetMaxIdleConns(cfg.GetMaxIdleConns())
-	db.SetConnMaxLifetime(cfg.GetConnMaxLifetime())
+	// A shared in-memory database is destroyed when its last connection closes, so
+	// the limits that close idle or old connections would wipe it. Left alone,
+	// database/sql never retires a connection for its age and keeps idle ones.
+	if !inMemory {
+		db.SetMaxIdleConns(cfg.GetMaxIdleConns())
+		db.SetConnMaxLifetime(cfg.GetConnMaxLifetime())
+	}
 
 	return db, nil
 }
 
-// isUnsafeMemorySQLiteDSN reports whether a DSN designates an in-memory database
-// (":memory:" or "mode=memory") without a shared cache. Such a database is
-// per-connection, which the multi-connection read/write pools here cannot use.
-func isUnsafeMemorySQLiteDSN(dsn string) bool {
+// enableWALOrClose puts the database in WAL mode, closing db if that fails.
+// journal_mode=WAL is persisted in the database file, so setting it once is
+// sufficient.
+func enableWALOrClose(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+	if err == nil {
+		return nil
+	}
+
+	err = errors.Wrap(err, "enabling WAL mode")
+	if closeErr := db.Close(); closeErr != nil {
+		err = errors.Join(err, errors.Wrap(closeErr, "closing sqlite database"))
+	}
+
+	return err
+}
+
+// isMemorySQLiteDSN reports whether a DSN designates an in-memory database
+// (":memory:" or "mode=memory"), shared or not.
+func isMemorySQLiteDSN(dsn string) bool {
 	lower := strings.ToLower(dsn)
-	if !strings.Contains(lower, ":memory:") && !strings.Contains(lower, "mode=memory") {
+
+	return strings.Contains(lower, ":memory:") || strings.Contains(lower, "mode=memory")
+}
+
+// isUnsafeMemorySQLiteDSN reports whether a DSN designates an in-memory database
+// without a shared cache. Such a database is per-connection, which the
+// multi-connection read/write pools here cannot use.
+func isUnsafeMemorySQLiteDSN(dsn string) bool {
+	return isMemorySQLiteDSN(dsn) && !strings.Contains(strings.ToLower(dsn), "cache=shared")
+}
+
+// setsBusyTimeout reports whether a DSN already sets busy_timeout, in any of the
+// spellings modernc.org/sqlite accepts.
+func setsBusyTimeout(dsn string) bool {
+	_, query, _ := strings.Cut(dsn, "?")
+
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		// The driver parses the query the same way and reports the failure when it
+		// opens a connection.
 		return false
 	}
 
-	return !strings.Contains(lower, "cache=shared")
+	if params.Has("_busy_timeout") || params.Has("_timeout") {
+		return true
+	}
+
+	for _, pragma := range params["_pragma"] {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pragma)), "busy_timeout") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // withSQLitePragma appends a modernc.org/sqlite `_pragma=` query parameter to a DSN,
@@ -220,24 +292,101 @@ func (q *Client) Writer() database.SQLQueryExecutor {
 	return q.writeDB
 }
 
-// WithTransaction runs fn inside a transaction on the write database, committing on a
-// nil return and rolling back on error or panic. See database.RunInTransaction.
-func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return q.WithTransactionOptions(ctx, fn)
-}
-
-// WithTransactionOptions is WithTransaction configured by opts, which satisfies
-// database.TxOptionsAccess. Callers reach it through database.WithTransaction.
+// WithTransaction runs fn inside a transaction configured by opts, committing on a nil
+// return and rolling back on error or panic. It runs on the write database, or on the
+// read database given database.ReadOnly. See database.RunInTransaction.
 //
 // SQLite has one writer, so there is no conflict for database.RetryOnConflict to
-// retry: it is accepted and runs fn once.
-func (q *Client) WithTransactionOptions(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
-	return sqlclient.WithTransaction(ctx, q.o11y, q.writeDB, q.RollbackTransaction, nil, fn, opts...)
+// retry: it is accepted and runs fn once. Its transactions are always serializable,
+// so database.WithIsolation is accepted and changes nothing.
+func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	if database.NewTxConfig(opts...).ReadOnly {
+		return q.withReadOnlyTransaction(ctx, fn, opts...)
+	}
+
+	return sqlclient.WithTransaction(ctx, q.o11y, q.readDB, q.writeDB, q.RollbackTransaction, nil, fn, opts...)
+}
+
+// withReadOnlyTransaction runs a database.ReadOnly transaction. The driver accepts
+// sql.TxOptions.ReadOnly and then permits writes anyway, so what refuses them is
+// SQLite's query_only pragma. That is a setting of the connection rather than of the
+// transaction, which is why this pins one and restores it before the pool gets it back.
+func (q *Client) withReadOnlyTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) (err error) {
+	ctx, op := q.o11y.Begin(ctx)
+	defer op.End()
+
+	conn, err := q.readDB.Conn(ctx)
+	if err != nil {
+		return op.Error(err, "acquiring connection for read-only transaction")
+	}
+
+	// changed is whether query_only was turned on here. A DSN may have made every
+	// connection in the pool query_only already, and those have to stay so.
+	var alreadyReadOnly, changed bool
+
+	defer func() {
+		if releaseErr := releaseReadOnlyConn(ctx, op, conn, changed); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+
+	if err = conn.QueryRowContext(ctx, "PRAGMA query_only").Scan(&alreadyReadOnly); err != nil {
+		return op.Error(err, "reading query_only")
+	}
+
+	if !alreadyReadOnly {
+		changed = true
+
+		if _, err = conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+			return op.Error(err, "making connection read-only")
+		}
+	}
+
+	return sqlclient.WithTransaction(ctx, q.o11y, conn, conn, q.RollbackTransaction, nil, fn, opts...)
+}
+
+// releaseReadOnlyConn returns conn to the pool, turning query_only back off first when
+// restore says this package turned it on. It runs on a context detached from the caller's,
+// which may be what ended the transaction. A connection that cannot be restored is
+// discarded, so no later caller is handed one that refuses its writes.
+func releaseReadOnlyConn(ctx context.Context, op observability.Operation, conn *sql.Conn, restore bool) error {
+	if restore {
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), busyTimeout)
+		defer cancel()
+
+		if _, err := conn.ExecContext(restoreCtx, "PRAGMA query_only = OFF"); err != nil {
+			op.Acknowledge(err, "restoring connection after read-only transaction, connection discarded")
+
+			// Raw closes the connection rather than pooling it when its function
+			// answers ErrBadConn. ErrConnDone means database/sql already has.
+			if err = conn.Raw(func(any) error { return driver.ErrBadConn }); err != nil &&
+				!errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
+				return op.Error(err, "discarding connection after read-only transaction")
+			}
+
+			return nil
+		}
+	}
+
+	if err := conn.Close(); err != nil {
+		return op.Error(err, "releasing connection after read-only transaction")
+	}
+
+	return nil
 }
 
 // Close closes the database connection.
 func (q *Client) Close() error {
-	return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, func() error {
+		return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	})
 }
 
 // IsReady returns whether the database is ready for the querier.

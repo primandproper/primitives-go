@@ -8,7 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -108,6 +110,37 @@ func (f *fakeSource) blockOn(ch chan struct{}) {
 	f.block = ch
 }
 
+// sourceFunc is a SecretSource for the tests that need to see the context.
+type sourceFunc func(ctx context.Context, name string) (string, error)
+
+func (f sourceFunc) GetSecret(ctx context.Context, name string) (string, error) { return f(ctx, name) }
+
+func (f sourceFunc) Close() error { return nil }
+
+// infoLogger records each Info line with the reason attached to it.
+type infoLogger struct {
+	logging.Logger
+	lines  chan string
+	reason string
+}
+
+func newInfoLogger() *infoLogger {
+	return &infoLogger{Logger: loggingnoop.NewLogger(), lines: make(chan string, 4)}
+}
+
+func (l *infoLogger) WithName(string) logging.Logger { return l }
+
+func (l *infoLogger) WithValue(key string, value any) logging.Logger {
+	derived := *l
+	if reason, ok := value.(string); ok && key == "reason" {
+		derived.reason = reason
+	}
+
+	return &derived
+}
+
+func (l *infoLogger) Info(message string) { l.lines <- message + ": " + l.reason }
+
 func TestNewCachingSource(T *testing.T) {
 	T.Parallel()
 
@@ -140,6 +173,26 @@ func TestNewCachingSource(T *testing.T) {
 
 			must.Error(t, err)
 			test.ErrorIs(t, err, ErrInvalidRefreshInterval)
+			test.Nil(t, source)
+		}
+	})
+
+	T.Run("rejects a negative ttl below zero", func(t *testing.T) {
+		t.Parallel()
+
+		source, err := NewCachingSource(newFakeSource(nil), time.Minute, WithNegativeTTL(-time.Second))
+
+		test.ErrorIs(t, err, ErrInvalidNegativeTTL)
+		test.Nil(t, source)
+	})
+
+	T.Run("rejects a non-positive fetch timeout", func(t *testing.T) {
+		t.Parallel()
+
+		for _, timeout := range []time.Duration{0, -time.Second} {
+			source, err := NewCachingSource(newFakeSource(nil), time.Minute, WithFetchTimeout(timeout))
+
+			test.ErrorIs(t, err, ErrInvalidFetchTimeout)
 			test.Nil(t, source)
 		}
 	})
@@ -254,11 +307,36 @@ func TestCachingSource_GetSecret(T *testing.T) {
 		test.EqOp(t, 1, backend.callCount())
 	})
 
-	T.Run("does not cache absence", func(t *testing.T) {
+	T.Run("remembers absence for the negative ttl", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{})
+			source, err := NewCachingSource(backend, time.Hour, WithNegativeTTL(time.Minute))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			for range 100 {
+				_, getErr := source.GetSecret(t.Context(), "api-key")
+				test.ErrorIs(t, getErr, ErrSecretNotFound)
+			}
+
+			test.EqOp(t, 1, backend.callCount())
+
+			backend.set("api-key", "one")
+			time.Sleep(time.Minute)
+
+			value, err := source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+			test.EqOp(t, "one", value)
+		})
+	})
+
+	T.Run("a zero negative ttl does not cache absence", func(t *testing.T) {
 		t.Parallel()
 
 		backend := newFakeSource(map[string]string{})
-		source, err := NewCachingSource(backend, time.Minute)
+		source, err := NewCachingSource(backend, time.Minute, WithNegativeTTL(0))
 		must.NoError(t, err)
 		t.Cleanup(func() { _ = source.Close() })
 
@@ -268,14 +346,79 @@ func TestCachingSource_GetSecret(T *testing.T) {
 		}
 
 		test.EqOp(t, 3, backend.callCount())
+	})
 
-		// A secret created after the source started is visible on the next
-		// read, not a TTL later.
-		backend.set("api-key", "one")
+	T.Run("a failing backend is not answered with an expired absence", func(t *testing.T) {
+		t.Parallel()
 
-		value, err := source.GetSecret(t.Context(), "api-key")
-		must.NoError(t, err)
-		test.EqOp(t, "one", value)
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{})
+			source, err := NewCachingSource(backend, time.Hour)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			test.ErrorIs(t, err, ErrSecretNotFound)
+
+			unreachable := errors.New("secret manager is unreachable")
+			backend.fail(unreachable)
+			time.Sleep(DefaultNegativeTTL)
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			test.ErrorIs(t, err, unreachable)
+			test.False(t, errors.Is(err, ErrSecretNotFound))
+		})
+	})
+
+	T.Run("a hung fetch ends at the timeout and the next read retries", func(t *testing.T) {
+		t.Parallel()
+
+		// The fake ignores its context, which is the harder of the two hangs.
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			hang := make(chan struct{})
+			backend.blockOn(hang)
+
+			source, err := NewCachingSource(backend, time.Minute)
+			must.NoError(t, err)
+			t.Cleanup(func() {
+				close(hang)
+				_ = source.Close()
+			})
+
+			start := time.Now()
+			_, err = source.GetSecret(t.Context(), "api-key")
+			test.ErrorIs(t, err, context.DeadlineExceeded)
+			test.EqOp(t, DefaultFetchTimeout, time.Since(start))
+
+			backend.blockOn(nil)
+
+			value, err := source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+			test.EqOp(t, "one", value)
+		})
+	})
+
+	T.Run("the wrapped source sees the fetch timeout as its deadline", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var remaining time.Duration
+
+			source, err := NewCachingSource(sourceFunc(func(ctx context.Context, _ string) (string, error) {
+				deadline, ok := ctx.Deadline()
+				test.True(t, ok)
+				remaining = time.Until(deadline)
+
+				return "one", nil
+			}), time.Minute, WithFetchTimeout(3*time.Second))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+			test.EqOp(t, 3*time.Second, remaining)
+		})
 	})
 
 	T.Run("a deleted secret stops being served", func(t *testing.T) {
@@ -434,7 +577,9 @@ func TestCachingSource_Refresh(T *testing.T) {
 
 			backend.fail(errors.New("secret manager is unreachable"))
 
-			time.Sleep(5 * time.Minute)
+			// Past the TTL, and short of the three that would forget an entry
+			// nobody reads.
+			time.Sleep(2 * time.Minute)
 			synctest.Wait()
 
 			value, err = source.GetSecret(t.Context(), "api-key")
@@ -467,6 +612,170 @@ func TestCachingSource_Refresh(T *testing.T) {
 			synctest.Wait()
 
 			test.EqOp(t, before, backend.callCount())
+		})
+	})
+
+	T.Run("logs that its context ended", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			logger := newInfoLogger()
+
+			source, err := NewCachingSource(newFakeSource(nil), time.Minute, WithLogger(logger), WithRefresh(ctx, 30*time.Second))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			cancel()
+			synctest.Wait()
+
+			test.Eq(t, []string{"stopped refreshing cached secrets: context canceled"}, drain(logger.lines))
+		})
+	})
+
+	T.Run("logs that Close stopped it", func(t *testing.T) {
+		t.Parallel()
+
+		logger := newInfoLogger()
+
+		source, err := NewCachingSource(newFakeSource(nil), time.Minute, WithLogger(logger), WithRefresh(t.Context(), 30*time.Second))
+		must.NoError(t, err)
+		must.NoError(t, source.Close())
+
+		test.Eq(t, []string{"stopped refreshing cached secrets: the source was closed"}, drain(logger.lines))
+	})
+}
+
+func TestCachingSource_Eviction(T *testing.T) {
+	T.Parallel()
+
+	T.Run("a name nobody reads stops being refreshed", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			source, err := NewCachingSource(backend, time.Minute, WithRefresh(t.Context(), 30*time.Second))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+
+			time.Sleep(3 * time.Minute)
+			synctest.Wait()
+
+			before := backend.callCount()
+			test.Greater(t, 1, before)
+
+			time.Sleep(10 * time.Minute)
+			synctest.Wait()
+
+			test.EqOp(t, before, backend.callCount())
+			test.MapEmpty(t, source.entries)
+		})
+	})
+
+	T.Run("a name that is read keeps being refreshed", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			source, err := NewCachingSource(backend, time.Minute, WithRefresh(t.Context(), 30*time.Second))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			for range 5 {
+				before := backend.callCount()
+
+				_, err = source.GetSecret(t.Context(), "api-key")
+				must.NoError(t, err)
+
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+
+				test.Greater(t, before, backend.callCount())
+			}
+		})
+	})
+
+	T.Run("a name with a hook is refreshed until the hook is cancelled", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			source, err := NewCachingSource(backend, time.Minute, WithRefresh(t.Context(), 30*time.Second))
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			var fired atomic.Int64
+			cancel := source.OnChange("api-key", func(_, _ string) { fired.Add(1) })
+
+			// Read once, at boot, and never again.
+			_, err = source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+
+			time.Sleep(time.Hour)
+			backend.set("api-key", "two")
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+
+			test.EqOp(t, int64(1), fired.Load())
+
+			cancel()
+			time.Sleep(30 * time.Second)
+			synctest.Wait()
+
+			before := backend.callCount()
+
+			time.Sleep(10 * time.Minute)
+			synctest.Wait()
+
+			test.EqOp(t, before, backend.callCount())
+		})
+	})
+
+	T.Run("a forgotten value is not served when the backend fails", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			source, err := NewCachingSource(backend, time.Minute)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			must.NoError(t, err)
+
+			unreachable := errors.New("secret manager is unreachable")
+			backend.fail(unreachable)
+			time.Sleep(3 * time.Minute)
+
+			_, err = source.GetSecret(t.Context(), "api-key")
+			test.ErrorIs(t, err, unreachable)
+		})
+	})
+
+	T.Run("a source with no refresh forgets names as it stores others", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"tenant-1": "one", "tenant-2": "two"})
+			source, err := NewCachingSource(backend, time.Minute)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = source.Close() })
+
+			_, err = source.GetSecret(t.Context(), "tenant-1")
+			must.NoError(t, err)
+			_, err = source.GetSecret(t.Context(), "absent")
+			test.ErrorIs(t, err, ErrSecretNotFound)
+
+			time.Sleep(3 * time.Minute)
+
+			_, err = source.GetSecret(t.Context(), "tenant-2")
+			must.NoError(t, err)
+
+			test.MapLen(t, 1, source.entries)
+			test.MapContainsKey(t, source.entries, "tenant-2")
 		})
 	})
 }
@@ -672,6 +981,51 @@ func TestCachingSource_Close(T *testing.T) {
 
 		test.ErrorIs(t, source.Close(), backend.closeErr)
 		test.ErrorIs(t, source.Close(), backend.closeErr)
+	})
+
+	T.Run("waits for a fetch a caller started", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			backend := newFakeSource(map[string]string{"api-key": "one"})
+			release := make(chan struct{})
+			backend.blockOn(release)
+
+			source, err := NewCachingSource(backend, time.Minute)
+			must.NoError(t, err)
+
+			// The caller gives up; the fetch it started goes on.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			_, err = source.GetSecret(ctx, "api-key")
+			test.ErrorIs(t, err, context.DeadlineExceeded)
+
+			closed := make(chan error, 1)
+			go func() { closed <- source.Close() }()
+
+			synctest.Wait()
+			test.SliceEmpty(t, drain(closed))
+			test.EqOp(t, 0, backend.closeCount())
+
+			close(release)
+			must.NoError(t, <-closed)
+			test.EqOp(t, 1, backend.callCount())
+			test.EqOp(t, 1, backend.closeCount())
+		})
+	})
+
+	T.Run("a read that needs the wrapped source fails afterwards", func(t *testing.T) {
+		t.Parallel()
+
+		backend := newFakeSource(map[string]string{"api-key": "one"})
+		source, err := NewCachingSource(backend, time.Minute)
+		must.NoError(t, err)
+		must.NoError(t, source.Close())
+
+		_, err = source.GetSecret(t.Context(), "api-key")
+		test.ErrorIs(t, err, ErrCachingSourceClosed)
+		test.EqOp(t, 0, backend.callCount())
 	})
 
 	T.Run("stops the refresh", func(t *testing.T) {

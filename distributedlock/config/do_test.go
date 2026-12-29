@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/distributedlock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"

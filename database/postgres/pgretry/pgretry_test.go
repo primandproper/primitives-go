@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shoenig/test"
@@ -252,7 +252,6 @@ func (l *recordingLogger) Info(string)                                {}
 func (l *recordingLogger) Debug(string)                               {}
 func (l *recordingLogger) Warn(string)                                {}
 func (l *recordingLogger) Error(string, error)                        {}
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 func (l *recordingLogger) Clone() logging.Logger                      { return l }
 func (l *recordingLogger) WithName(string) logging.Logger             { return l }
 func (l *recordingLogger) WithValue(string, any) logging.Logger       { return l }

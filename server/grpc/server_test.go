@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -510,15 +510,14 @@ func TestServer_Addr(T *testing.T) {
 	})
 }
 
-func TestServer_keyExchange(T *testing.T) {
+func TestServer_tlsPolicy(T *testing.T) {
 	T.Parallel()
 
-	// dial handshakes with a served TLS server as a client limited to the given
-	// key exchanges, and reports the one that was negotiated.
-	dial := func(t *testing.T, clientCurves []tls.CurveID) (tls.CurveID, error) {
+	// dial handshakes with a served TLS server as the given client, and reports
+	// what was negotiated.
+	dial := func(t *testing.T, cfg *Config, clientConfig *tls.Config) (tls.ConnectionState, error) {
 		t.Helper()
 
-		cfg := &Config{}
 		cfg.TLSCertificateFile, cfg.TLSCertificateKeyFile = generateTestTLSCerts(t)
 
 		srv, err := NewGRPCServer(t.Context(), cfg, nil, nil, nil)
@@ -536,39 +535,80 @@ func TestServer_keyExchange(T *testing.T) {
 		tcp, ok := addr.(*net.TCPAddr)
 		must.True(t, ok)
 
-		dialer := &tls.Dialer{Config: &tls.Config{
-			InsecureSkipVerify: true, // the certificate is not what is under test
-			NextProtos:         []string{"h2"},
-			CurvePreferences:   clientCurves,
-		}}
+		clientConfig.InsecureSkipVerify = true // the certificate is not what is under test
+		clientConfig.NextProtos = []string{"h2"}
 
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(tcp.Port)))
+		conn, err := (&tls.Dialer{Config: clientConfig}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(tcp.Port)))
 		if err != nil {
-			return 0, err
+			return tls.ConnectionState{}, err
 		}
 		defer func() { _ = conn.Close() }()
 
 		tlsConn, ok := conn.(*tls.Conn)
 		must.True(t, ok)
 
-		return tlsConn.ConnectionState().CurveID, nil
+		return tlsConn.ConnectionState(), nil
 	}
 
-	T.Run("a default client negotiates a post-quantum key exchange", func(t *testing.T) {
+	T.Run("a default client negotiates TLS 1.3 and a post-quantum key exchange", func(t *testing.T) {
 		t.Parallel()
 
-		curve, err := dial(t, nil)
+		state, err := dial(t, &Config{}, &tls.Config{})
 
 		must.NoError(t, err)
-		test.EqOp(t, tls.X25519MLKEM768, curve)
+		test.EqOp(t, uint16(tls.VersionTLS13), state.Version)
+		test.EqOp(t, tls.X25519MLKEM768, state.CurveID)
 	})
 
 	T.Run("a classical-only client still connects", func(t *testing.T) {
 		t.Parallel()
 
-		curve, err := dial(t, []tls.CurveID{tls.X25519})
+		state, err := dial(t, &Config{}, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}})
 
 		must.NoError(t, err)
-		test.EqOp(t, tls.X25519, curve)
+		test.EqOp(t, tls.X25519, state.CurveID)
+	})
+
+	T.Run("a TLS 1.2 client is refused", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := dial(t, &Config{}, &tls.Config{MaxVersion: tls.VersionTLS12})
+
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "protocol version")
+	})
+
+	T.Run("AllowTLS12 admits a TLS 1.2 client", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{AllowTLS12: true}, &tls.Config{MaxVersion: tls.VersionTLS12})
+
+		must.NoError(t, err)
+		test.EqOp(t, uint16(tls.VersionTLS12), state.Version)
+		// The test certificate is ECDSA, so these are the listed suites it can use.
+		test.SliceContains(t, []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		}, state.CipherSuite)
+	})
+
+	T.Run("RequirePostQuantumKeyExchange refuses a classical-only client", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := dial(t, &Config{RequirePostQuantumKeyExchange: true}, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}})
+
+		must.Error(t, err)
+		test.StrContains(t, err.Error(), "handshake failure")
+	})
+
+	T.Run("RequirePostQuantumKeyExchange admits a client with a hybrid", func(t *testing.T) {
+		t.Parallel()
+
+		state, err := dial(t, &Config{RequirePostQuantumKeyExchange: true},
+			&tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}})
+
+		must.NoError(t, err)
+		test.EqOp(t, tls.X25519MLKEM768, state.CurveID)
 	})
 }

@@ -4,11 +4,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/secrets"
 )
 
 // VerifierOption configures a Verifier this package builds. One type serves
@@ -27,7 +28,8 @@ type VerifierOption func(*verifierConfig)
 type verifierConfig struct {
 	requestsigning.Freshness
 
-	additions []string
+	secretSource *secretSource
+	additions    []string
 }
 
 // newVerifierConfig applies opts, ignoring nil entries.
@@ -47,15 +49,15 @@ func newVerifierConfig(opts []VerifierOption) *verifierConfig {
 // dropping empties. A constructor that gets nothing back has no secret at all
 // and must refuse to build.
 func (c *verifierConfig) secretsWith(primary string) []string {
-	secrets := make([]string, 0, 1+len(c.additions))
+	held := make([]string, 0, 1+len(c.additions))
 
 	for _, s := range append([]string{primary}, c.additions...) {
 		if s != "" {
-			secrets = append(secrets, s)
+			held = append(held, s)
 		}
 	}
 
-	return secrets
+	return held
 }
 
 // WithAdditionalSecrets adds secrets a delivery may also be signed under, so
@@ -71,8 +73,37 @@ func (c *verifierConfig) secretsWith(primary string) []string {
 // This is the receiver's own rotation. Stripe's endpoint-secret rollover shows
 // up differently, as several v1 elements in one header, and is handled without
 // any configuration at all.
-func WithAdditionalSecrets(secrets ...string) VerifierOption {
-	return func(cfg *verifierConfig) { cfg.additions = append(cfg.additions, secrets...) }
+func WithAdditionalSecrets(additional ...string) VerifierOption {
+	return func(cfg *verifierConfig) { cfg.additions = append(cfg.additions, additional...) }
+}
+
+// WithSecretSource reads the signing secret from source on every verification,
+// so that rotating it is a change to the secret store rather than a redeploy.
+// Read by every verifier constructor.
+//
+// currentName is required. previousName names the outgoing secret and may be
+// empty; a previous secret that is absent or empty is a rotation that is not
+// in progress, while one that verifies keeps verifying until it is removed.
+// The values are used verbatim, as the constructors' own secrets are.
+//
+// The source replaces the constructor's secret, which may then be empty, and
+// anything WithAdditionalSecrets added. A secret removed from the store has to
+// stop verifying, and it would not if a copy captured at construction were
+// still accepted.
+//
+// A nil source or an empty currentName fails the constructor. The names are
+// not resolved until a delivery arrives, and a secret that cannot be resolved
+// then is ErrSecretUnavailable.
+//
+// Wrap source in secrets.NewCachingSource: a webhook endpoint is public, and
+// without it every request with a well-formed signature header reads the
+// backend. That cache does not hold absent secrets, so set previousName only
+// when a previous secret is usually there, or store it empty between
+// rotations. The caller owns source and closes it.
+func WithSecretSource(source secrets.SecretSource, currentName, previousName string) VerifierOption {
+	return func(cfg *verifierConfig) {
+		cfg.secretSource = &secretSource{source: source, currentName: currentName, previousName: previousName}
+	}
 }
 
 // WithTolerance overrides DefaultTolerance — how far a signed timestamp may sit
@@ -178,8 +209,9 @@ func WithMaxBodyBytes(n int64) ReceiverOption {
 // consumer generally needs a provider-specific header it did not think to name
 // — GitHub's delivery ID, Shopify's shop domain, the provider's API version.
 // Narrow it when a topic's messages are retained somewhere their size or their
-// contents matter, and remember that none of these values are authenticated by
-// any of these schemes.
+// contents matter, keeping the provider's signature header if a consumer
+// re-verifies what it is handed, and remember that none of these values are
+// authenticated by any of these schemes.
 func WithForwardedHeaders(names ...string) ReceiverOption {
 	return func(r *Receiver) {
 		for _, name := range names {

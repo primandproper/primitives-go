@@ -3,8 +3,8 @@ package ratelimiting
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/clock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

@@ -9,9 +9,12 @@
 // CacheTTL unset means every GetSecret is a round trip — free for the env
 // source, and a network call for every other one.
 //
-// The vendor client fields exist so a caller can supply an already-authenticated
+// The client fields exist so a caller can supply an already-authenticated
 // client instead of having one built; they carry no env tags and are excluded
-// from serialization.
+// from serialization. Each is typed as its provider package's seam interface
+// (gcp.SecretVersionAccessor, ssm.GetParameterAPI), which is written in this
+// module's types: a caller holding a vendor SDK client adapts it to that
+// interface, as each provider package's doc shows.
 package secretscfg
 
 import (
@@ -19,14 +22,15 @@ import (
 	"slices"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/secrets"
-	"github.com/primandproper/primitives-go/v2/secrets/env"
-	"github.com/primandproper/primitives-go/v2/secrets/gcp"
-	"github.com/primandproper/primitives-go/v2/secrets/kubernetes"
-	"github.com/primandproper/primitives-go/v2/secrets/noop"
-	"github.com/primandproper/primitives-go/v2/secrets/ssm"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets/env"
+	"github.com/primandproper/primitives-go/v3/secrets/gcp"
+	"github.com/primandproper/primitives-go/v3/secrets/kubernetes"
+	"github.com/primandproper/primitives-go/v3/secrets/noop"
+	"github.com/primandproper/primitives-go/v3/secrets/ssm"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -59,13 +63,14 @@ type Config struct {
 	// whose entries live this long. Leaving it unset returns the provider
 	// undecorated, so every GetSecret is a round-trip — fine for the env
 	// provider, expensive for the ones that talk to a network.
-	CacheTTL time.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
+	CacheTTL config.Duration `env:"CACHE_TTL" json:"cacheTTL,omitempty" yaml:"cacheTTL,omitempty"`
 
 	// RefreshInterval, when positive, keeps the cached entries warm in the
 	// background instead of leaving each expiry to be paid for by whichever
 	// caller arrives first. It requires CacheTTL and must be shorter than it;
-	// see secrets.WithRefresh for why.
-	RefreshInterval time.Duration `env:"REFRESH_INTERVAL" json:"refreshInterval,omitempty" yaml:"refreshInterval,omitempty"`
+	// see secrets.WithRefresh for why. The refresh ends with the context given
+	// to NewSecretSource, and logs when it does.
+	RefreshInterval config.Duration `env:"REFRESH_INTERVAL" json:"refreshInterval,omitempty" yaml:"refreshInterval,omitempty"`
 }
 
 // providers are every provider this package implements, plus the empty string,
@@ -76,6 +81,12 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 
 // ValidateWithContext validates the config.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
+	// Validate a shallow copy: releasing the unconfigured sub-configs below is
+	// a reading of the config, not a change the caller asked for, and a
+	// validator that rewrote its input changed what a later Render* wrote out.
+	copied := *cfg
+	cfg = &copied
+
 	provider := cfgnorm.Provider(cfg.Provider)
 
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled
@@ -253,7 +264,7 @@ func (cfg *Config) decorate(ctx context.Context, source secrets.SecretSource, o 
 	}
 
 	if cfg.RefreshInterval > 0 {
-		cachingOpts = append(cachingOpts, secrets.WithRefresh(ctx, cfg.RefreshInterval))
+		cachingOpts = append(cachingOpts, secrets.WithRefresh(ctx, cfg.RefreshInterval.Duration()))
 	}
 
 	// Appended last so a caller's explicit option beats what the config
@@ -265,7 +276,7 @@ func (cfg *Config) decorate(ctx context.Context, source secrets.SecretSource, o 
 	// than as a parameter, because construction itself does no I/O — the only
 	// thing there is a context for is the lifetime of the refresh goroutine, and
 	// a source built without one has nothing to cancel.
-	cached, err := secrets.NewCachingSource(source, cfg.CacheTTL, cachingOpts...) //nolint:contextcheck // ctx is carried by WithRefresh; see above.
+	cached, err := secrets.NewCachingSource(source, cfg.CacheTTL.Duration(), cachingOpts...) //nolint:contextcheck // ctx is carried by WithRefresh; see above.
 	if err != nil {
 		// The provider source was built and is about to be dropped. Nothing
 		// else holds it, so this is the only chance to release whatever client

@@ -3,6 +3,8 @@ package mailjet
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -13,8 +15,8 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		t.Parallel()
 
 		cfg := &Config{
-			APIKey:    t.Name(),
-			SecretKey: t.Name(),
+			APIKey:    config.Secret(t.Name()),
+			SecretKey: config.Secret(t.Name()),
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(t.Context()))

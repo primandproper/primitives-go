@@ -4,11 +4,12 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/analytics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 )
 
 const (
@@ -67,15 +68,27 @@ func (m *MultiSourceEventReporter) knownSources() []string {
 	return slices.Sorted(maps.Keys(m.reporters))
 }
 
-// Close flushes and closes every underlying reporter. Reporters shared across multiple sources
-// (e.g. PostHog sources with the same API key) are closed exactly once.
+// Close is Shutdown under the name this type had for it first.
 func (m *MultiSourceEventReporter) Close(ctx context.Context) error {
-	// Every reporter is closed even if an earlier one fails, and the failures
-	// are joined: one source's flush failing is no reason to leak the rest.
-	var errs []error
+	return m.Shutdown(ctx)
+}
 
-	seen := make(map[analytics.EventReporter]struct{}, len(m.reporters))
-	for source, r := range m.reporters {
+// Shutdown flushes and closes every underlying reporter. Reporters shared across multiple sources
+// (e.g. PostHog sources with the same API key) are closed exactly once.
+//
+// They are closed at the same time, because they share ctx: one after another, a source that is slow
+// to flush would use up the time the rest needed.
+func (m *MultiSourceEventReporter) Shutdown(ctx context.Context) error {
+	// Every reporter is closed even if another one fails, and the failures
+	// are joined: one source's flush failing is no reason to leak the rest.
+	var (
+		wg   sync.WaitGroup
+		errs = make([]error, len(m.reporters))
+		seen = make(map[analytics.EventReporter]struct{}, len(m.reporters))
+	)
+
+	for i, source := range m.knownSources() {
+		r := m.reporters[source]
 		if r == nil {
 			continue
 		}
@@ -84,18 +97,16 @@ func (m *MultiSourceEventReporter) Close(ctx context.Context) error {
 		}
 		seen[r] = struct{}{}
 
-		if err := r.Close(ctx); err != nil {
-			errs = append(errs, errors.Wrapf(err, "closing reporter for source %q", source))
-		}
+		wg.Go(func() {
+			if err := r.Shutdown(ctx); err != nil {
+				errs[i] = errors.Wrapf(err, "closing reporter for source %q", source)
+			}
+		})
 	}
 
-	return errors.Join(errs...)
-}
+	wg.Wait()
 
-// Shutdown implements do.Shutdowner so the DI container flushes buffered events
-// on shutdown, and reports a failed final flush rather than swallowing it.
-func (m *MultiSourceEventReporter) Shutdown(ctx context.Context) error {
-	return m.Close(ctx)
+	return errors.Join(errs...)
 }
 
 // withSourceProperty returns a copy of properties with the source property set.

@@ -55,7 +55,6 @@ const (
 	paramResponseType        = "response_type"
 	paramScope               = "scope"
 	paramState               = "state"
-	paramNonce               = "nonce"
 	paramResource            = "resource"
 	paramCodeChallenge       = "code_challenge"
 	paramCodeChallengeMethod = "code_challenge_method"

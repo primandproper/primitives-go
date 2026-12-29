@@ -26,8 +26,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -71,7 +71,8 @@ func NewSlogLogger(lvl logging.Level, opts ...Option) *Logger {
 	}
 
 	return &Logger{
-		logger: slog.New(slog.NewJSONHandler(o.writer, handlerOptions)),
+		requestIDFunc: o.requestIDFunc,
+		logger:        slog.New(slog.NewJSONHandler(o.writer, handlerOptions)),
 	}
 }
 
@@ -80,13 +81,6 @@ func NewSlogLogger(lvl logging.Level, opts ...Option) *Logger {
 func (l *Logger) WithName(name string) logging.Logger {
 	l2 := l.logger.With(slog.String(logging.LoggerNameKey, name))
 	return &Logger{requestIDFunc: l.requestIDFunc, logger: l2}
-}
-
-// SetRequestIDFunc sets the request ID retrieval function.
-func (l *Logger) SetRequestIDFunc(f logging.RequestIDFunc) {
-	if f != nil {
-		l.requestIDFunc = f
-	}
 }
 
 // logAt emits a record whose source PC points at the caller of the exported
@@ -179,8 +173,8 @@ func (l *Logger) attachRequestToLog(req *http.Request) *slog.Logger {
 	if ri.Path != "" {
 		l2 = l2.With(slog.String("path", ri.Path))
 	}
-	if ri.Query != "" {
-		l2 = l2.With(slog.String(keys.URLQueryKey, ri.Query))
+	if len(ri.QueryKeys) > 0 {
+		l2 = l2.With(slog.Any(keys.URLQueryKeysKey, ri.QueryKeys))
 	}
 	if ri.RequestID != "" {
 		l2 = l2.With(slog.String(keys.RequestIDKey, ri.RequestID))

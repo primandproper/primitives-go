@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
-	httpx "github.com/primandproper/primitives-go/v2/errors/http"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	httpx "github.com/primandproper/primitives-go/v3/errors/http"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -32,17 +34,24 @@ type textUnmarshaler interface {
 // paramField describes one non-body input field bound from the request: a path,
 // query, header, or cookie parameter.
 type paramField struct {
-	typ      reflect.Type
-	in       string
-	name     string
-	index    []int
+	typ   reflect.Type
+	in    string
+	name  string
+	index []int
+	// required refuses a request that does not carry the parameter.
 	required bool
+	// repeated is set for a slice-typed query parameter, which takes every
+	// occurrence of its key rather than the first.
+	repeated bool
 }
 
 // bindPlan is the cached, per-route plan for populating an In value from a
 // request. It is built once at registration and reused on every request.
 type bindPlan struct {
 	params []paramField
+	// body is what a body is decoded into in place of the input, or nil to
+	// decode into the input itself.
+	body *bodyShape
 	// rawBody is the field index of the input's RawBody field, or nil if it has
 	// none. rawBodies counts them, so a second one is a registration panic
 	// rather than a coin flip over which field receives the body.
@@ -57,10 +66,14 @@ type bindPlan struct {
 
 // newBindPlan reflects the input type In, builds its binding plan, and
 // cross-checks the route's typed path parameters against the input's `path`
-// fields. It panics on a static mismatch (a path param with no matching field,
-// or an incompatible declared type) — a programmer error caught at boot.
+// fields. It panics on a static mismatch (a path param with no matching field, an
+// incompatible declared type, or a parameter field no request could populate) or
+// an input type that embeds itself — a programmer error caught at boot.
 func newBindPlan[In any](pathParams []ParamSpec, method string) *bindPlan {
 	plan := &bindPlan{allowBody: methodAllowsBody(method)}
+
+	// Before anything follows the type's embedded fields.
+	checkSelfEmbedding("input", reflect.TypeFor[In](), reflect.TypeFor[In]())
 
 	t := derefType(reflect.TypeFor[In]())
 	if t.Kind() == reflect.Struct {
@@ -86,9 +99,94 @@ func newBindPlan[In any](pathParams []ParamSpec, method string) *bindPlan {
 		}
 	}
 
+	for i := range plan.params {
+		checkParamField(&plan.params[i], t)
+	}
+
 	checkRawBody(plan, t, method)
 
+	if plan.hasBody && plan.allowBody && len(plan.params) > 0 {
+		plan.body = newBodyShape(reflect.TypeFor[In]())
+	}
+
 	return plan
+}
+
+// checkParamField rejects a parameter field that binding could never set. Left
+// to the request, it would fail every one that carried the parameter, or be
+// silently ignored.
+func checkParamField(pf *paramField, t reflect.Type) {
+	if !settableIndex(t, pf.index) {
+		panic(fmt.Sprintf(
+			"routing: %s parameter %q on input type %s is, or is reached through, an unexported embedded type that cannot be set",
+			pf.in, pf.name, t,
+		))
+	}
+
+	if pf.in == inHeader && strings.EqualFold(pf.name, "Host") {
+		panic(fmt.Sprintf(
+			"routing: header parameter %q on input type %s can never be bound: net/http moves that header to Request.Host",
+			pf.name, t,
+		))
+	}
+
+	if pf.repeated || isScalarType(pf.typ) {
+		return
+	}
+
+	panic(fmt.Sprintf(
+		"routing: %s parameter %q on input type %s has type %s, which cannot be bound from a %s parameter",
+		pf.in, pf.name, t, pf.typ, pf.in,
+	))
+}
+
+// settableIndex reports whether reflection may set the field of t at index,
+// allocating any embedded pointer on the way to it. The two that it may not are
+// an unexported field and one behind an unexported embedded pointer.
+func settableIndex(t reflect.Type, index []int) bool {
+	for i, x := range index {
+		f := derefType(t).Field(x)
+		if !f.IsExported() && (i == len(index)-1 || f.Type.Kind() == reflect.Pointer) {
+			return false
+		}
+
+		t = f.Type
+	}
+
+	return true
+}
+
+// isScalarType reports whether setScalar can parse a value into a t. The two
+// have to accept the same types.
+func isScalarType(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if reflect.PointerTo(t).Implements(textUnmarshalerType) {
+		return true
+	}
+
+	k := t.Kind()
+
+	return k == reflect.String || k == reflect.Bool || isIntKind(k) || isUintKind(k) || isFloatKind(k)
+}
+
+// isRepeatedType reports whether t is a slice whose elements are bound one per
+// occurrence of a query key. A slice that parses itself from text is a scalar.
+//
+// []byte is neither: the generated document describes it as a string, so binding
+// it as a list of numbers would contradict the contract.
+func isRepeatedType(t reflect.Type) bool {
+	if isScalarType(t) {
+		return false
+	}
+
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t.Kind() == reflect.Slice && t != reflect.TypeFor[[]byte]() && isScalarType(t.Elem())
 }
 
 // checkRawBodyTag rejects a RawBody field that also claims a JSON name. Binding
@@ -179,7 +277,8 @@ func collectFields(t reflect.Type, index []int, plan *bindPlan) {
 				in:       in,
 				name:     name,
 				typ:      f.Type,
-				required: in == inPath,
+				required: in == inPath || taggedRequired(f.Tag),
+				repeated: in == inQuery && isRepeatedType(f.Type),
 			})
 
 			continue
@@ -215,6 +314,16 @@ func paramLocation(tag reflect.StructTag) (in, name string, ok bool) {
 	return "", "", false
 }
 
+// taggedRequired reports whether a parameter field's required tag is true. It
+// reads the tag as the OpenAPI reflector does, so that the binder enforces what
+// the document says. The reflector reports a tag that is not a bool through
+// Router.Err.
+func taggedRequired(tag reflect.StructTag) bool {
+	required, err := strconv.ParseBool(tag.Get("required"))
+
+	return err == nil && required
+}
+
 // isBodyField reports whether a non-param field contributes to the request body.
 // A field with json:"-" is excluded; any other exported field counts.
 func isBodyField(f *reflect.StructField) bool {
@@ -228,8 +337,9 @@ func isBodyField(f *reflect.StructField) bool {
 }
 
 // bind populates dest (an addressable value of the input type) from the request:
-// body first (when applicable), then path/query/header/cookie params (which
-// overwrite any body-provided values), then validation.
+// body first (when applicable), then path/query/header/cookie params, then
+// validation. A param field holds its parameter or its zero value, never anything
+// the body supplied.
 //
 // res is here only to be handed to http.MaxBytesReader, which needs it to stop
 // a client that keeps sending after the limit is reached rather than reading a
@@ -248,7 +358,7 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 			req.Body = http.MaxBytesReader(res, req.Body, p.maxBody)
 		}
 
-		if err := r.enc.DecodeRequest(ctx, req, dest.Addr().Interface()); err != nil {
+		if err := p.decodeBody(dest, func(v any) error { return r.enc.DecodeRequest(ctx, req, v) }); err != nil {
 			return bodyError(err, p.maxBody, "could not decode request body")
 		}
 	}
@@ -256,23 +366,19 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 	for i := range p.params {
 		pf := &p.params[i]
 
-		raw, present := rawParam(r.backend, req, pf)
-		if !present || raw == "" {
-			if pf.required {
-				return &bindError{
-					code: httpx.ErrValidatingRequestInput,
-					msg:  fmt.Sprintf("missing required %s parameter %q", pf.in, pf.name),
-				}
-			}
-
-			continue
-		}
-
-		if err := setScalar(dest.FieldByIndex(pf.index), raw); err != nil {
+		present, err := bindParam(r.backend, req, pf, dest)
+		if err != nil {
 			return &bindError{
 				code: httpx.ErrValidatingRequestInput,
 				msg:  fmt.Sprintf("invalid %s parameter %q", pf.in, pf.name),
 				err:  err,
+			}
+		}
+
+		if !present && pf.required {
+			return &bindError{
+				code: httpx.ErrValidatingRequestInput,
+				msg:  fmt.Sprintf("missing required %s parameter %q", pf.in, pf.name),
 			}
 		}
 	}
@@ -284,6 +390,85 @@ func (p *bindPlan) bind(ctx context.Context, r *Router, res http.ResponseWriter,
 	}
 
 	return nil
+}
+
+// decodeBody decodes a body into dest with decodeInto, leaving every parameter
+// field zero.
+func (p *bindPlan) decodeBody(dest reflect.Value, decodeInto func(any) error) error {
+	if p.body != nil {
+		return p.body.decode(dest, decodeInto)
+	}
+
+	if err := decodeInto(dest.Addr().Interface()); err != nil {
+		return err
+	}
+
+	p.zeroParams(dest)
+
+	return nil
+}
+
+// zeroParams discards whatever body decoding put in the parameter fields. A
+// decoder matches a field by its Go name when it has no name of its own, so
+// without this a client could set a header-bound field from the body, past
+// whatever gateway sets or strips that header.
+func (p *bindPlan) zeroParams(dest reflect.Value) {
+	for i := range p.params {
+		if fv, ok := fieldAt(dest, p.params[i].index, false); ok {
+			fv.SetZero()
+		}
+	}
+}
+
+// fieldAt is reflect.Value.FieldByIndex for a path that may cross a nil embedded
+// pointer, where that method panics. It allocates the pointer when alloc is set,
+// and otherwise reports that there is no field there.
+func fieldAt(v reflect.Value, index []int, alloc bool) (reflect.Value, bool) {
+	for _, x := range index {
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				if !alloc {
+					return reflect.Value{}, false
+				}
+
+				v.Set(reflect.New(v.Type().Elem()))
+			}
+
+			v = v.Elem()
+		}
+
+		v = v.Field(x)
+	}
+
+	return v, true
+}
+
+// bindParam sets one parameter's field from the request, and reports whether the
+// request carried it. An empty value leaves the field zero, but the request did
+// carry it, so it satisfies a required parameter.
+func bindParam(backend Backend, req *http.Request, pf *paramField, dest reflect.Value) (bool, error) {
+	if pf.repeated {
+		all := req.URL.Query()[pf.name]
+		present := len(all) > 0
+
+		values := slices.DeleteFunc(all, func(v string) bool { return v == "" })
+		if len(values) == 0 {
+			return present, nil
+		}
+
+		fv, _ := fieldAt(dest, pf.index, true)
+
+		return true, setSlice(fv, values)
+	}
+
+	raw, present := rawParam(backend, req, pf)
+	if !present || raw == "" {
+		return present, nil
+	}
+
+	fv, _ := fieldAt(dest, pf.index, true)
+
+	return true, setScalar(fv, raw)
 }
 
 // rawBodyType is the type a field must have to receive the unparsed body.
@@ -311,13 +496,15 @@ func readRawBody(res http.ResponseWriter, req *http.Request, limit int64) ([]byt
 	return raw, nil
 }
 
-// bodyError renders a failed body read as a binding failure, separating the one
-// cause that is not a malformed request from the ones that are.
+// bodyError renders a failed body read as a binding failure, separating the two
+// causes that are not a malformed document from the ones that are.
 //
 // An over-limit body is answered 413 rather than the 400 its code maps to. The
 // distinction is the whole point of having a limit: 400 tells a client its
 // document was wrong, and it will send the same document again; 413 tells it the
 // document was too big, which is the only thing it can act on.
+//
+// A content type the encoder does not accept is a 415 for the same reason.
 func bodyError(err error, limit int64, msg string) error {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return &bindError{
@@ -326,6 +513,10 @@ func bodyError(err error, limit int64, msg string) error {
 			msg:    tooLargeMessage(limit),
 			err:    err,
 		}
+	}
+
+	if errors.Is(err, encoding.ErrUnsupportedContentType) {
+		return &bindError{code: httpx.ErrUnsupportedMediaType, msg: "unsupported request content type", err: err}
 	}
 
 	return &bindError{code: httpx.ErrDecodingRequestInput, msg: msg, err: err}
@@ -339,8 +530,10 @@ func tooLargeMessage(limit int64) string {
 	return fmt.Sprintf("request body exceeds the %d byte limit", limit)
 }
 
-// rawParam reads the raw string value of a parameter from the request. Path
-// values come from the backend's PathValue; the rest from the standard request.
+// rawParam reads the raw string value of a parameter from the request, and
+// reports whether the request carried it, empty or not. Path values come from the
+// backend's PathValue, which does not tell an empty value from an absent one; the
+// rest come from the standard request.
 func rawParam(backend Backend, req *http.Request, pf *paramField) (string, bool) {
 	switch pf.in {
 	case inPath:
@@ -355,9 +548,12 @@ func rawParam(backend Backend, req *http.Request, pf *paramField) (string, bool)
 
 		return q.Get(pf.name), true
 	case inHeader:
-		v := req.Header.Get(pf.name)
+		values := req.Header.Values(pf.name)
+		if len(values) == 0 {
+			return "", false
+		}
 
-		return v, v != ""
+		return values[0], true
 	case inCookie:
 		c, err := req.Cookie(pf.name)
 		if err != nil {
@@ -368,6 +564,26 @@ func rawParam(backend Backend, req *http.Request, pf *paramField) (string, bool)
 	default:
 		return "", false
 	}
+}
+
+// setSlice parses each of values into an element of a new slice, in order, and
+// sets fv to it.
+func setSlice(fv reflect.Value, values []string) error {
+	if fv.Kind() == reflect.Pointer {
+		fv.Set(reflect.New(fv.Type().Elem()))
+		fv = fv.Elem()
+	}
+
+	out := reflect.MakeSlice(fv.Type(), len(values), len(values))
+	for i, raw := range values {
+		if err := setScalar(out.Index(i), raw); err != nil {
+			return err
+		}
+	}
+
+	fv.Set(out)
+
+	return nil
 }
 
 // setScalar parses raw into fv. Types that implement encoding.TextUnmarshaler

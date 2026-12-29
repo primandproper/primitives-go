@@ -1,12 +1,13 @@
 package http
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -112,6 +113,14 @@ func TestKeyByForwardedFor(T *testing.T) {
 		t.Parallel()
 
 		key, err := KeyByForwardedFor(1)(request(t, "10.0.0.1:443"))
+		must.NoError(t, err)
+		test.EqOp(t, ipKeyPrefix+"10.0.0.1", key)
+	})
+
+	T.Run("falls back to the connection when the entry is not an address", func(t *testing.T) {
+		t.Parallel()
+
+		key, err := KeyByForwardedFor(1)(request(t, "10.0.0.1:443", "X-Forwarded-For", "unknown"))
 		must.NoError(t, err)
 		test.EqOp(t, ipKeyPrefix+"10.0.0.1", key)
 	})
@@ -267,4 +276,58 @@ func TestKeyNamespacing(T *testing.T) {
 		test.NotEqOp(t, addr, header)
 		test.False(t, strings.HasPrefix(header, ipKeyPrefix))
 	})
+}
+
+func TestAddressKeys_IPv6(T *testing.T) {
+	T.Parallel()
+
+	// Each extractor, given the client address the way it receives it.
+	extractors := map[string]func(t *testing.T, addr string, opts ...AddressOption) string{
+		"KeyByRemoteAddr": func(t *testing.T, addr string, opts ...AddressOption) string {
+			t.Helper()
+
+			key, err := KeyByRemoteAddr(opts...)(request(t, net.JoinHostPort(addr, "54321")))
+			must.NoError(t, err)
+
+			return key
+		},
+		"KeyByForwardedFor": func(t *testing.T, addr string, opts ...AddressOption) string {
+			t.Helper()
+
+			key, err := KeyByForwardedFor(1, opts...)(request(t, "10.0.0.1:443", "X-Forwarded-For", addr))
+			must.NoError(t, err)
+
+			return key
+		},
+		"KeyByForwardedFor falling back": func(t *testing.T, addr string, opts ...AddressOption) string {
+			t.Helper()
+
+			key, err := KeyByForwardedFor(1, opts...)(request(t, net.JoinHostPort(addr, "54321")))
+			must.NoError(t, err)
+
+			return key
+		},
+	}
+
+	for name, key := range extractors {
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// One /64 is one client, and the next /64 is another.
+			test.EqOp(t, key(t, "2001:db8:0:1::1"), key(t, "2001:db8:0:1:ffff::2"))
+			test.NotEq(t, key(t, "2001:db8:0:1::1"), key(t, "2001:db8:0:2::1"))
+
+			// IPv4 is per address.
+			test.NotEq(t, key(t, "203.0.113.7"), key(t, "203.0.113.8"))
+
+			wide := WithIPv6PrefixLength(48)
+			test.EqOp(t, key(t, "2001:db8:0:1::1", wide), key(t, "2001:db8:0:2::1", wide))
+
+			exact := WithIPv6PrefixLength(128)
+			test.NotEq(t, key(t, "2001:db8:0:1::1", exact), key(t, "2001:db8:0:1::2", exact))
+
+			// A length no address has falls back to the default.
+			test.EqOp(t, key(t, "2001:db8:0:1::1"), key(t, "2001:db8:0:1::1", nil, WithIPv6PrefixLength(129)))
+		})
+	}
 }

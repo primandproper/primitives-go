@@ -5,10 +5,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
-	"github.com/primandproper/primitives-go/v2/charset"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/charset"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // StatusError is a response an exchange would not accept: a status outside 2xx.
@@ -78,6 +79,9 @@ type StatusError struct {
 	// log line — the sort that arrives at a UTF-8 column or a JSON log encoder
 	// and fails there, one layer away from anything that explains why.
 	Binary bool
+
+	// retryAfter is what RetryAfter reports.
+	retryAfter time.Duration
 }
 
 // newStatusError renders a refused response as an error, reading no more of its
@@ -112,6 +116,8 @@ func newStatusError(req *http.Request, resp *http.Response, limit int) *StatusEr
 		BodySize:    len(raw),
 		Truncated:   len(raw) > limit,
 	}
+
+	statusErr.retryAfter, _ = retryAfterDelay(resp)
 
 	trimmed := strings.TrimSpace(string(raw))
 
@@ -187,3 +193,10 @@ func (e *StatusError) Error() string {
 func (e *StatusError) Is(target error) bool {
 	return target == retry.ErrUnretryable && terminalStatus(e.StatusCode)
 }
+
+// RetryAfter is how long the response's Retry-After header asked the caller to
+// wait, measured when the response was read, and zero when it did not ask.
+//
+// It is what makes a retry.Policy wrapped around an exchange wait at least that
+// long before the next one, up to the policy's MaxDelay.
+func (e *StatusError) RetryAfter() time.Duration { return e.retryAfter }

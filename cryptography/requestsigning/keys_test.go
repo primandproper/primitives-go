@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

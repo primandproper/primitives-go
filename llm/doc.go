@@ -68,7 +68,9 @@ tool message:
 
 Appending the assistant's whole Content, rather than its text, is what keeps the
 tool call in the transcript — without it the next turn sees results for calls it
-has no record of making.
+has no record of making. It also carries the model's reasoning back with the
+[Part].Signature Anthropic checks it against, which a tool loop with reasoning
+enabled needs on every turn.
 
 [ToolUse.Input] is model output and therefore untrusted. It may not validate
 against the tool's schema, and a response that stopped at [StopReasonMaxTokens]
@@ -81,9 +83,9 @@ loop shape and for why it is an explicit iterator rather than an iter.Seq2.
 
 Streamed tool calls are the one place where the underlying providers disagree
 outright, and where this package earns its keep. OpenAI streams tool arguments
-as raw fragments, with the call's ID and name present only on the first;
-Anthropic accumulates internally and re-emits the whole call each time. A
-consumer written against either one is wrong on the other. This package emits
+as raw fragments, with the call's ID and name present only on the first and
+nothing to mark the last; Anthropic brackets each call in a content block of its
+own. A consumer written against either one is wrong on the other. This package emits
 [EventToolUse] only once a call is complete, so the same loop works on both.
 
 # Errors

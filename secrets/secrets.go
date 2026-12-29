@@ -3,12 +3,16 @@ package secrets
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrSecretNotFound is returned when a requested secret does not exist, so a
 // missing secret is distinguishable from one whose value is legitimately empty.
 var ErrSecretNotFound = errors.New("secret not found")
+
+// ErrNameOutsideScope is returned when a source configured with a prefix or a
+// project is asked for a fully qualified name, which would bypass it.
+var ErrNameOutsideScope = errors.New("secret name is fully qualified, but the source is bound to a prefix or project")
 
 // SecretSource provides access to secrets.
 type SecretSource interface {

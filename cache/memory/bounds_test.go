@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
+	"github.com/primandproper/primitives-go/v3/cache"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"

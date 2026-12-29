@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -35,10 +36,13 @@ var ErrNilConfig = platformerrors.New("nil object storage config provided")
 type (
 	// Uploader implements the uploads.UploadManager interface.
 	Uploader struct {
-		bucket         *blob.Bucket
 		o11y           observability.Observer
 		circuitBreaker circuitbreaking.CircuitBreaker
+		bucket         *blob.Bucket
 		instruments    *instruments
+		// filesystem is set only for the filesystem provider.
+		filesystem *filesystemCommitter
+		closing    teardown.Once
 	}
 
 	// Config configures our UploadManager.
@@ -56,25 +60,45 @@ type (
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates the Config. It first canonicalizes Provider (trim + lowercase) so
-// validation, the conditional sub-config rules, and dispatch in selectBucket all agree — otherwise
-// a value like "S3" or " s3 " would fail validation yet dispatch cleanly.
+// WithDefaults returns a copy of c with its circuit breaker's defaults applied,
+// and the filesystem sub-config's when that provider is selected. Defaulting an
+// unselected one would make a sub-config env parsing allocated look like one the
+// operator filled in, which validation refuses. It never modifies c.
+func (c Config) WithDefaults() Config {
+	c.CircuitBreaker = c.CircuitBreaker.WithDefaults()
+
+	// A zero sub-config is left alone for the same reason: validation reads it as
+	// absent.
+	if c.FilesystemConfig != nil && *c.FilesystemConfig != (FilesystemConfig{}) && cfgnorm.Provider(c.Provider) == FilesystemProvider {
+		c.FilesystemConfig = new(c.FilesystemConfig.WithDefaults())
+	}
+
+	return c
+}
+
+// ValidateWithContext validates the Config with its defaults applied. It first
+// canonicalizes Provider (trim + lowercase) so validation, the conditional
+// sub-config rules, and dispatch in selectBucket all agree — otherwise a value
+// like "S3" or " s3 " would fail validation yet dispatch cleanly. Both that and
+// the release of unconfigured sub-configs below happen to the copy validation
+// reads; c itself is not rewritten.
 func (c *Config) ValidateWithContext(ctx context.Context) error {
-	c.Provider = strings.TrimSpace(strings.ToLower(c.Provider))
+	resolved := c.WithDefaults()
+	resolved.Provider = strings.TrimSpace(strings.ToLower(resolved.Provider))
 
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled
 	// in, so the Nil rules below read "the operator configured this" rather than
 	// "env parsing ran".
-	cfgnorm.ZeroToNil(&c.FilesystemConfig)
-	cfgnorm.ZeroToNil(&c.R2Config)
-	cfgnorm.ZeroToNil(&c.BackblazeB2Config)
+	cfgnorm.ZeroToNil(&resolved.FilesystemConfig)
+	cfgnorm.ZeroToNil(&resolved.R2Config)
+	cfgnorm.ZeroToNil(&resolved.BackblazeB2Config)
 
-	return validation.ValidateStructWithContext(ctx, c,
-		validation.Field(&c.BucketName, validation.Required),
-		validation.Field(&c.Provider, validation.Required, validation.In(S3Provider, FilesystemProvider, MemoryProvider, GCPCloudStorageProvider, R2Provider, BackblazeB2Provider)),
-		validation.Field(&c.FilesystemConfig, validation.When(c.Provider == FilesystemProvider, validation.Required).Else(validation.Nil)),
-		validation.Field(&c.R2Config, validation.When(c.Provider == R2Provider, validation.Required).Else(validation.Nil)),
-		validation.Field(&c.BackblazeB2Config, validation.When(c.Provider == BackblazeB2Provider, validation.Required).Else(validation.Nil)),
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.BucketName, validation.Required),
+		validation.Field(&resolved.Provider, validation.Required, validation.In(S3Provider, FilesystemProvider, MemoryProvider, GCPCloudStorageProvider, R2Provider, BackblazeB2Provider)),
+		validation.Field(&resolved.FilesystemConfig, validation.When(resolved.Provider == FilesystemProvider, validation.Required).Else(validation.Nil)),
+		validation.Field(&resolved.R2Config, validation.When(resolved.Provider == R2Provider, validation.Required).Else(validation.Nil)),
+		validation.Field(&resolved.BackblazeB2Config, validation.When(resolved.Provider == BackblazeB2Provider, validation.Required).Else(validation.Nil)),
 	)
 }
 
@@ -84,20 +108,24 @@ func NewUploadManager(ctx context.Context, cfg *Config, opts ...Option) (*Upload
 		return nil, ErrNilConfig
 	}
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written to.
+	resolved := cfg.WithDefaults()
+
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, platformerrors.Wrap(err, "upload manager provided invalid config")
 	}
 
 	o := newOptions(opts)
 
-	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &cfg.CircuitBreaker, circuitbreakingcfg.WithLogger(o.logger), circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
+	cb, err := circuitbreakingcfg.NewCircuitBreaker(ctx, &resolved.CircuitBreaker, circuitbreakingcfg.WithLogger(o.logger), circuitbreakingcfg.WithMetricsProvider(o.metricsProvider))
 	if err != nil {
 		return nil, platformerrors.Wrap(err, "initializing upload manager circuit breaker")
 	}
 
-	serviceName := fmt.Sprintf("%s_uploader", cfg.BucketName)
+	serviceName := fmt.Sprintf("%s_uploader", resolved.BucketName)
 
-	instruments, err := newInstruments(o.metricsProvider, cfg.BucketName)
+	instruments, err := newInstruments(o.metricsProvider, resolved.BucketName)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +136,7 @@ func NewUploadManager(ctx context.Context, cfg *Config, opts ...Option) (*Upload
 		instruments:    instruments,
 	}
 
-	if err = u.selectBucket(ctx, cfg); err != nil {
+	if err = u.selectBucket(ctx, &resolved); err != nil {
 		return nil, platformerrors.Wrap(err, "initializing bucket")
 	}
 
@@ -151,7 +179,7 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 		endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.R2Config.AccountID)
 		client := s3v2.New(s3v2.Options{
 			BaseEndpoint: aws.String(endpoint),
-			Credentials:  credentials.NewStaticCredentialsProvider(cfg.R2Config.AccessKeyID, cfg.R2Config.SecretAccessKey, ""),
+			Credentials:  credentials.NewStaticCredentialsProvider(cfg.R2Config.AccessKeyID, cfg.R2Config.SecretAccessKey.Reveal(), ""),
 			Region:       "auto",
 		})
 
@@ -168,7 +196,7 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 		endpoint := fmt.Sprintf("https://s3.%s.backblazeb2.com", cfg.BackblazeB2Config.Region)
 		client := s3v2.New(s3v2.Options{
 			BaseEndpoint: aws.String(endpoint),
-			Credentials:  credentials.NewStaticCredentialsProvider(cfg.BackblazeB2Config.ApplicationKeyID, cfg.BackblazeB2Config.ApplicationKey, ""),
+			Credentials:  credentials.NewStaticCredentialsProvider(cfg.BackblazeB2Config.ApplicationKeyID, cfg.BackblazeB2Config.ApplicationKey.Reveal(), ""),
 			Region:       cfg.BackblazeB2Config.Region,
 		})
 
@@ -189,10 +217,16 @@ func (u *Uploader) selectBucket(ctx context.Context, cfg *Config) (err error) {
 			CreateDir: true,
 			// Restrict created directories to owner-only so other users on the host
 			// can't traverse in and read stored objects (gocloud defaults to 0777).
-			DirFileMode: cfg.FilesystemConfig.directoryMode(),
+			DirFileMode: cfg.FilesystemConfig.DirectoryMode.FileMode(),
+			// Stage each upload beside its destination. The default is os.TempDir,
+			// where other users can reach it, and which a rename cannot leave when
+			// the root directory is on another mount.
+			NoTempDir: true,
 		}); err != nil {
 			return platformerrors.Wrap(err, "initializing filesystem bucket")
 		}
+
+		u.filesystem = &filesystemCommitter{fileMode: cfg.FilesystemConfig.FileMode.FileMode()}
 	default:
 		return platformerrors.Wrapf(platformerrors.ErrUnknownProvider, "storage provider %q", cfg.Provider)
 	}

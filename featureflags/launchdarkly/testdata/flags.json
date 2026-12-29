@@ -1,0 +1,7 @@
+{
+  "flagValues": {
+    "file-bool-flag": true,
+    "file-string-flag": "from-a-file",
+    "file-int-flag": 7
+  }
+}

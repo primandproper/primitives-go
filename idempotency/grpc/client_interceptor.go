@@ -3,7 +3,7 @@ package grpc
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/idempotency"
+	"github.com/primandproper/primitives-go/v3/idempotency"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"

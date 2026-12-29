@@ -8,12 +8,13 @@ import (
 	"net/http"
 	"time"
 
-	perrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/routing"
-	"github.com/primandproper/primitives-go/v2/server/internal/bound"
-	"github.com/primandproper/primitives-go/v2/server/internal/tlspolicy"
+	perrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/server/internal/bound"
+	"github.com/primandproper/primitives-go/v3/server/internal/drain"
+	"github.com/primandproper/primitives-go/v3/server/internal/tlspolicy"
 )
 
 const defaultLoggerName = "api_server"
@@ -23,10 +24,13 @@ var _ Server = (*APIServer)(nil)
 type (
 	Server interface {
 		// Serve binds the listener and serves until Shutdown is called or the
-		// context is done. A graceful close reports no error.
+		// context is done, in which case it drains in-flight requests before
+		// returning. A graceful close reports no error.
 		Serve(ctx context.Context) error
 		// Shutdown drains in-flight requests, then flushes the spans they
-		// produced. It does not shut the tracer provider down; see the method.
+		// produced. If ctx expires first the connections still open are closed
+		// and ctx's error is returned. It does not shut the tracer provider
+		// down; see the method.
 		Shutdown(ctx context.Context) error
 		Router() *routing.Router
 	}
@@ -51,6 +55,9 @@ type (
 // config is validated: a server that never binds because Port was unset should
 // fail here rather than at the first request that does not arrive.
 //
+// A nil router is errors.ErrNilInputParameter: Serve would have nothing to
+// serve.
+//
 // The service name comes from WithServiceName, not a positional argument, so it
 // sits with the other observability wiring — and matches the gRPC sibling.
 //
@@ -63,6 +70,10 @@ func NewHTTPServer(
 	router *routing.Router,
 	opts ...Option,
 ) (*APIServer, error) {
+	if router == nil {
+		return nil, perrors.Wrap(perrors.ErrNilInputParameter, "http server router")
+	}
+
 	if serverSettings == nil {
 		serverSettings = &Config{}
 	}
@@ -71,6 +82,7 @@ func NewHTTPServer(
 		return nil, perrors.Wrap(err, "validating http server config")
 	}
 
+	resolved := serverSettings.WithDefaults()
 	o := newOptions(opts)
 
 	loggerName := defaultLoggerName
@@ -78,23 +90,26 @@ func NewHTTPServer(
 		loggerName = o.serviceName
 	}
 	srv := &APIServer{
-		config: serverSettings,
+		config: &resolved,
 
 		// infra things,
 		router:         router,
 		logger:         logging.NewNamedLogger(o.logger, loggerName),
-		httpServer:     provideStdLibHTTPServer(serverSettings),
+		httpServer:     provideStdLibHTTPServer(&resolved),
 		tracerProvider: tracing.EnsureTracerProvider(o.tracerProvider),
 	}
 
-	if router != nil {
-		// The operational routes are mounted before anything else this
-		// constructor registers, so a service whose router is otherwise empty
-		// still answers a probe.
-		mountOperationalEndpoints(router.Backend(), o.healthRegistry, o.versionRoute, WithLogger(srv.logger))
+	// The operational routes are mounted before anything else this constructor
+	// registers, so a service whose router is otherwise empty still answers a
+	// probe.
+	operationalOpts := []Option{WithLogger(srv.logger)}
+	if o.verboseReadiness {
+		operationalOpts = append(operationalOpts, WithVerboseReadiness())
 	}
 
-	if router != nil && serverSettings.AppleAppSiteAssociation.Enabled() {
+	mountOperationalEndpoints(router.Backend(), o.healthRegistry, o.versionRoute, operationalOpts...)
+
+	if resolved.AppleAppSiteAssociation.Enabled() {
 		// Registered on the backend rather than through routing's typed registration:
 		// the response shape is dictated by Apple, so it must not be enveloped, and it
 		// isn't part of the service's API surface, so it doesn't belong in the OpenAPI
@@ -103,7 +118,7 @@ func NewHTTPServer(
 			http.MethodGet,
 			AppleAppSiteAssociationPath,
 			AppleAppSiteAssociationHandler(
-				serverSettings.AppleAppSiteAssociation,
+				resolved.AppleAppSiteAssociation,
 				WithLogger(srv.logger),
 				WithTracerProvider(srv.tracerProvider),
 			),
@@ -120,6 +135,15 @@ func (s *APIServer) Router() *routing.Router {
 
 // Shutdown drains in-flight requests and flushes the spans they produced.
 //
+// In-flight requests are given until ctx is done to finish. If ctx expires
+// first the connections still open are closed, which cancels their requests'
+// contexts, and ctx's error is returned, so a caller can tell a clean drain from
+// a forced one. Hijacked connections are not the server's to close.
+//
+// It may be called while Serve is draining because its own context is done.
+// Both drain the same server, so whichever deadline passes first ends the drain
+// for both, and is reported by the call it belonged to.
+//
 // It flushes but does not shut the tracer provider down. The provider was
 // handed to this server, not built by it, and shutting it down closes the
 // exporter for everything else that shares it: the gRPC sibling that is still
@@ -133,6 +157,13 @@ func (s *APIServer) Shutdown(ctx context.Context) error {
 	// Drain in-flight requests first, then flush — otherwise spans from requests
 	// that complete during draining are lost because the flush already ran.
 	err := s.httpServer.Shutdown(ctx)
+	if err != nil {
+		// net/http gives up waiting and leaves the connections open, so without
+		// this the handlers would run on past the deadline.
+		if closeErr := s.httpServer.Close(); closeErr != nil {
+			s.logger.Error("closing http server", closeErr)
+		}
+	}
 
 	if flushErr := s.tracerProvider.ForceFlush(ctx); flushErr != nil {
 		s.logger.Error("flushing traces", flushErr)
@@ -142,6 +173,12 @@ func (s *APIServer) Shutdown(ctx context.Context) error {
 }
 
 // Serve serves HTTP traffic until Shutdown is called or ctx is done.
+//
+// When ctx is done it shuts the server down as Shutdown does, giving in-flight
+// requests Config.ShutdownTimeout to finish, and returns once they have. If they
+// have not by then their connections are closed and the error says so. When
+// Shutdown is called instead, Serve returns at once and the drain is Shutdown's
+// to wait for.
 //
 // It returns the failure rather than panicking through a hard-wired panicker:
 // a library cannot decide that a bind failure should take the host process
@@ -176,19 +213,27 @@ func (s *APIServer) Serve(ctx context.Context) (err error) {
 
 	s.bound.Settle(listener.Addr(), nil)
 
+	return drain.Serve(ctx, s.config.ShutdownTimeout.Duration(), func() error { return s.serve(listener) }, s.Shutdown)
+}
+
+// serve serves on listener until the server is closed, over TLS when both
+// certificate files are configured.
+func (s *APIServer) serve(listener net.Listener) error {
+	logger := s.logger.WithValue("address", listener.Addr().String())
+
 	if s.config.SSLCertificateFile != "" && s.config.SSLCertificateKeyFile != "" {
-		s.logger.WithValue("address", listener.Addr().String()).Info("Listening for HTTPS requests")
+		logger.Info("Listening for HTTPS requests")
 		// returns ErrServerClosed on graceful close.
-		if err = s.httpServer.ServeTLS(listener, s.config.SSLCertificateFile, s.config.SSLCertificateKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := s.httpServer.ServeTLS(listener, s.config.SSLCertificateFile, s.config.SSLCertificateKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return perrors.Wrap(err, "serving HTTPS traffic")
 		}
 
 		return nil
 	}
 
-	s.logger.WithValue("address", listener.Addr().String()).Info("Listening for HTTP requests")
+	logger.Info("Listening for HTTP requests")
 	// returns ErrServerClosed on graceful close.
-	if err = s.httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := s.httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return perrors.Wrap(err, "serving HTTP traffic")
 	}
 
@@ -217,7 +262,7 @@ func (s *APIServer) Addr(ctx context.Context) (net.Addr, error) {
 func (s *APIServer) listen(ctx context.Context) (net.Listener, error) {
 	if s.config.StartupDeadline > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.config.StartupDeadline)
+		ctx, cancel = context.WithTimeout(ctx, s.config.StartupDeadline.Duration())
 		defer cancel()
 	}
 
@@ -226,12 +271,12 @@ func (s *APIServer) listen(ctx context.Context) (net.Listener, error) {
 }
 
 const (
-	// maxTimeout mirrors the router's request timeout (routing/backends/chi maxTimeout). The server's
-	// write timeout must exceed it, or a slow handler is killed mid-write before the router's
-	// own timeout can ever fire.
-	maxTimeout  = 120 * time.Second
+	// maxTimeout is the router's default request timeout. The server's write timeout must
+	// exceed it, or a slow handler is killed mid-write before the router's own timeout can
+	// ever fire. A router configured with a longer one needs Config.WriteTimeout raised too.
+	maxTimeout  = routing.DefaultRequestTimeout
 	readTimeout = 5 * time.Second
-	// writeTimeout must be larger than maxTimeout so the router's 120s request timeout is
+	// writeTimeout must be larger than maxTimeout so the router's default request timeout is
 	// actually reachable and slow responses are not severed mid-write.
 	writeTimeout = maxTimeout + 30*time.Second
 	idleTimeout  = maxTimeout
@@ -239,20 +284,7 @@ const (
 
 // provideStdLibHTTPServer provides an HTTP httpServer.
 func provideStdLibHTTPServer(cfg *Config) *http.Server {
-	readTO := cfg.ReadTimeout
-	if readTO <= 0 {
-		readTO = readTimeout
-	}
-
-	writeTO := cfg.WriteTimeout
-	if writeTO <= 0 {
-		writeTO = writeTimeout
-	}
-
-	idleTO := cfg.IdleTimeout
-	if idleTO <= 0 {
-		idleTO = idleTimeout
-	}
+	resolved := cfg.WithDefaults()
 
 	// HTTP/2 is served over TLS alongside HTTP/1.1, as x/net/http2's
 	// ConfigureServer used to arrange; net/http does it natively now. Plaintext
@@ -263,11 +295,14 @@ func provideStdLibHTTPServer(cfg *Config) *http.Server {
 
 	srv := &http.Server{
 		Protocols:    &protocols,
-		Addr:         fmt.Sprintf(":%d", cfg.Port),
-		ReadTimeout:  readTO,
-		WriteTimeout: writeTO,
-		IdleTimeout:  idleTO,
-		TLSConfig:    tlspolicy.ServerConfig(),
+		Addr:         fmt.Sprintf(":%d", resolved.Port),
+		ReadTimeout:  resolved.ReadTimeout.Duration(),
+		WriteTimeout: resolved.WriteTimeout.Duration(),
+		IdleTimeout:  resolved.IdleTimeout.Duration(),
+		TLSConfig: tlspolicy.ServerConfig(tlspolicy.Options{
+			AllowTLS12:                    resolved.AllowTLS12,
+			RequirePostQuantumKeyExchange: resolved.RequirePostQuantumKeyExchange,
+		}),
 	}
 
 	return srv

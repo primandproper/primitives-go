@@ -1,13 +1,15 @@
 package profilingcfg
 
 import (
+	"net"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pprof"
-	"github.com/primandproper/primitives-go/v2/observability/profiling/pyroscope"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pprof"
+	"github.com/primandproper/primitives-go/v3/observability/profiling/pyroscope"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -107,20 +109,17 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 		test.NotNil(t, p)
 	})
 
-	T.Run("pprof with nil config uses defaults", func(t *testing.T) {
-		t.Parallel()
-		c := &Config{Provider: ProviderPprof}
-		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
-		must.NoError(t, err)
-		test.NotNil(t, p)
-		must.NoError(t, p.Shutdown(t.Context()))
-	})
-
 	T.Run("pprof with config", func(t *testing.T) {
 		t.Parallel()
+
+		// Building the provider binds the port, so take one that is free.
+		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		must.NoError(t, err)
+		must.NoError(t, listener.Close())
+
 		c := &Config{
 			Provider: ProviderPprof,
-			Pprof:    &pprof.Config{Port: 16060},
+			Pprof:    &pprof.Config{Port: uint16(listener.Addr().(*net.TCPAddr).Port)},
 		}
 		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
 		must.NoError(t, err)
@@ -150,8 +149,25 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
 		must.NoError(t, err)
 		test.NotNil(t, p)
-		test.EqOp(t, 15*time.Second, c.Pyroscope.UploadRate)
 		must.NoError(t, p.Shutdown(t.Context()))
+
+		// The default reached the provider through the constructor's copy; the
+		// caller's config, and the block it points at, are as written.
+		test.EqOp(t, 15*time.Second, c.WithDefaults().Pyroscope.UploadRate.Duration())
+		test.EqOp(t, time.Duration(0), c.Pyroscope.UploadRate.Duration())
+	})
+
+	T.Run("pprof with no block uses the default address and port and leaves the config alone", func(t *testing.T) {
+		t.Parallel()
+		c := &Config{Provider: ProviderPprof}
+
+		resolved := c.WithDefaults()
+		must.NotNil(t, resolved.Pprof)
+		test.EqOp(t, pprof.DefaultAddress, resolved.Pprof.Address)
+		test.EqOp(t, uint16(pprof.DefaultPort), resolved.Pprof.Port)
+
+		must.NoError(t, c.ValidateWithContext(t.Context()))
+		test.Nil(t, c.Pprof)
 	})
 
 	T.Run("pyroscope with non-default upload rate", func(t *testing.T) {
@@ -161,13 +177,64 @@ func TestConfig_NewProfilingProvider(T *testing.T) {
 			ServiceName: "test-service",
 			Pyroscope: &pyroscope.Config{
 				ServerAddress: "http://localhost:4040",
-				UploadRate:    5 * time.Second,
+				UploadRate:    duration.Duration(5 * time.Second),
 			},
 		}
 		p, err := c.NewProfilingProvider(t.Context(), WithLogger(logger))
 		must.NoError(t, err)
 		test.NotNil(t, p)
-		test.EqOp(t, 5*time.Second, c.Pyroscope.UploadRate)
+		test.EqOp(t, 5*time.Second, c.Pyroscope.UploadRate.Duration())
 		must.NoError(t, p.Shutdown(t.Context()))
 	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults only the selected provider", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Provider:  ProviderPprof,
+			Pyroscope: &pyroscope.Config{},
+			Pprof:     &pprof.Config{},
+		}.WithDefaults()
+
+		test.EqOp(t, uint16(pprof.DefaultPort), cfg.Pprof.Port)
+		test.EqOp(t, time.Duration(0), cfg.Pyroscope.UploadRate.Duration())
+	})
+
+	T.Run("never writes through the caller's pointers", func(t *testing.T) {
+		t.Parallel()
+
+		block := &pyroscope.Config{ServerAddress: "http://localhost:4040"}
+		cfg := Config{Provider: ProviderPyroscope, Pyroscope: block}
+
+		resolved := cfg.WithDefaults()
+
+		test.EqOp(t, pyroscope.DefaultUploadRate, resolved.Pyroscope.UploadRate.Duration())
+		test.EqOp(t, time.Duration(0), block.UploadRate.Duration())
+		test.True(t, cfg.Pyroscope == block)
+	})
+
+	T.Run("noop has nothing to default", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}
+
+		test.Eq(t, cfg, cfg.WithDefaults())
+	})
+}
+
+func TestConfig_ValidateWithContext_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	empty := &pprof.Config{}
+	cfg := &Config{Provider: ProviderNoop, Pprof: empty, Pyroscope: &pyroscope.Config{}}
+
+	must.NoError(t, cfg.ValidateWithContext(t.Context()))
+
+	// The unconfigured blocks were released in validation's copy, not here.
+	test.True(t, cfg.Pprof == empty)
+	test.NotNil(t, cfg.Pyroscope)
 }

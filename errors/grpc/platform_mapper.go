@@ -4,15 +4,16 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	"github.com/primandproper/primitives-go/v2/cryptography/requestsigning"
-	"github.com/primandproper/primitives-go/v2/database"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/idempotency"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	textsearch "github.com/primandproper/primitives-go/v2/search/text"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/cryptography/requestsigning"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/idempotency"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	textsearch "github.com/primandproper/primitives-go/v3/search/text"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/sms"
 
 	"google.golang.org/grpc/codes"
 )
@@ -25,8 +26,11 @@ import (
 // a considered status on one and codes.Unknown on the other, and which one a
 // client got would depend on how it happened to connect.
 //
+// Context errors are not here. MapToGRPC matches them itself, after the
+// registered mappers, which run after this one.
+//
 // "Platform" is a narrower word here than it looks. It means the primitives —
-// database, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
+// database, encoding, circuitbreaking, ratelimiting, idempotency, requestsigning, the two
 // search indexes, sms, and the platformerrors sentinels — and nothing built on
 // them.
 // The mappings for dataprivacy, links, operations and sessions used to live in
@@ -143,6 +147,8 @@ func (platformMapper) Map(err error) (code codes.Code, ok bool) {
 	case errors.Is(err, sms.ErrUnverifiedRecipient):
 		return codes.Internal, true
 	case errors.Is(err, sms.ErrInvalidRecipient):
+		return codes.InvalidArgument, true
+	case errors.Is(err, encoding.ErrUnsupportedContentType):
 		return codes.InvalidArgument, true
 	case errors.Is(err, platformerrors.ErrNilInputParameter),
 		errors.Is(err, platformerrors.ErrEmptyInputParameter),

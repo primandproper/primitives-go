@@ -4,16 +4,18 @@ import (
 	"context"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // Option configures the caching source this package constructs. The zero
 // configuration works: an absent logger logs nowhere, an absent tracer
 // provider traces nowhere, an absent metrics provider records nothing, and an
-// absent refresh means the cache is filled only by the reads that miss.
+// absent refresh means the cache is filled only by the reads that miss. The
+// negative TTL and the fetch timeout default to DefaultNegativeTTL and
+// DefaultFetchTimeout.
 type Option func(*options)
 
 type options struct {
@@ -23,10 +25,15 @@ type options struct {
 	metricsProvider metrics.Provider
 	rand            retry.Rand
 	refreshInterval time.Duration
+	negativeTTL     time.Duration
+	fetchTimeout    time.Duration
 }
 
 func newOptions(opts []Option) *options {
-	o := &options{}
+	o := &options{
+		negativeTTL:  DefaultNegativeTTL,
+		fetchTimeout: DefaultFetchTimeout,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
@@ -67,6 +74,27 @@ func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
 }
 
+// WithNegativeTTL sets how long the source remembers that a secret does not
+// exist, which is also the longest a newly created secret can go unnoticed. It
+// applies as given even when it is longer than the TTL.
+//
+// Zero turns the caching of absence off, so every read of an absent name calls
+// the backend. A negative d makes NewCachingSource return
+// ErrInvalidNegativeTTL.
+func WithNegativeTTL(d time.Duration) Option {
+	return func(o *options) { o.negativeTTL = d }
+}
+
+// WithFetchTimeout bounds each call to the wrapped source. The call is shared by
+// every caller waiting on that name, so it runs under this deadline rather than
+// under any one caller's; a caller whose own deadline is sooner stops waiting
+// then.
+//
+// A non-positive d makes NewCachingSource return ErrInvalidFetchTimeout.
+func WithFetchTimeout(d time.Duration) Option {
+	return func(o *options) { o.fetchTimeout = d }
+}
+
 // WithRefresh starts a background goroutine that re-resolves every cached
 // secret every interval, so a warm cache is kept warm without any caller
 // paying for the round-trip.
@@ -85,7 +113,7 @@ func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 // in lockstep, without any wait outliving the TTL it was chosen to stay under.
 //
 // The refresh stops on Close, and also when ctx is done, whichever happens
-// first. Passing context.Background() and relying on Close is the ordinary
+// first, and logs why it stopped. Passing context.Background() and relying on Close is the ordinary
 // shape; a cancellable ctx is for tying the refresh to something narrower than
 // the source's own lifetime. A nil ctx or a non-positive interval starts no
 // goroutine at all.

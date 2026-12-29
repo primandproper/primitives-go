@@ -3,10 +3,13 @@ package capitalismcfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
-	"github.com/primandproper/primitives-go/v2/capitalism/stripe"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism/stripe"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/samber/do/v2"
 	"github.com/shoenig/test"
@@ -21,11 +24,11 @@ func TestRegisterPaymentManager(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123"},
 		})
 
 		RegisterPaymentManager(i)
@@ -33,6 +36,29 @@ func TestRegisterPaymentManager(T *testing.T) {
 		pm, err := do.Invoke[capitalism.PaymentManager](i)
 		must.NoError(t, err)
 		test.NotNil(t, pm)
+	})
+}
+
+func TestRegisterWebhookHandler(T *testing.T) {
+	T.Parallel()
+
+	T.Run("standard", func(t *testing.T) {
+		t.Parallel()
+
+		i := do.New()
+		do.ProvideValue(i, t.Context())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
+		do.ProvideValue(i, &Config{
+			Provider: StripeProvider,
+			Stripe:   &stripe.Config{WebhookSecret: config.Secret(t.Name())},
+		})
+
+		RegisterWebhookHandler(i)
+
+		handler, err := do.Invoke[capitalism.WebhookHandler](i)
+		must.NoError(t, err)
+		test.NotNil(t, handler)
 	})
 }
 
@@ -44,11 +70,11 @@ func TestRegisterUsageReporter(T *testing.T) {
 
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{
 			Provider: StripeProvider,
-			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: t.Name()},
+			Stripe:   &stripe.Config{APIKey: "sk_test_123", WebhookSecret: config.Secret(t.Name())},
 		})
 
 		RegisterUsageReporter(i)
@@ -65,8 +91,8 @@ func TestRegisterUsageReporter(T *testing.T) {
 		// worker reports usage — so a deployment registers whichever it runs.
 		i := do.New()
 		do.ProvideValue(i, t.Context())
-		do.ProvideValue(i, loggingnoop.NewLogger())
-		do.ProvideValue(i, tracingnoop.NewTracerProvider())
+		do.ProvideValue[logging.Logger](i, loggingnoop.NewLogger())
+		do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())
 		do.ProvideValue(i, &Config{Provider: NoopProvider})
 
 		RegisterUsageReporter(i)

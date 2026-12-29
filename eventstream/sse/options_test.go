@@ -5,8 +5,9 @@ import (
 	"testing"
 	"time"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -211,4 +212,17 @@ func mustReconnectDelay(t *testing.T, d time.Duration) ReconnectDelay {
 	must.NoError(t, err)
 
 	return delay
+}
+
+func TestWithMetricsProvider(T *testing.T) {
+	T.Parallel()
+
+	T.Run("sets the metrics provider", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithMetricsProvider(metricsnoop.NewMetricsProvider())})
+
+		must.NotNil(t, o)
+		test.NotNil(t, o.metricsProvider)
+	})
 }

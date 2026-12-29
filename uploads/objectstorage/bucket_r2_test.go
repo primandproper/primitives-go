@@ -3,6 +3,8 @@ package objectstorage
 import (
 	"testing"
 
+	"github.com/primandproper/primitives-go/v3/config"
+
 	"github.com/shoenig/test"
 )
 
@@ -16,7 +18,7 @@ func TestR2Config_ValidateWithContext(T *testing.T) {
 		cfg := &R2Config{
 			AccountID:       t.Name(),
 			AccessKeyID:     t.Name(),
-			SecretAccessKey: t.Name(),
+			SecretAccessKey: config.Secret(t.Name()),
 		}
 
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -28,7 +30,7 @@ func TestR2Config_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &R2Config{
 			AccessKeyID:     t.Name(),
-			SecretAccessKey: t.Name(),
+			SecretAccessKey: config.Secret(t.Name()),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))
@@ -40,7 +42,7 @@ func TestR2Config_ValidateWithContext(T *testing.T) {
 		ctx := t.Context()
 		cfg := &R2Config{
 			AccountID:       t.Name(),
-			SecretAccessKey: t.Name(),
+			SecretAccessKey: config.Secret(t.Name()),
 		}
 
 		test.Error(t, cfg.ValidateWithContext(ctx))

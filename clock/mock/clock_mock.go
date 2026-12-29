@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
+	"github.com/primandproper/primitives-go/v3/clock"
 )
 
 // Ensure, that ClockMock does implement clock.Clock.

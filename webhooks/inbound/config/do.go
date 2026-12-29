@@ -3,9 +3,9 @@ package inboundcfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/webhooks/inbound"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/webhooks/inbound"
 
 	"github.com/samber/do/v2"
 )
@@ -17,7 +17,9 @@ import (
 //
 // It is registered separately from the Receiver because a consumer on the other
 // end of the topic may want to re-verify a Delivery it took off the queue, and
-// that consumer has no receiver and no router.
+// that consumer has no receiver and no router. One that does should use
+// inbound.DeliveryVerifier where the Verifier implements it, so that time spent
+// on the queue does not make the delivery stale.
 func RegisterVerifier(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (inbound.Verifier, error) {
 		return NewVerifier(

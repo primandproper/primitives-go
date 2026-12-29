@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
 )
 
 // JoinStatement is one join in a filtered count's FROM clause: the table being
@@ -175,6 +175,11 @@ func (g *Generator) WindowConditions(column, afterArg, beforeArg string) []strin
 
 // ContainsCondition renders a case-insensitive substring match of column against
 // a bound argument, for a search query's own WHERE predicate.
+//
+// The argument is the raw search term, exactly as somebody typed it. The
+// statement escapes it, so a % or _ in the term matches that character and
+// nothing else. Do not bind [ContainsPattern]'s result here, which would escape
+// the term twice.
 //
 // It takes the column rather than returning an operator for the caller to
 // prefix, because only two of the three dialects have an operator that folds

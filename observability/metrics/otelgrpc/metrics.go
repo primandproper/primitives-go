@@ -7,18 +7,18 @@
 // Shutdown — which flushes, and which the DI container and
 // observability.Pillars.Shutdown both call.
 //
-// Every instrument's name is prefixed with the service name at creation, so an
+// Every instrument's name is prefixed with WithServiceName's name at creation, so an
 // instrument a package registers as "cache_hits" arrives as
 // "<service>.cache_hits" and instruments of the same name from different
 // services stay distinct.
 //
 // # What it costs to build
 //
-// Constructing a provider sets the OpenTelemetry global meter provider, which is
-// process-wide: this belongs in a composition root, built once. Exemplars are
-// enabled unconditionally, which is what links a metric back to the trace that
-// produced it — and which means anything that samples traces changes what the
-// exemplars point at.
+// Constructing a provider starts its periodic reader and sets no OpenTelemetry
+// global; observability.InstallGlobals does that. Exemplars are enabled
+// unconditionally, which is what links a metric back to the trace that produced
+// it — and which means anything that samples traces changes what the exemplars
+// point at.
 //
 // Runtime and host instrumentation are opt-in per config. Both start collectors
 // that run for the life of the process rather than per request, and host metrics
@@ -29,17 +29,16 @@ package otelgrpc
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	o11yutils "github.com/primandproper/primitives-go/v2/observability/utils"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/duration"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	o11yutils "github.com/primandproper/primitives-go/v3/observability/utils"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"go.opentelemetry.io/contrib/instrumentation/host"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -51,11 +50,11 @@ var (
 )
 
 type Config struct {
-	CollectorEndpoint    string        `env:"COLLECTOR_ENDPOINT"     json:"metricsCollectorEndpoint,omitempty" yaml:"metricsCollectorEndpoint,omitempty"`
-	CollectionInterval   time.Duration `env:"COLLECTION_INTERVAL"    json:"collectionInterval,omitempty"       yaml:"collectionInterval,omitempty"`
-	Insecure             bool          `env:"INSECURE"               json:"insecure,omitempty"                 yaml:"insecure,omitempty"`
-	EnableRuntimeMetrics bool          `env:"ENABLE_RUNTIME_METRICS" json:"enableRuntimeMetrics,omitempty"     yaml:"enableRuntimeMetrics,omitempty"`
-	EnableHostMetrics    bool          `env:"ENABLE_HOST_METRICS"    json:"enableHostMetrics,omitempty"        yaml:"enableHostMetrics,omitempty"`
+	CollectorEndpoint    string            `env:"COLLECTOR_ENDPOINT"     json:"metricsCollectorEndpoint,omitempty" yaml:"metricsCollectorEndpoint,omitempty"`
+	CollectionInterval   duration.Duration `env:"COLLECTION_INTERVAL"    json:"collectionInterval,omitempty"       yaml:"collectionInterval,omitempty"`
+	Insecure             bool              `env:"INSECURE"               json:"insecure,omitempty"                 yaml:"insecure,omitempty"`
+	EnableRuntimeMetrics bool              `env:"ENABLE_RUNTIME_METRICS" json:"enableRuntimeMetrics,omitempty"     yaml:"enableRuntimeMetrics,omitempty"`
+	EnableHostMetrics    bool              `env:"ENABLE_HOST_METRICS"    json:"enableHostMetrics,omitempty"        yaml:"enableHostMetrics,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
@@ -101,14 +100,10 @@ func setupMetricsProvider(ctx context.Context, logger logging.Logger, serviceNam
 		sdkmetric.WithReader(
 			sdkmetric.NewPeriodicReader(
 				metricExp,
-				sdkmetric.WithInterval(cfg.CollectionInterval),
+				sdkmetric.WithInterval(cfg.CollectionInterval.Duration()),
 			),
 		),
 	)
-
-	// Registering the global provider is NewMetricsProvider's job, once, after
-	// this returns. Doing it here as well meant every setup assigned the same
-	// process-global twice.
 
 	logger.WithValue("config", cfg).Info("set up meter provider")
 
@@ -129,10 +124,15 @@ func setupMetricsProvider(ctx context.Context, logger logging.Logger, serviceNam
 	return meterProvider, meterProvider.Shutdown, nil
 }
 
-func NewMetricsProvider(ctx context.Context, logger logging.Logger, serviceName string, cfg *Config) (*Provider, error) {
+// NewMetricsProvider builds a metrics.Provider exporting to cfg's collector, and
+// starts its periodic reader.
+func NewMetricsProvider(ctx context.Context, cfg *Config, opts ...Option) (*Provider, error) {
 	if cfg == nil {
 		return nil, ErrNilConfig
 	}
+
+	o := newOptions(opts)
+	logger, serviceName := logging.EnsureLogger(o.logger), o.serviceName
 
 	logger.WithValue("service.name", serviceName).
 		WithValue("interval", cfg.CollectionInterval.String()).
@@ -143,11 +143,8 @@ func NewMetricsProvider(ctx context.Context, logger logging.Logger, serviceName 
 		return nil, errors.Wrap(err, "creating metric provider")
 	}
 
-	// Set the global meter provider
-	otel.SetMeterProvider(meterProvider)
-
 	i := &Provider{
-		logger:        logging.EnsureLogger(logger),
+		logger:        logger,
 		serviceName:   serviceName,
 		meterProvider: meterProvider,
 		mp:            meterProvider.Meter(serviceName),
@@ -188,8 +185,8 @@ func (m *Provider) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// qualify prefixes an instrument name with the service name and records the
-// creation at Debug.
+// qualify prefixes an instrument name with the service name, if there is one, and
+// records the creation at Debug.
 //
 // Each of these was an Info line. A process registers its instruments while
 // starting up — around fifty of them across this repo's packages — so the first
@@ -200,6 +197,11 @@ func (m *Provider) qualify(name, kind string) string {
 		"instrument.name": name,
 		"instrument.kind": kind,
 	}).Debug("creating instrument")
+
+	// A leading dot is not a valid instrument name.
+	if m.serviceName == "" {
+		return name
+	}
 
 	return fmt.Sprintf("%s.%s", m.serviceName, name)
 }

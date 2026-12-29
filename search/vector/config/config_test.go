@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	circuitbreakingcfg "github.com/primandproper/primitives-go/v2/circuitbreaking/config"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/search/vector/pgvector"
-	"github.com/primandproper/primitives-go/v2/search/vector/qdrant"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/search/vector/pgvector"
+	"github.com/primandproper/primitives-go/v3/search/vector/qdrant"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -199,7 +200,7 @@ func TestConfig_NewIndex(T *testing.T) {
 				BaseURL:   srv.URL,
 				Dimension: 3,
 				Metric:    vectorsearch.DistanceCosine,
-				Timeout:   time.Second,
+				Timeout:   config.Duration(time.Second),
 			},
 		}
 
@@ -246,4 +247,72 @@ func TestConfig_NewIndex(T *testing.T) {
 
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
 	})
+}
+
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("defaults the present sub-configs and the breaker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{
+			Provider: PGvectorProvider,
+			Pgvector: &pgvector.Config{Dimension: 3},
+			Qdrant:   &qdrant.Config{Dimension: 3},
+		}.WithDefaults()
+
+		must.NotNil(t, cfg.Pgvector)
+		test.EqOp(t, pgvector.DefaultMetric, cfg.Pgvector.Metric)
+		test.EqOp(t, pgvector.DefaultMetadataColumn, cfg.Pgvector.MetadataColumn)
+		must.NotNil(t, cfg.Qdrant)
+		test.EqOp(t, qdrant.DefaultTimeout, cfg.Qdrant.Timeout.Duration())
+		test.EqOp(t, circuitbreakingcfg.DefaultName, cfg.CircuitBreaker.Name)
+	})
+
+	T.Run("leaves an absent sub-config absent", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Provider: ProviderNoop}.WithDefaults()
+
+		test.Nil(t, cfg.Pgvector)
+		test.Nil(t, cfg.Qdrant)
+	})
+
+	T.Run("never writes through the caller's pointers", func(t *testing.T) {
+		t.Parallel()
+
+		pg := &pgvector.Config{Dimension: 3}
+		qd := &qdrant.Config{Dimension: 3}
+		cfg := Config{Provider: PGvectorProvider, Pgvector: pg, Qdrant: qd}
+
+		resolved := cfg.WithDefaults()
+
+		test.EqOp(t, pgvector.Config{Dimension: 3}, *pg)
+		test.EqOp(t, qdrant.Config{Dimension: 3}, *qd)
+		test.True(t, resolved.Pgvector != pg)
+		test.True(t, resolved.Qdrant != qd)
+		test.True(t, cfg.Pgvector == pg)
+		test.EqOp(t, circuitbreakingcfg.Config{}, cfg.CircuitBreaker)
+	})
+}
+
+func TestConfig_ValidateWithContext_DoesNotNormalizeTheCallersProvider(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Provider: " NOOP "}
+
+	must.NoError(t, cfg.ValidateWithContext(t.Context()))
+	test.EqOp(t, " NOOP ", cfg.Provider)
+}
+
+func TestNewIndex_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Provider: ProviderNoop, Qdrant: &qdrant.Config{Dimension: 3}}
+
+	idx, err := NewIndex[testStruct](t.Context(), cfg, nil, "idx")
+	must.NoError(t, err)
+	must.NotNil(t, idx)
+
+	test.Eq(t, &Config{Provider: ProviderNoop, Qdrant: &qdrant.Config{Dimension: 3}}, cfg)
 }

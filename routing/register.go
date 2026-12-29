@@ -3,6 +3,7 @@ package routing
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -58,33 +59,26 @@ func register[In, Out any](r *Router, method, pattern string, h Handler[In, Out]
 		rc.operationID = defaultOperationID(method, plain)
 	}
 
-	plan.maxBody = resolveMaxRequestBody(rc, plan.rawBody != nil)
+	// Zero or less is no bound.
+	plan.maxBody = max(rc.maxRequestBody, 0)
 
-	r.recordOperation(method, plain, rc, new(In), responseStructure[Out](rc.envelope), plan.rawBody != nil)
+	respStructure := responseStructure[Out](rc.envelope)
+	if respStructure != nil {
+		checkSelfEmbedding("output", reflect.TypeFor[Out](), reflect.TypeOf(respStructure))
+	}
+
+	for i := range rc.additionalResponses {
+		if t := reflect.TypeOf(rc.additionalResponses[i].body); t != nil {
+			checkSelfEmbedding("additional response", t, t)
+		}
+	}
+
+	r.recordOperation(method, plain, rc, new(In), respStructure, plan.rawBody != nil)
 
 	handler := applyMiddleware(buildHTTPHandler(r, plan, rc, h), rc.middleware)
 	r.backend.Handle(method, plain, handler)
 
 	return &Route{Method: method, Path: plain, OperationID: rc.operationID}
-}
-
-// resolveMaxRequestBody settles the route's request-body bound: what it or its
-// Router asked for, or DefaultRawBodyLimit for a raw body nobody bounded. Zero
-// is no bound.
-func resolveMaxRequestBody(rc *routeConfig, raw bool) int64 {
-	if !rc.maxRequestBodySet {
-		if raw {
-			return DefaultRawBodyLimit
-		}
-
-		return 0
-	}
-
-	if rc.maxRequestBody < 0 {
-		return 0
-	}
-
-	return rc.maxRequestBody
 }
 
 // LimitRequestBody bounds a request body at n bytes, as middleware, for a route
@@ -162,7 +156,15 @@ func (r *Router) recordOperation(method, plain string, rc *routeConfig, reqStruc
 		oc.SetIsDeprecated(true)
 	}
 
-	addRequestStructure(oc, rc, reqStructure, rawBody)
+	requestContentType := rc.requestContentType
+	if requestContentType == "" {
+		requestContentType = r.decodedContentType()
+		if rawBody {
+			requestContentType = rawContentType
+		}
+	}
+
+	addRequestStructure(oc, requestContentType, reqStructure, rawBody)
 
 	if respStructure != nil {
 		oc.AddRespStructure(respStructure, openapi.WithHTTPStatus(rc.successStatus))
@@ -185,21 +187,22 @@ const (
 	// the route does not name one: bytes nobody has declared anything about.
 	rawContentType = "application/octet-stream"
 	// jsonContentType is the media type the reflector files a decoded body
-	// under, and so the key WithRequestContentType renames.
+	// under, and so the key renameRequestContentType renames.
 	jsonContentType = "application/json"
 )
 
-// addRequestStructure records the operation's request. For a route whose body is
-// an unparsed document that is two content units rather than one: the input type
-// contributes the parameters, and the body is described separately, because the
-// reflector cannot derive from a []byte field what the bytes are.
+// addRequestStructure records the operation's request, whose body arrives as
+// contentType. For a route whose body is an unparsed document that is two content
+// units rather than one: the input type contributes the parameters, and the body
+// is described separately, because the reflector cannot derive from a []byte field
+// what the bytes are.
 //
 // The RawBody field contributes nothing to the first unit — the reflector skips
 // fields with no JSON name, which is exactly the shape newBindPlan requires one
 // to have — so the operation ends up with one request body rather than two.
-func addRequestStructure(oc openapi.OperationContext, rc *routeConfig, reqStructure any, rawBody bool) {
+func addRequestStructure(oc openapi.OperationContext, contentType string, reqStructure any, rawBody bool) {
 	if !rawBody {
-		if rc.requestContentType == "" || rc.requestContentType == jsonContentType {
+		if contentType == jsonContentType {
 			oc.AddReqStructure(reqStructure)
 
 			return
@@ -209,23 +212,18 @@ func addRequestStructure(oc openapi.OperationContext, rc *routeConfig, reqStruct
 		// carrying a media type of its own is reflected as an opaque body and
 		// nothing else, so declaring one would document the media type and lose
 		// every parameter on the route.
-		oc.AddReqStructure(reqStructure, renameRequestContentType(rc.requestContentType))
+		oc.AddReqStructure(reqStructure, renameRequestContentType(contentType))
 
 		return
 	}
 
 	oc.AddReqStructure(reqStructure)
 
-	contentType := rc.requestContentType
-	if contentType == "" {
-		contentType = rawContentType
-	}
-
 	oc.AddReqStructure(new(RawBody), openapi.WithContentType(contentType), rawBodySchema(contentType))
 }
 
 // renameRequestContentType files a reflected request body under the media type
-// the route declares instead of the one the reflector assumes. The schema and
+// the route takes instead of the one the reflector assumes. The schema and
 // the operation's parameters are whatever reflection made of them; only the key
 // changes.
 func renameRequestContentType(to string) openapi.ContentOption {

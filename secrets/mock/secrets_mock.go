@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets"
 )
 
 // Ensure, that SecretSourceMock does implement secrets.SecretSource.

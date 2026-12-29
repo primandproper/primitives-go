@@ -10,12 +10,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/apns"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/fcm"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/apns"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile/fcm"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -101,7 +101,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: "x", KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: "x", KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      nil,
 		}
 		test.NoError(t, cfg.ValidateWithContext(ctx))
@@ -113,10 +113,21 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := &Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{},
 		}
 		test.NoError(t, cfg.ValidateWithContext(ctx))
+	})
+
+	// Releasing an empty APNs block is a normalization of the copy being
+	// validated, not of the caller's config.
+	T.Run("leaves an empty APNs block where it was", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{Provider: ProviderFCM, APNs: &apns.Config{}, FCM: &fcm.Config{}}
+
+		test.NoError(t, cfg.ValidateWithContext(ctx))
+		test.NotNil(t, cfg.APNs)
 	})
 }
 
@@ -145,23 +156,28 @@ func TestConfig_NewPushSender(T *testing.T) {
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
-		test.NoError(t, sender.SendPush(ctx, "android", "token", mobile.PushMessage{Title: "title", Body: "body"}))
+		test.NoError(t, sender.SendPush(ctx, "android", "token", &mobile.Message{Title: "title", Body: "body"}))
 	})
 
 	T.Run("with fcm provider returns an FCM-only sender", func(t *testing.T) {
 		t.Parallel()
 
 		credsPath := createTestFCMCredsFile(t)
-		cfg := Config{
-			Provider: ProviderFCM,
-			APNs:     nil,
-			FCM:      &fcm.Config{CredentialsPath: credsPath},
+		newConfig := func() Config {
+			return Config{
+				Provider: ProviderFCM,
+				APNs:     &apns.Config{},
+				FCM:      &fcm.Config{CredentialsPath: credsPath},
+			}
 		}
+		cfg := newConfig()
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
+		// The caller's config is as written, its unused APNs block included.
+		test.Eq(t, newConfig(), cfg)
 		// iOS is not configured, so it should report as unsupported.
-		err = sender.SendPush(ctx, "ios", "token", mobile.PushMessage{Title: "title", Body: "body"})
+		err = sender.SendPush(ctx, "ios", "token", &mobile.Message{Title: "title", Body: "body"})
 		test.Error(t, err)
 		test.ErrorIs(t, err, mobile.ErrPlatformNotSupported)
 	})
@@ -172,14 +188,14 @@ func TestConfig_NewPushSender(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := Config{
 			Provider: ProviderAPNs,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      nil,
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
 		// Android not configured, should return ErrPlatformNotSupported
-		err = sender.SendPush(ctx, "android", "token", mobile.PushMessage{Title: "title", Body: "body"})
+		err = sender.SendPush(ctx, "android", "token", &mobile.Message{Title: "title", Body: "body"})
 		test.Error(t, err)
 		test.ErrorIs(t, err, mobile.ErrPlatformNotSupported)
 	})
@@ -189,7 +205,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: filepath.Join(t.TempDir(), "nonexistent.p8"), KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: filepath.Join(t.TempDir(), "nonexistent.p8"), KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
@@ -203,7 +219,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		p8Path := createTestP8File(t)
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{CredentialsPath: filepath.Join(t.TempDir(), "nonexistent.json")},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
@@ -237,14 +253,19 @@ func TestConfig_NewPushSender(T *testing.T) {
 		t.Parallel()
 
 		credsPath := createTestFCMCredsFile(t)
-		cfg := Config{
-			Provider: ProviderFCM,
-			APNs:     nil,
-			FCM:      &fcm.Config{CredentialsPath: credsPath},
+		newConfig := func() Config {
+			return Config{
+				Provider: ProviderFCM,
+				APNs:     &apns.Config{},
+				FCM:      &fcm.Config{CredentialsPath: credsPath},
+			}
 		}
+		cfg := newConfig()
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))
 		must.NoError(t, err)
 		must.NotNil(t, sender)
+		// The caller's config is as written, its unused APNs block included.
+		test.Eq(t, newConfig(), cfg)
 	})
 
 	T.Run("with apns_fcm provider and both valid configs returns multi-platform sender", func(t *testing.T) {
@@ -254,7 +275,7 @@ func TestConfig_NewPushSender(T *testing.T) {
 		credsPath := createTestFCMCredsFile(t)
 		cfg := Config{
 			Provider: ProviderAPNsFCM,
-			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x"},
+			APNs:     &apns.Config{AuthKeyPath: p8Path, KeyID: "x", TeamID: "x", BundleID: "x", Environment: apns.EnvironmentSandbox},
 			FCM:      &fcm.Config{CredentialsPath: credsPath},
 		}
 		sender, err := NewPushSender(ctx, &cfg, WithLogger(logger), WithTracerProvider(tracer))

@@ -8,8 +8,16 @@ type multiMatchQuery struct {
 	Fields []string `json:"fields"`
 }
 
+// boolQuery scores by Must and restricts by Filter.
+type boolQuery struct {
+	Must   queryContainer `json:"must"`
+	Filter map[string]any `json:"filter"`
+}
+
+// queryContainer holds exactly one of its fields.
 type queryContainer struct {
-	MultiMatch multiMatchQuery `json:"multi_match"`
+	MultiMatch *multiMatchQuery `json:"multi_match,omitempty"`
+	Bool       *boolQuery       `json:"bool,omitempty"`
 }
 
 type searchQuery struct {

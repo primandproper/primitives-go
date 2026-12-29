@@ -4,11 +4,12 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
-	"github.com/primandproper/primitives-go/v2/sms/twilio"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/sms/twilio"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -22,7 +23,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderTwilio,
-			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: t.Name()},
+			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: config.Secret(t.Name())},
 		}
 		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -71,7 +72,7 @@ func TestConfig_ValidateWithContext(T *testing.T) {
 		// too, or a "TWILIO " would skip the very block it is about to use.
 		cfg := &Config{
 			Provider: "  TWILIO ",
-			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: t.Name()},
+			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: config.Secret(t.Name())},
 		}
 		must.NoError(t, cfg.ValidateWithContext(t.Context()))
 	})
@@ -85,7 +86,7 @@ func TestNewSender(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderTwilio,
-			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: t.Name()},
+			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: config.Secret(t.Name())},
 		}
 
 		sender, err := NewSender(t.Context(), cfg, &http.Client{},
@@ -139,7 +140,7 @@ func TestNewSender(T *testing.T) {
 
 		cfg := &Config{
 			Provider: ProviderTwilio,
-			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: t.Name()},
+			Twilio:   &twilio.Config{AccountSID: t.Name(), AuthToken: config.Secret(t.Name())},
 		}
 
 		// A nil *http.Client is what twilio.NewSender refuses, and it is refused

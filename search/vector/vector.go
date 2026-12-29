@@ -3,7 +3,8 @@ package vectorsearch
 import (
 	"context"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
 )
 
 // DistanceMetric selects the nearest-neighbor scoring function used by an index.
@@ -27,6 +28,9 @@ var (
 	ErrNilConfig = platformerrors.New("nil vector search config")
 	// ErrDimensionMismatch indicates an embedding's dimension does not match the index dimension.
 	ErrDimensionMismatch = platformerrors.New("embedding dimension does not match index dimension")
+	// ErrIndexMismatch indicates a constructor found an existing index that was built
+	// for a different dimension or distance metric than its config names.
+	ErrIndexMismatch = platformerrors.New("existing vector index does not match its config")
 	// ErrNilDatabaseClient indicates a nil database.Client was passed to a postgres-backed provider.
 	ErrNilDatabaseClient = platformerrors.New("nil vector search database client")
 	// ErrInvalidMetric indicates an unsupported DistanceMetric was specified.
@@ -46,11 +50,10 @@ type (
 
 	// QueryRequest describes a top-K nearest-neighbor search.
 	QueryRequest struct {
-		// Filter is an OPAQUE per-provider DSL. The pgvector provider interprets it as
-		// a SQL fragment appended to the WHERE clause; the qdrant provider interprets
-		// it as a *qdrantfilter.Filter (or compatible JSON map). nil means no filter.
-		// Cross-provider filter portability is intentionally not modeled — see doc.go.
-		Filter any
+		// Filter restricts the search to vectors whose metadata matches it. The zero
+		// value is no filter. One the provider cannot express is an error, never a
+		// wider search.
+		Filter searchfilter.Filter
 		// Embedding is the query vector. Must match the index dimension.
 		Embedding []float32
 		// TopK is the number of results to return. Provider implementations may cap

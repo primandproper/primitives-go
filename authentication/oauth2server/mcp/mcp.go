@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
@@ -98,10 +98,11 @@ func BearerTokenOptions(v *oauth2server.Verifier, requiredScopes ...string) (*au
 // works and the streamable transport binds each session to the token's subject;
 // a tool reads the token itself with AccessTokenFrom(req.Extra.TokenInfo).
 //
-// The document is served on GET at the path of v.Metadata().URL(), which for a
-// resource with a path — https://api.example/mcp — is under that path. Mount
-// the result on a pattern that reaches it ("/mcp/", not only "/mcp"), or mount
-// v.Metadata().Handler() there separately.
+// The document is served on GET at each of v.Metadata().Paths(). For a resource
+// with a path — https://api.example/mcp — the one the challenges name is not
+// under that path but at /.well-known/oauth-protected-resource/mcp, so the
+// result has to be mounted there as well as at "/mcp", or v.Metadata().Mount
+// called on the same router.
 func Protect(v *oauth2server.Verifier, handler http.Handler, requiredScopes ...string) (http.Handler, error) {
 	if v == nil {
 		return nil, ErrNilVerifier
@@ -111,17 +112,16 @@ func Protect(v *oauth2server.Verifier, handler http.Handler, requiredScopes ...s
 		return nil, ErrNilHandler
 	}
 
-	metadataURL, err := url.Parse(v.Metadata().URL())
-	if err != nil {
+	if _, err := url.Parse(v.Metadata().URL()); err != nil {
 		return nil, platformerrors.Wrap(err, "parsing resource metadata URL")
 	}
 
-	metadataPath := metadataURL.EscapedPath()
+	metadataPaths := v.Metadata().Paths()
 	metadata := v.Metadata().Handler()
 	protected := v.Middleware(requiredScopes...)(auth.RequireBearerToken(verified, nil)(handler))
 
 	return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
-		if req.URL.EscapedPath() != metadataPath {
+		if !slices.Contains(metadataPaths, req.URL.EscapedPath()) {
 			protected.ServeHTTP(res, req)
 
 			return

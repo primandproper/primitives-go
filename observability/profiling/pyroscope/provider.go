@@ -8,8 +8,7 @@
 // nothing leaves the process, but somebody has to fetch a profile while the
 // behavior is still happening.
 //
-// Profiling begins when the provider is constructed, not when Start is called;
-// Start is a no-op kept for the interface. That means construction is already
+// Profiling begins when the provider is constructed, so construction is already
 // the side effect, and a provider built and discarded is still uploading until
 // Shutdown.
 //
@@ -17,7 +16,7 @@
 // whole process and adds the corresponding profile types to the upload set. Both
 // cost something on every contended lock, which is why they are off by default.
 //
-// The Insecure flag disables TLS certificate verification on uploads — the
+// The InsecureSkipVerify flag disables TLS certificate verification on uploads — the
 // pyroscope client exposes no such knob, so uploads are routed through an HTTP
 // client that skips it. It exists for a self-signed internal endpoint and
 // nothing else: it disables verification altogether rather than trusting a
@@ -30,23 +29,37 @@ import (
 	"maps"
 	"net/http"
 	"runtime"
+	"sync"
+	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/profiling"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/profiling"
 
 	"github.com/grafana/pyroscope-go"
 )
 
-// NewProfilingProvider creates a Pyroscope-based profiling provider.
+// uploadTimeout bounds one upload, and so how long a stalled server can hold up a
+// Shutdown whose context has no deadline. It is the timeout pyroscope-go gives its
+// own client.
+const uploadTimeout = 30 * time.Second
+
+// NewProfilingProvider starts a Pyroscope-based profiling provider.
 //
 // A nil Config is an error rather than a noop. Asking this package for a
 // provider is asking for Pyroscope, and handing back something that profiles
 // nothing would hide the misconfiguration for the life of the process.
-func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceName string, cfg *Config) (*Provider, error) {
+func NewProfilingProvider(ctx context.Context, cfg *Config, opts ...Option) (*Provider, error) {
 	if cfg == nil {
 		return nil, errors.Wrap(errors.ErrNilInputParameter, "nil pyroscope config")
 	}
+
+	o := newOptions(opts)
+	logger := logging.EnsureLogger(o.logger)
+
+	// Read the defaulted copy; the caller's config is never written to.
+	resolved := cfg.WithDefaults()
+	cfg = &resolved
 
 	if cfg.EnableMutexProfile {
 		runtime.SetMutexProfileFraction(5)
@@ -67,24 +80,18 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceNam
 	maps.Copy(tags, cfg.Tags)
 
 	pyroCfg := pyroscope.Config{
-		ApplicationName:   serviceName,
+		ApplicationName:   o.serviceName,
 		ServerAddress:     cfg.ServerAddress,
-		UploadRate:        cfg.UploadRate,
+		UploadRate:        cfg.UploadRate.Duration(),
 		ProfileTypes:      profileTypes,
 		Tags:              tags,
 		Logger:            nil, // disable pyroscope's own logging; we use our logger
 		BasicAuthUser:     cfg.BasicAuthUser,
-		BasicAuthPassword: cfg.BasicAuthPassword,
+		BasicAuthPassword: cfg.BasicAuthPassword.Reveal(),
 	}
 
-	if cfg.Insecure {
-		// Opt-in TLS-verification skip for self-signed/internal Pyroscope endpoints. pyroscope-go
-		// exposes no Insecure knob directly, so route uploads through a client that skips verification.
-		pyroCfg.HTTPClient = &http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // gated on the explicit Insecure config flag
-			},
-		}
+	if cfg.InsecureSkipVerify {
+		pyroCfg.HTTPClient = unverifiedHTTPClient()
 	}
 
 	profiler, err := pyroscope.Start(pyroCfg)
@@ -99,7 +106,26 @@ func NewProfilingProvider(ctx context.Context, logger logging.Logger, serviceNam
 	return &Provider{
 		profiler: profiler,
 		logger:   logger,
+		stopped:  make(chan struct{}),
 	}, nil
+}
+
+// unverifiedHTTPClient is the upload client for a server whose certificate is not
+// to be verified. pyroscope-go exposes no such knob, only a replacement for its
+// whole client, so this restates the timeout and redirect policy that replacing
+// it would otherwise lose.
+func unverifiedHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: uploadTimeout,
+		// net/http drops the Authorization header on some redirects, which turns a
+		// redirecting server into a confusing 401. The redirect itself is reported.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // gated on the explicit InsecureSkipVerify config flag
+		},
+	}
 }
 
 func defaultProfileTypes() []pyroscope.ProfileType {
@@ -121,20 +147,36 @@ var _ profiling.Provider = (*Provider)(nil)
 type Provider struct {
 	profiler *pyroscope.Profiler
 	logger   logging.Logger
+	// stopped is closed once the profiler's Stop has returned, with stopErr set.
+	stopped  chan struct{}
+	stopErr  error
+	stopOnce sync.Once
 }
 
-func (p *Provider) Start(ctx context.Context) error {
-	// Pyroscope starts immediately in NewProfilingProvider.
-	// Start is a no-op for pyroscope since we already called pyroscope.Start.
-	return nil
-}
-
+// Shutdown stops the profiler, waiting for uploads already in progress until ctx
+// is done. Those uploads carry on after an early return, each until its own
+// timeout, and a further call waits for them again.
 func (p *Provider) Shutdown(ctx context.Context) error {
-	if p.profiler != nil {
-		if err := p.profiler.Stop(); err != nil {
-			return err
-		}
-		p.logger.Info("stopped pyroscope profiler")
+	// Stop takes no context and panics if called twice, so it runs once, on its own
+	// goroutine.
+	p.stopOnce.Do(func() {
+		go func() {
+			defer close(p.stopped)
+			p.stopErr = p.profiler.Stop()
+		}()
+	})
+
+	select {
+	case <-p.stopped:
+	case <-ctx.Done():
+		return errors.Wrap(ctx.Err(), "waiting for pyroscope uploads")
 	}
+
+	if p.stopErr != nil {
+		return errors.Wrap(p.stopErr, "stopping pyroscope profiler")
+	}
+
+	p.logger.Info("stopped pyroscope profiler")
+
 	return nil
 }

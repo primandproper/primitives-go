@@ -4,7 +4,8 @@ import (
 	"context"
 	"time"
 
-	retrycfg "github.com/primandproper/primitives-go/v2/retry/config"
+	"github.com/primandproper/primitives-go/v3/config"
+	retrycfg "github.com/primandproper/primitives-go/v3/retry/config"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -25,35 +26,44 @@ type SchedulerConfig struct {
 	// construction rather than the first fire. Anything but UTC needs the
 	// zoneinfo database in the image.
 	Timezone string `env:"TIMEZONE" json:"timezone,omitempty" yaml:"timezone,omitempty"`
-	// DefaultLeaseTTL is the lease length for jobs that do not set their own.
-	DefaultLeaseTTL time.Duration `env:"DEFAULT_LEASE_TTL" json:"defaultLeaseTTL,omitempty" yaml:"defaultLeaseTTL,omitempty"`
+	// DefaultLeaseTTL is the least time a slot stays claimed for jobs that do
+	// not set their own LeaseTTL. An interval longer than this is claimed for
+	// longer; see Job.LeaseTTL.
+	DefaultLeaseTTL config.Duration `env:"DEFAULT_LEASE_TTL" json:"defaultLeaseTTL,omitempty" yaml:"defaultLeaseTTL,omitempty"`
 	// DefaultTimeout bounds one execution for jobs that do not set their own.
 	// Zero means no timeout.
-	DefaultTimeout time.Duration `env:"DEFAULT_TIMEOUT" json:"defaultTimeout,omitempty" yaml:"defaultTimeout,omitempty"`
+	DefaultTimeout config.Duration `env:"DEFAULT_TIMEOUT" json:"defaultTimeout,omitempty" yaml:"defaultTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*SchedulerConfig)(nil)
 
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *SchedulerConfig) EnsureDefaults() {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default. It never modifies cfg. Only an unset (zero) knob is defaulted; a
+// negative DefaultLeaseTTL is left for ValidateWithContext to refuse.
+func (cfg SchedulerConfig) WithDefaults() SchedulerConfig {
 	if cfg.LockKeyPrefix == "" {
 		cfg.LockKeyPrefix = DefaultLockKeyPrefix
 	}
 
-	if cfg.DefaultLeaseTTL <= 0 {
-		cfg.DefaultLeaseTTL = DefaultLeaseTTL
+	if cfg.DefaultLeaseTTL == 0 {
+		cfg.DefaultLeaseTTL = config.Duration(DefaultLeaseTTL)
 	}
 
 	if cfg.Timezone == "" {
 		cfg.Timezone = DefaultTimezone
 	}
+
+	return cfg
 }
 
-// ValidateWithContext validates a SchedulerConfig.
+// ValidateWithContext validates cfg with its defaults applied, so the zero
+// SchedulerConfig is valid.
 func (cfg *SchedulerConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.DefaultLeaseTTL, validation.Required, validation.Min(time.Second)),
-		validation.Field(&cfg.DefaultTimeout, validation.Min(time.Duration(0))),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.DefaultLeaseTTL, validation.Min(time.Second)),
+		validation.Field(&resolved.DefaultTimeout, validation.Min(time.Duration(0))),
 	)
 }
 
@@ -73,26 +83,33 @@ type PoolConfig struct {
 	// HandlerTimeout bounds one attempt. Zero — the default — means no timeout,
 	// in which case a handler that neither returns nor honors its context
 	// occupies a worker permanently and will hold up Close.
-	HandlerTimeout time.Duration `env:"HANDLER_TIMEOUT" json:"handlerTimeout,omitempty" yaml:"handlerTimeout,omitempty"`
+	HandlerTimeout config.Duration `env:"HANDLER_TIMEOUT" json:"handlerTimeout,omitempty" yaml:"handlerTimeout,omitempty"`
 }
 
 var _ validation.ValidatableWithContext = (*PoolConfig)(nil)
 
-// EnsureDefaults fills unset knobs with the package defaults.
-func (cfg *PoolConfig) EnsureDefaults() {
-	if cfg.Concurrency <= 0 {
+// WithDefaults returns a copy of cfg with every unset knob given the package
+// default, its retry schedule's included. It never modifies cfg. Only an unset
+// (zero) Concurrency is defaulted; a negative one is left for
+// ValidateWithContext to refuse.
+func (cfg PoolConfig) WithDefaults() PoolConfig {
+	if cfg.Concurrency == 0 {
 		cfg.Concurrency = DefaultConcurrency
 	}
 
-	cfg.Retry.EnsureDefaults()
+	cfg.Retry = cfg.Retry.WithDefaults()
+
+	return cfg
 }
 
-// ValidateWithContext validates a PoolConfig.
+// ValidateWithContext validates cfg with its defaults applied.
 func (cfg *PoolConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Topic, validation.Required),
-		validation.Field(&cfg.Concurrency, validation.Required, validation.Min(1)),
-		validation.Field(&cfg.HandlerTimeout, validation.Min(time.Duration(0))),
-		validation.Field(&cfg.Retry, validation.By(func(any) error { return cfg.Retry.ValidateWithContext(ctx) })),
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Topic, validation.Required),
+		validation.Field(&resolved.Concurrency, validation.Min(1)),
+		validation.Field(&resolved.HandlerTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.Retry, validation.By(func(any) error { return resolved.Retry.ValidateWithContext(ctx) })),
 	)
 }

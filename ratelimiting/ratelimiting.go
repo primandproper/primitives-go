@@ -2,15 +2,14 @@ package ratelimiting
 
 import (
 	"context"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"golang.org/x/time/rate"
 )
@@ -18,22 +17,24 @@ import (
 const inMemoryName = "in_memory_rate_limiter"
 
 // ErrRateLimited reports that a limiter refused an operation. Allow expresses a
-// refusal as (false, nil) because the caller is usually deciding what to do
-// next; this sentinel exists for the callers that have to hand the refusal back
-// as an error instead — an http.RoundTripper, for one, has nowhere else to put
-// it. Callers branch on it with errors.Is rather than on a bare false.
+// refusal as a Decision with a nil error because the caller is usually deciding
+// what to do next; this sentinel exists for the callers that have to hand the
+// refusal back as an error instead — an http.RoundTripper, for one, has nowhere
+// else to put it. Callers branch on it with errors.Is rather than on the
+// Decision.
 var ErrRateLimited = errors.New("rate limited")
 
 // RateLimiter limits the rate of operations per key.
 type RateLimiter interface {
-	Allow(ctx context.Context, key string) (bool, error)
+	// Allow spends from key's allowance and reports the outcome. It spends one
+	// token unless WithCost says otherwise. A refusal is a Decision, not an
+	// error; an error means the limiter could not decide.
+	Allow(ctx context.Context, key string, opts ...AllowOption) (Decision, error)
+	// Close releases whatever the limiter holds.
 	Close() error
 }
 
-var (
-	_ RateLimiter = (*InMemoryRateLimiter)(nil)
-	_ RetryHinter = (*InMemoryRateLimiter)(nil)
-)
+var _ RateLimiter = (*InMemoryRateLimiter)(nil)
 
 // InMemoryRateLimiter is the process-local RateLimiter, backed by a token
 // bucket per key. It is exported, and returned by NewInMemoryRateLimiter, so a
@@ -117,7 +118,7 @@ func NewInMemoryRateLimiter(requestsPerSec float64, burstSize int, opts ...Optio
 		requestsPerSec:         requestsPerSec,
 		burstSize:              burstSize,
 		maxLimiters:            o.maxLimiters,
-		idleTTL:                2 * window,
+		idleTTL:                limiterIdleTTL(requestsPerSec, window),
 		sweepInterval:          max(window, minSweepInterval),
 		allowedCounter:         allowedCounter,
 		rejectedCounter:        rejectedCounter,
@@ -137,59 +138,24 @@ func NewInMemoryRateLimiter(requestsPerSec float64, burstSize int, opts ...Optio
 	return r, nil
 }
 
-func (r *InMemoryRateLimiter) Allow(ctx context.Context, key string) (bool, error) {
+// Allow spends from key's token bucket. See RateLimiter.
+func (r *InMemoryRateLimiter) Allow(ctx context.Context, key string, opts ...AllowOption) (Decision, error) {
 	ctx, op := r.o11y.Begin(ctx)
 	defer op.End()
 
-	limiter := r.getOrCreateLimiter(ctx, key)
-	allowed := limiter.Allow()
-	if allowed {
+	resolved, err := NewAllowOptions(opts...)
+	if err != nil {
+		return Decision{}, err
+	}
+
+	decision := r.getOrCreateLimiter(ctx, key).spend(r.clock, resolved.Cost)
+	if decision.Allowed {
 		r.allowedCounter.Add(ctx, 1)
 	} else {
 		r.rejectedCounter.Add(ctx, 1)
 	}
-	return allowed, nil
-}
 
-// RetryAfter reports how long key's bucket needs to hold a whole token again.
-//
-// It reads the bucket rather than reserving from it. rate.Limiter.Reserve
-// answers the same question, but spends the token to do it — so asking when to
-// come back would itself push the answer further out, and a refused caller that
-// asked twice would be told to wait longer for having asked.
-//
-// It does not count as touching the key either: this is the refusal path, so
-// the Allow that produced the refusal has already stamped the key, and a hint
-// that kept a bucket resident would let a client hold a limiter open by asking
-// when it may return.
-//
-// A key with no bucket yet reports no hint rather than zero: the caller is
-// about to be allowed, so there is nothing to wait for and nothing to say.
-func (r *InMemoryRateLimiter) RetryAfter(_ context.Context, key string) (time.Duration, bool) {
-	entry, ok := r.lookup(key)
-	if !ok {
-		return 0, false
-	}
-
-	limiter := entry.limiter
-
-	// A bucket that cannot hold a token never fills, so no wait would make the
-	// next attempt succeed. Saying nothing is the honest answer.
-	if limiter.Burst() < 1 {
-		return 0, false
-	}
-
-	limit := float64(limiter.Limit())
-	if limit <= 0 {
-		return 0, false
-	}
-
-	deficit := 1 - limiter.Tokens()
-	if deficit <= 0 || math.IsInf(limit, 1) {
-		return 0, true
-	}
-
-	return time.Duration(deficit / limit * float64(time.Second)), true
+	return decision, nil
 }
 
 // lookup returns key's entry without stamping it.
@@ -204,13 +170,13 @@ func (r *InMemoryRateLimiter) lookup(key string) (*limiterEntry, bool) {
 	return entry, ok
 }
 
-func (r *InMemoryRateLimiter) getOrCreateLimiter(ctx context.Context, key string) *rate.Limiter {
+func (r *InMemoryRateLimiter) getOrCreateLimiter(ctx context.Context, key string) *limiterEntry {
 	now := r.clock.Now()
 
 	if entry, ok := r.lookup(key); ok {
 		entry.touch(now)
 
-		return entry.limiter
+		return entry
 	}
 
 	fresh := newLimiterEntry(rate.NewLimiter(rate.Limit(r.requestsPerSec), r.burstSize), now)
@@ -219,10 +185,10 @@ func (r *InMemoryRateLimiter) getOrCreateLimiter(ctx context.Context, key string
 		if entry, ok := value.(*limiterEntry); ok {
 			entry.touch(now)
 
-			return entry.limiter
+			return entry
 		}
 
-		return fresh.limiter
+		return fresh
 	}
 
 	// This call is the one that added the key, so it is the one that counts it
@@ -230,7 +196,7 @@ func (r *InMemoryRateLimiter) getOrCreateLimiter(ctx context.Context, key string
 	r.tracked.Add(1)
 	r.evictOverflow(ctx)
 
-	return fresh.limiter
+	return fresh
 }
 
 // Close stops the sweeper and drops every per-key limiter.
@@ -246,4 +212,9 @@ func (r *InMemoryRateLimiter) Close() error {
 	r.tracked.Store(0)
 
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (r *InMemoryRateLimiter) Shutdown(context.Context) error {
+	return r.Close()
 }

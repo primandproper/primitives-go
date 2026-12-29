@@ -3,8 +3,9 @@ package paseto
 import (
 	"testing"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -21,6 +22,7 @@ func TestNewOptions(T *testing.T) {
 		must.NotNil(t, o)
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
+		test.Nil(t, o.metricsProvider)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -38,11 +40,13 @@ func TestNewOptions(T *testing.T) {
 		o := newOptions([]Option{
 			WithLogger(loggingnoop.NewLogger()),
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
+			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
 		})
 
 		must.NotNil(t, o)
 		test.NotNil(t, o.logger)
 		test.NotNil(t, o.tracerProvider)
+		test.NotNil(t, o.metricsProvider)
 	})
 }
 

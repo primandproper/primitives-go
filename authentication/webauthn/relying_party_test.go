@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn"
-	"github.com/primandproper/primitives-go/v2/authentication/webauthn/webauthntest"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn"
+	"github.com/primandproper/primitives-go/v3/authentication/webauthn/webauthntest"
+	"github.com/primandproper/primitives-go/v3/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
@@ -21,13 +22,21 @@ func TestNewRelyingParty(T *testing.T) {
 	T.Run("builds a relying party from a valid config", func(t *testing.T) {
 		t.Parallel()
 
-		rp, err := webauthn.NewRelyingParty(t.Context(), &webauthn.Config{
-			RPID:          testRPID,
-			RPDisplayName: "Example",
-			RPOrigins:     []string{testOrigin},
-		}, newMemoryStore())
+		newConfig := func() *webauthn.Config {
+			return &webauthn.Config{
+				RPID:          testRPID,
+				RPDisplayName: "Example",
+				RPOrigins:     []string{testOrigin},
+			}
+		}
+		cfg := newConfig()
+
+		rp, err := webauthn.NewRelyingParty(t.Context(), cfg, newMemoryStore())
 		must.NoError(t, err)
 		must.NotNil(t, rp)
+
+		// Built from a defaulted copy; the caller's config is as written.
+		test.Eq(t, newConfig(), cfg)
 
 		// The default is applied by the constructor rather than left for a
 		// ceremony to discover, so a relying party built from an empty timeout
@@ -499,7 +508,7 @@ func TestRelyingParty_discoverableLogin(T *testing.T) {
 
 		_, _, err = rp.FinishDiscoverableLogin(ctx, handlerFor(user),
 			post(t, authenticator.Assert(t, assertion.Response.Challenge.String(), user.handle)))
-		test.Error(t, err)
+		test.ErrorIs(t, err, webauthn.ErrCeremonyMismatch)
 	})
 
 	T.Run("refuses an assertion replayed inside the ceremony window", func(t *testing.T) {
@@ -576,7 +585,7 @@ func TestRelyingParty_deadline(T *testing.T) {
 			RPID:            testRPID,
 			RPDisplayName:   "Example",
 			RPOrigins:       []string{testOrigin},
-			CeremonyTimeout: 5 * time.Second,
+			CeremonyTimeout: config.Duration(5 * time.Second),
 		}, store)
 		must.NoError(t, err)
 

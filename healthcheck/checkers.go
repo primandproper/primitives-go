@@ -3,8 +3,9 @@ package healthcheck
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/nilcheck"
 )
 
 // DatabaseReadyChecker checks if a database client is ready.
@@ -18,8 +19,15 @@ var (
 )
 
 // NewDatabaseChecker returns a Checker that uses the given client's IsReady method.
-func NewDatabaseChecker(name string, client DatabaseReadyChecker) *DatabaseChecker {
-	return &DatabaseChecker{name: name, client: client}
+//
+// A nil client is refused with errors.ErrNilInputParameter, and so is an
+// interface holding a nil pointer, such as a *postgres.Client nobody built.
+func NewDatabaseChecker(name string, client DatabaseReadyChecker) (*DatabaseChecker, error) {
+	if nilcheck.IsNil(client) {
+		return nil, errors.Wrapf(errors.ErrNilInputParameter, "building health checker %q: database client", name)
+	}
+
+	return &DatabaseChecker{name: name, client: client}, nil
 }
 
 // DatabaseChecker is the Checker over a DatabaseReadyChecker. It is exported,
@@ -57,14 +65,15 @@ type CacheReadyChecker = Pinger
 // MessageQueueReadyChecker checks if a message queue client is ready.
 type MessageQueueReadyChecker = Pinger
 
-// NewCacheChecker returns a Checker that pings the given cache client.
-func NewCacheChecker(name string, client CacheReadyChecker) *PingChecker {
+// NewCacheChecker returns a Checker that pings the given cache client,
+// refusing a nil one as NewPingChecker does.
+func NewCacheChecker(name string, client CacheReadyChecker) (*PingChecker, error) {
 	return NewPingChecker(name, "cache", client)
 }
 
 // NewMessageQueueChecker returns a Checker that pings the given message queue
-// client.
-func NewMessageQueueChecker(name string, client MessageQueueReadyChecker) *PingChecker {
+// client, refusing a nil one as NewPingChecker does.
+func NewMessageQueueChecker(name string, client MessageQueueReadyChecker) (*PingChecker, error) {
 	return NewPingChecker(name, "message queue", client)
 }
 
@@ -76,11 +85,16 @@ func NewMessageQueueChecker(name string, client MessageQueueReadyChecker) *PingC
 // packages they check are separate, not because the check is — and a third
 // pingable dependency would have been a third byte-identical copy.
 //
-// A nil client is an error rather than a pass. A probe reporting healthy for a
-// dependency it was never given is worse than no probe: it is a green check
-// covering a wiring mistake.
-func NewPingChecker(name, subject string, client Pinger) *PingChecker {
-	return &PingChecker{name: name, subject: subject, client: client}
+// A nil client is refused with errors.ErrNilInputParameter, and so is an
+// interface holding a nil pointer. A probe reporting healthy for a dependency it
+// was never given is worse than no probe: it is a green check covering a wiring
+// mistake.
+func NewPingChecker(name, subject string, client Pinger) (*PingChecker, error) {
+	if nilcheck.IsNil(client) {
+		return nil, errors.Wrapf(errors.ErrNilInputParameter, "building health checker %q: %s client", name, subject)
+	}
+
+	return &PingChecker{name: name, subject: subject, client: client}, nil
 }
 
 // PingChecker is the Checker over a Pinger. It is exported, and returned by

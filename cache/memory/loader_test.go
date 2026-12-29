@@ -2,14 +2,16 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/panicking"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -481,5 +483,235 @@ func TestWithLoader_BoundedCache(T *testing.T) {
 		}
 
 		test.EqOp(t, 2, size(c))
+	})
+}
+
+// TestWithLoader_Panic would take the whole test binary down, not merely fail,
+// if a loader's panic escaped the flight: singleflight re-raises it on a
+// goroutine no test can recover on.
+func TestWithLoader_Panic(T *testing.T) {
+	T.Parallel()
+
+	T.Run("Get reports the panic and the next Get loads again", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+
+		var calls atomic.Int64
+
+		c := newLoadingCache(t, func(_ context.Context, key string) (*example, error) {
+			if calls.Add(1) == 1 {
+				panic("kaboom")
+			}
+
+			return &example{Name: key}, nil
+		})
+
+		got, err := c.Get(ctx, exampleKey)
+		must.Error(t, err)
+		test.Nil(t, got)
+		test.StrContains(t, err.Error(), "kaboom")
+
+		var pe *panicking.PanicError
+		must.True(t, errors.As(err, &pe))
+		test.EqOp(t, "kaboom", pe.Value)
+		test.StrContains(t, string(pe.Stack), "TestWithLoader_Panic")
+
+		test.EqOp(t, 0, size(c))
+		test.MapEmpty(t, c.loads)
+
+		got, err = c.Get(ctx, exampleKey)
+		must.NoError(t, err)
+		test.EqOp(t, exampleKey, got.Name)
+		test.EqOp(t, int64(2), calls.Load())
+	})
+
+	T.Run("every waiter gets the error", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+
+			c := newLoadingCache(t, func(context.Context, string) (*example, error) {
+				<-release
+				panic("kaboom")
+			})
+
+			const readers = 4
+
+			var (
+				wg   sync.WaitGroup
+				errs = make([]error, readers)
+			)
+
+			for idx := range readers {
+				wg.Go(func() { _, errs[idx] = c.Get(t.Context(), exampleKey) })
+			}
+
+			synctest.Wait()
+			close(release)
+			wg.Wait()
+
+			for _, err := range errs {
+				must.Error(t, err)
+				test.StrContains(t, err.Error(), "kaboom")
+			}
+		})
+	})
+
+	T.Run("GetMany reports the panic", func(t *testing.T) {
+		t.Parallel()
+
+		c := newLoadingCache(t, func(context.Context, string) (*example, error) { panic("kaboom") })
+
+		got, err := c.GetMany(t.Context(), []string{"a", "b"})
+		must.Error(t, err)
+		test.Nil(t, got)
+		test.StrContains(t, err.Error(), "kaboom")
+	})
+}
+
+func TestWithLoader_InvalidatedDuringLoad(T *testing.T) {
+	T.Parallel()
+
+	invalidations := map[string]func(context.Context, *Cache[example]) error{
+		"Delete":         func(ctx context.Context, c *Cache[example]) error { return c.Delete(ctx, exampleKey) },
+		"DeleteMany":     func(ctx context.Context, c *Cache[example]) error { return c.DeleteMany(ctx, []string{exampleKey}) },
+		"DeleteByPrefix": func(ctx context.Context, c *Cache[example]) error { return c.DeleteByPrefix(ctx, exampleKey[:2]) },
+		"Flush":          func(ctx context.Context, c *Cache[example]) error { return c.Flush(ctx) },
+	}
+
+	for name, invalidate := range invalidations {
+		// The second Get starts while the first load is still blocked, so it
+		// also shows that a reader arriving after the delete does not join a
+		// load that began before it.
+		T.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				release := make(chan struct{})
+
+				var calls atomic.Int64
+
+				c := newLoadingCache(t, func(context.Context, string) (*example, error) {
+					if calls.Add(1) == 1 {
+						<-release
+
+						return &example{Name: "stale"}, nil
+					}
+
+					return &example{Name: "fresh"}, nil
+				})
+
+				var wg sync.WaitGroup
+
+				wg.Go(func() {
+					_, err := c.Get(ctx, exampleKey)
+					test.NoError(t, err)
+				})
+
+				synctest.Wait()
+				must.NoError(t, invalidate(ctx, c))
+
+				got, err := c.Get(ctx, exampleKey)
+				must.NoError(t, err)
+				test.EqOp(t, "fresh", got.Name)
+
+				// The stale load finishes last and must not replace the value.
+				close(release)
+				wg.Wait()
+
+				got, err = c.Get(ctx, exampleKey)
+				must.NoError(t, err)
+				test.EqOp(t, "fresh", got.Name)
+				test.EqOp(t, int64(2), calls.Load())
+				test.MapEmpty(t, c.loads)
+			})
+		})
+	}
+
+	// The loader has returned and its result is stored, but singleflight has not
+	// retired the flight yet, so a delete landing now must still keep a later Get
+	// from joining it. Holding the flight function open after runLoader makes that
+	// gap as wide as the test needs. A flight that found the key already filled
+	// has the same gap without ever calling the loader.
+	for name, invalidate := range invalidations {
+		for _, filled := range []bool{false, true} {
+			T.Run(fmt.Sprintf("%s after the read, already filled %t", name, filled), func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+
+					source := "stale"
+					c := newLoadingCache(t, func(context.Context, string) (*example, error) {
+						return &example{Name: source}, nil
+					})
+
+					if filled {
+						must.NoError(t, c.Set(ctx, exampleKey, &example{Name: source}))
+					}
+
+					release := make(chan struct{})
+					ch := c.flight.DoChan(exampleKey, func() (any, error) {
+						value, err := c.runLoader(ctx, exampleKey)
+						<-release
+
+						return value, err
+					})
+
+					synctest.Wait()
+
+					source = "fresh"
+					must.NoError(t, invalidate(ctx, c))
+
+					// Joining the held flight would wait out the deadline.
+					got, err := c.Get(ctx, exampleKey)
+					close(release)
+					<-ch
+
+					must.NoError(t, err)
+					test.EqOp(t, "fresh", got.Name)
+					test.MapEmpty(t, c.loads)
+				})
+			})
+		}
+	}
+
+	T.Run("deleting another key leaves the load alone", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			release := make(chan struct{})
+
+			var calls atomic.Int64
+
+			c := newLoadingCache(t, func(_ context.Context, key string) (*example, error) {
+				calls.Add(1)
+				<-release
+
+				return &example{Name: key}, nil
+			})
+
+			var wg sync.WaitGroup
+
+			wg.Go(func() {
+				_, err := c.Get(ctx, exampleKey)
+				test.NoError(t, err)
+			})
+
+			synctest.Wait()
+			must.NoError(t, c.Delete(ctx, "other"))
+			must.NoError(t, c.DeleteByPrefix(ctx, "other"))
+			close(release)
+			wg.Wait()
+
+			_, err := c.Get(ctx, exampleKey)
+			must.NoError(t, err)
+			test.EqOp(t, int64(1), calls.Load())
+		})
 	})
 }

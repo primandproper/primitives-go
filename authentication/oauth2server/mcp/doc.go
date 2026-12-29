@@ -17,7 +17,9 @@ Go SDK.
 	}
 
 	mux.Handle("/mcp", protected)
-	mux.Handle("/mcp/", protected)
+	for _, path := range metadata.Paths() {
+		mux.Handle(path, protected)
+	}
 
 That is the whole of mounting one. Protect verifies every request with
 Verifier.Verify — the token is live, its RFC 8707 audience names this resource,

@@ -3,11 +3,11 @@ package pusher
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/async"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/async"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	pushersdk "github.com/pusher/pusher-http-go/v5"
 )
@@ -44,9 +44,10 @@ func NewNotifier(cfg *Config, opts ...Option) (*Notifier, error) {
 	client := &pushersdk.Client{
 		AppID:   cfg.AppID,
 		Key:     cfg.Key,
-		Secret:  cfg.Secret,
+		Secret:  cfg.Secret.Reveal(),
 		Cluster: cfg.Cluster,
-		Secure:  cfg.Secure,
+		// The SDK defaults to plain HTTP, so this is always set.
+		Secure: !cfg.Insecure,
 	}
 
 	mp := metrics.EnsureMetricsProvider(o.metricsProvider)
@@ -89,4 +90,9 @@ func (n *Notifier) Publish(ctx context.Context, channel string, event *async.Eve
 // Close is a no-op for the Pusher notifier (stateless HTTP API).
 func (n *Notifier) Close() error {
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (n *Notifier) Shutdown(context.Context) error {
+	return n.Close()
 }

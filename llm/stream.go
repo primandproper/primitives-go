@@ -9,8 +9,14 @@ const (
 	// Fragments arrive in order and concatenate to the full response.
 	EventTextDelta EventType = "text_delta"
 	// EventThinkingDelta is a fragment of the model's reasoning, in
-	// Event.Text.
+	// Event.Text. Where the provider signs its reasoning, the last event of each
+	// block carries the block's Event.Signature and no text. A consumer that
+	// replays the turn collects a block's text and signature into one
+	// PartThinking.
 	EventThinkingDelta EventType = "thinking_delta"
+	// EventRedactedThinking is a whole block of encrypted reasoning, in
+	// Event.Signature. It corresponds to PartRedactedThinking.
+	EventRedactedThinking EventType = "redacted_thinking"
 	// EventToolUse is a complete tool call, in Event.ToolUse. It is never a
 	// fragment: the arguments have been accumulated in full before the event
 	// is yielded, whatever the underlying provider streamed.
@@ -29,6 +35,8 @@ type Event struct {
 	Type       EventType
 	Text       string
 	StopReason StopReason
+	// Signature is the opaque provider data described at Part.Signature.
+	Signature string
 }
 
 // Stream is a completion arriving incrementally.

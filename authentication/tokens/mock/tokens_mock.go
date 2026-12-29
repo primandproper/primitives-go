@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/tokens"
+	"github.com/primandproper/primitives-go/v3/authentication/tokens"
 )
 
 // Ensure, that IssuerMock does implement tokens.Issuer.
@@ -24,9 +24,6 @@ var _ tokens.Issuer = &IssuerMock{}
 //			IssueTokenFunc: func(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (string, string, error) {
 //				panic("mock out the IssueToken method")
 //			},
-//			ParseTokenFunc: func(ctx context.Context, token string) (tokens.Claims, error) {
-//				panic("mock out the ParseToken method")
-//			},
 //		}
 //
 //		// use mockedIssuer in code that requires tokens.Issuer
@@ -36,9 +33,6 @@ var _ tokens.Issuer = &IssuerMock{}
 type IssuerMock struct {
 	// IssueTokenFunc mocks the IssueToken method.
 	IssueTokenFunc func(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (string, string, error)
-
-	// ParseTokenFunc mocks the ParseToken method.
-	ParseTokenFunc func(ctx context.Context, token string) (tokens.Claims, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -53,16 +47,8 @@ type IssuerMock struct {
 			// ExtraClaims is the extraClaims argument value.
 			ExtraClaims map[string]any
 		}
-		// ParseToken holds details about calls to the ParseToken method.
-		ParseToken []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// Token is the token argument value.
-			Token string
-		}
 	}
 	lockIssueToken sync.RWMutex
-	lockParseToken sync.RWMutex
 }
 
 // IssueToken calls IssueTokenFunc.
@@ -109,10 +95,46 @@ func (mock *IssuerMock) IssueTokenCalls() []struct {
 	return calls
 }
 
+// Ensure, that VerifierMock does implement tokens.Verifier.
+// If this is not the case, regenerate this file with moq.
+var _ tokens.Verifier = &VerifierMock{}
+
+// VerifierMock is a mock implementation of tokens.Verifier.
+//
+//	func TestSomethingThatUsesVerifier(t *testing.T) {
+//
+//		// make and configure a mocked tokens.Verifier
+//		mockedVerifier := &VerifierMock{
+//			ParseTokenFunc: func(ctx context.Context, token string) (tokens.Claims, error) {
+//				panic("mock out the ParseToken method")
+//			},
+//		}
+//
+//		// use mockedVerifier in code that requires tokens.Verifier
+//		// and then make assertions.
+//
+//	}
+type VerifierMock struct {
+	// ParseTokenFunc mocks the ParseToken method.
+	ParseTokenFunc func(ctx context.Context, token string) (tokens.Claims, error)
+
+	// calls tracks calls to the methods.
+	calls struct {
+		// ParseToken holds details about calls to the ParseToken method.
+		ParseToken []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Token is the token argument value.
+			Token string
+		}
+	}
+	lockParseToken sync.RWMutex
+}
+
 // ParseToken calls ParseTokenFunc.
-func (mock *IssuerMock) ParseToken(ctx context.Context, token string) (tokens.Claims, error) {
+func (mock *VerifierMock) ParseToken(ctx context.Context, token string) (tokens.Claims, error) {
 	if mock.ParseTokenFunc == nil {
-		panic("IssuerMock.ParseTokenFunc: method is nil but Issuer.ParseToken was just called")
+		panic("VerifierMock.ParseTokenFunc: method is nil but Verifier.ParseToken was just called")
 	}
 	callInfo := struct {
 		Ctx   context.Context
@@ -130,8 +152,142 @@ func (mock *IssuerMock) ParseToken(ctx context.Context, token string) (tokens.Cl
 // ParseTokenCalls gets all the calls that were made to ParseToken.
 // Check the length with:
 //
-//	len(mockedIssuer.ParseTokenCalls())
-func (mock *IssuerMock) ParseTokenCalls() []struct {
+//	len(mockedVerifier.ParseTokenCalls())
+func (mock *VerifierMock) ParseTokenCalls() []struct {
+	Ctx   context.Context
+	Token string
+} {
+	var calls []struct {
+		Ctx   context.Context
+		Token string
+	}
+	mock.lockParseToken.RLock()
+	calls = mock.calls.ParseToken
+	mock.lockParseToken.RUnlock()
+	return calls
+}
+
+// Ensure, that IssuerVerifierMock does implement tokens.IssuerVerifier.
+// If this is not the case, regenerate this file with moq.
+var _ tokens.IssuerVerifier = &IssuerVerifierMock{}
+
+// IssuerVerifierMock is a mock implementation of tokens.IssuerVerifier.
+//
+//	func TestSomethingThatUsesIssuerVerifier(t *testing.T) {
+//
+//		// make and configure a mocked tokens.IssuerVerifier
+//		mockedIssuerVerifier := &IssuerVerifierMock{
+//			IssueTokenFunc: func(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (string, string, error) {
+//				panic("mock out the IssueToken method")
+//			},
+//			ParseTokenFunc: func(ctx context.Context, token string) (tokens.Claims, error) {
+//				panic("mock out the ParseToken method")
+//			},
+//		}
+//
+//		// use mockedIssuerVerifier in code that requires tokens.IssuerVerifier
+//		// and then make assertions.
+//
+//	}
+type IssuerVerifierMock struct {
+	// IssueTokenFunc mocks the IssueToken method.
+	IssueTokenFunc func(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (string, string, error)
+
+	// ParseTokenFunc mocks the ParseToken method.
+	ParseTokenFunc func(ctx context.Context, token string) (tokens.Claims, error)
+
+	// calls tracks calls to the methods.
+	calls struct {
+		// IssueToken holds details about calls to the IssueToken method.
+		IssueToken []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Subject is the subject argument value.
+			Subject string
+			// Expiry is the expiry argument value.
+			Expiry time.Duration
+			// ExtraClaims is the extraClaims argument value.
+			ExtraClaims map[string]any
+		}
+		// ParseToken holds details about calls to the ParseToken method.
+		ParseToken []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Token is the token argument value.
+			Token string
+		}
+	}
+	lockIssueToken sync.RWMutex
+	lockParseToken sync.RWMutex
+}
+
+// IssueToken calls IssueTokenFunc.
+func (mock *IssuerVerifierMock) IssueToken(ctx context.Context, subject string, expiry time.Duration, extraClaims map[string]any) (string, string, error) {
+	if mock.IssueTokenFunc == nil {
+		panic("IssuerVerifierMock.IssueTokenFunc: method is nil but IssuerVerifier.IssueToken was just called")
+	}
+	callInfo := struct {
+		Ctx         context.Context
+		Subject     string
+		Expiry      time.Duration
+		ExtraClaims map[string]any
+	}{
+		Ctx:         ctx,
+		Subject:     subject,
+		Expiry:      expiry,
+		ExtraClaims: extraClaims,
+	}
+	mock.lockIssueToken.Lock()
+	mock.calls.IssueToken = append(mock.calls.IssueToken, callInfo)
+	mock.lockIssueToken.Unlock()
+	return mock.IssueTokenFunc(ctx, subject, expiry, extraClaims)
+}
+
+// IssueTokenCalls gets all the calls that were made to IssueToken.
+// Check the length with:
+//
+//	len(mockedIssuerVerifier.IssueTokenCalls())
+func (mock *IssuerVerifierMock) IssueTokenCalls() []struct {
+	Ctx         context.Context
+	Subject     string
+	Expiry      time.Duration
+	ExtraClaims map[string]any
+} {
+	var calls []struct {
+		Ctx         context.Context
+		Subject     string
+		Expiry      time.Duration
+		ExtraClaims map[string]any
+	}
+	mock.lockIssueToken.RLock()
+	calls = mock.calls.IssueToken
+	mock.lockIssueToken.RUnlock()
+	return calls
+}
+
+// ParseToken calls ParseTokenFunc.
+func (mock *IssuerVerifierMock) ParseToken(ctx context.Context, token string) (tokens.Claims, error) {
+	if mock.ParseTokenFunc == nil {
+		panic("IssuerVerifierMock.ParseTokenFunc: method is nil but IssuerVerifier.ParseToken was just called")
+	}
+	callInfo := struct {
+		Ctx   context.Context
+		Token string
+	}{
+		Ctx:   ctx,
+		Token: token,
+	}
+	mock.lockParseToken.Lock()
+	mock.calls.ParseToken = append(mock.calls.ParseToken, callInfo)
+	mock.lockParseToken.Unlock()
+	return mock.ParseTokenFunc(ctx, token)
+}
+
+// ParseTokenCalls gets all the calls that were made to ParseToken.
+// Check the length with:
+//
+//	len(mockedIssuerVerifier.ParseTokenCalls())
+func (mock *IssuerVerifierMock) ParseTokenCalls() []struct {
 	Ctx   context.Context
 	Token string
 } {

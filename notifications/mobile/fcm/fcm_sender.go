@@ -4,10 +4,11 @@ import (
 	"context"
 	"os"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/notifications/mobile/internal/pushfeedback"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/notifications/mobile"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	firebase "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/messaging"
@@ -38,6 +39,8 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
 	return validation.ValidateStructWithContext(ctx, cfg)
 }
+
+var _ mobile.FCMSender = (*Sender)(nil)
 
 // Sender sends push notifications to Android devices via FCM.
 type Sender struct {
@@ -100,19 +103,24 @@ func NewSender(ctx context.Context, cfg *Config, opts ...Option) (*Sender, error
 }
 
 // Send sends a push notification to a single device token.
-func (s *Sender) Send(ctx context.Context, deviceToken, title, body string) error {
-	ctx, op := s.o11y.Begin(ctx, observability.WithValue("title", title))
+func (s *Sender) Send(ctx context.Context, deviceToken string, msg *mobile.Message) error {
+	ctx, op := s.o11y.Begin(ctx)
 	defer op.End()
 
-	msg := &messaging.Message{
-		Token: deviceToken,
-		Notification: &messaging.Notification{
-			Title: title,
-			Body:  body,
-		},
+	if msg == nil {
+		return op.Error(errors.ErrNilInputParameter, "fcm: message is required")
 	}
 
-	messageID, err := s.client.Send(ctx, msg)
+	// The length and not the text, which is often something a user wrote.
+	op.Set(keys.NotificationTitleLengthKey, len(msg.Title))
+
+	if msg.Badge != nil {
+		// Android has no standard OS-level badge in an FCM notification, so Badge is
+		// dropped here. Log it rather than silently discarding.
+		op.Logger().WithValue("badge", *msg.Badge).Info("dropping Badge: unsupported by FCM")
+	}
+
+	messageID, err := s.client.Send(ctx, buildMessage(deviceToken, msg))
 	if err != nil {
 		s.errorCounter.Add(ctx, 1)
 
@@ -125,12 +133,38 @@ func (s *Sender) Send(ctx context.Context, deviceToken, title, body string) erro
 	return nil
 }
 
+// buildMessage translates a message into the request FCM takes. A negative TTL
+// passes through, because the SDK refuses it.
+func buildMessage(deviceToken string, msg *mobile.Message) *messaging.Message {
+	out := &messaging.Message{
+		Token: deviceToken,
+		Data:  msg.Data,
+		Notification: &messaging.Notification{
+			Title: msg.Title,
+			Body:  msg.Body,
+		},
+	}
+
+	if msg.CollapseKey == "" && msg.TTL == 0 && msg.Sound == "" {
+		return out
+	}
+
+	out.Android = &messaging.AndroidConfig{CollapseKey: msg.CollapseKey}
+	if msg.TTL != 0 {
+		out.Android.TTL = &msg.TTL
+	}
+	if msg.Sound != "" {
+		out.Android.Notification = &messaging.AndroidNotification{Sound: msg.Sound}
+	}
+
+	return out
+}
+
 // tokenIsDead reports whether an FCM failure means the registration token will
 // never accept another notification.
 //
-// Two of the SDK's classifications rather than every 4xx, and the line is the
-// same one the APNs sibling draws: the token is what Firebase is refusing, not
-// the request around it.
+// Two of the SDK's classifications rather than every 4xx, and the line is
+// drawn where the token is what Firebase is refusing, not the request around it.
 //
 //   - UNREGISTERED: the app is gone from the device, or the token was reissued.
 //   - SENDER_ID_MISMATCH: the token was minted for a different Firebase project.
@@ -148,17 +182,13 @@ func tokenIsDead(err error) bool {
 // markDeadToken marks a send failure with the sentinel a registry prunes on,
 // leaving it alone when the token is not what Firebase refused.
 //
-// It takes the classification rather than making it, and that is what makes the
-// marking testable at all: a messaging error carries its code in a struct only
-// firebase's own internal package can build, so nothing outside the SDK can
-// produce a genuine UNREGISTERED to send through here.
-//
-// Marked rather than replaced. The SDK's error is what says which of the two
-// happened, and a caller reading the message wants it.
+// Joined rather than replaced, so the SDK's error stays in the chain and still
+// says which of the two happened. The SDK's own checks do not unwrap: give
+// messaging.IsUnregistered the joined SDK error, not the error Send returned.
 func markDeadToken(err error, dead bool) error {
 	if err == nil || !dead {
 		return err
 	}
 
-	return errors.Wrap(pushfeedback.ErrTokenInvalid, err.Error())
+	return errors.Join(mobile.ErrTokenInvalid, err)
 }

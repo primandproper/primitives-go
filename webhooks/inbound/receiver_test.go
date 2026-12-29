@@ -3,19 +3,22 @@ package inbound
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	mqmock "github.com/primandproper/primitives-go/v2/messagequeue/mock"
-	"github.com/primandproper/primitives-go/v2/routing"
-	"github.com/primandproper/primitives-go/v2/routing/backends/chi"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	mqmock "github.com/primandproper/primitives-go/v3/messagequeue/mock"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"go.opentelemetry.io/otel/metric"
 )
 
 var errPublishFailed = platformerrors.New("the broker is having a day")
@@ -150,6 +153,25 @@ func TestReceiver_ServeHTTP(T *testing.T) {
 		receiver.ServeHTTP(res, post(t, body, nil))
 
 		test.EqOp(t, http.StatusBadRequest, res.Code)
+		test.SliceLen(t, 0, published)
+	})
+
+	// A store outage says nothing about the delivery, which may be authentic.
+	T.Run("answers 503 when the signing secret is unavailable", func(t *testing.T) {
+		t.Parallel()
+
+		var published []*Delivery
+
+		receiver, err := NewReceiver(
+			&stubVerifier{provider: "acme", err: platformerrors.Join(ErrSecretUnavailable, errStoreDown)},
+			capturingPublisher(nil, &published),
+		)
+		must.NoError(t, err)
+
+		res := httptest.NewRecorder()
+		receiver.ServeHTTP(res, post(t, body, nil))
+
+		test.EqOp(t, http.StatusServiceUnavailable, res.Code)
 		test.SliceLen(t, 0, published)
 	})
 
@@ -337,6 +359,135 @@ func TestReceiver_Mount(T *testing.T) {
 		// POST only. Accepting other methods would widen a public endpoint for no caller.
 		test.EqOp(t, http.StatusMethodNotAllowed, do(t, server, http.MethodGet, nil).StatusCode)
 	})
+
+	T.Run("a bound above the router's default is honored", func(t *testing.T) {
+		t.Parallel()
+
+		var published []*Delivery
+
+		receiver, err := NewReceiver(&stubVerifier{provider: "acme"}, capturingPublisher(nil, &published),
+			WithMaxBodyBytes(4*routing.DefaultMaxRequestBody))
+		must.NoError(t, err)
+
+		router := routing.New(
+			chi.NewBackend(&chi.Config{ServiceName: t.Name()}),
+			encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON),
+		)
+
+		receiver.Mount(router, "/webhooks/acme")
+
+		server := httptest.NewServer(router.Handler())
+		t.Cleanup(server.Close)
+
+		body := bytes.Repeat([]byte("a"), int(2*routing.DefaultMaxRequestBody))
+		test.EqOp(t, http.StatusNoContent, do(t, server, http.MethodPost, body).StatusCode)
+		test.SliceLen(t, 1, published)
+	})
+}
+
+// TestReceiver_Mount_oversized pins which of the two bounds answers an oversized
+// delivery. The Router's would refuse it on its Content-Length alone, before the
+// receiver could count it.
+func TestReceiver_Mount_oversized(T *testing.T) {
+	T.Parallel()
+
+	const mib = 1 << 20
+
+	for _, tc := range []struct {
+		name       string
+		routerOpts []routing.RouterOption
+		opts       []ReceiverOption
+		size       int
+	}{
+		{name: "default receiver on a default router", size: 5 * mib},
+		{
+			name: "receiver bound above the router's default",
+			opts: []ReceiverOption{WithMaxBodyBytes(4 * mib)},
+			size: 5 * mib,
+		},
+		{
+			name:       "receiver bound on a router with none",
+			routerOpts: []routing.RouterOption{routing.WithDefaultMaxRequestBody(0)},
+			opts:       []ReceiverOption{WithMaxBodyBytes(4 * mib)},
+			size:       5 * mib,
+		},
+	} {
+		T.Run(tc.name+" is refused and counted by the receiver", func(t *testing.T) {
+			t.Parallel()
+
+			var published []*Delivery
+
+			receiver, err := NewReceiver(&stubVerifier{provider: "acme"}, capturingPublisher(nil, &published), tc.opts...)
+			must.NoError(t, err)
+
+			received, rejected := countingCounter(), countingCounter()
+			receiver.receivedCounter, receiver.rejectedCounter = received, rejected
+
+			// httptest.NewRequest declares the Content-Length, which is what lets
+			// a bound outside the receiver refuse first.
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/acme",
+				bytes.NewReader(bytes.Repeat([]byte("a"), tc.size)))
+			must.EqOp(t, int64(tc.size), req.ContentLength)
+
+			res := httptest.NewRecorder()
+			mounted(t, receiver, tc.routerOpts).ServeHTTP(res, req)
+
+			test.EqOp(t, http.StatusRequestEntityTooLarge, res.Code)
+			test.SliceLen(t, 1, received.AddCalls())
+			test.SliceLen(t, 1, rejected.AddCalls())
+			test.SliceEmpty(t, published)
+		})
+	}
+
+	T.Run("middleware reads no more than the receiver's bound", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			published []*Delivery
+			read      int
+			readErr   error
+		)
+
+		receiver, err := NewReceiver(&stubVerifier{provider: "acme"}, capturingPublisher(nil, &published), WithMaxBodyBytes(16))
+		must.NoError(t, err)
+
+		reads := func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+				var body []byte
+				body, readErr = io.ReadAll(req.Body)
+				read = len(body)
+
+				res.WriteHeader(http.StatusRequestEntityTooLarge)
+			})
+		}
+
+		handler := mounted(t, receiver, []routing.RouterOption{routing.WithDefaultMaxRequestBody(0)}, reads)
+		handler.ServeHTTP(httptest.NewRecorder(), post(t, bytes.Repeat([]byte("a"), mib), nil))
+
+		test.EqOp(t, 16, read)
+
+		var tooLarge *http.MaxBytesError
+		test.ErrorAs(t, readErr, &tooLarge)
+	})
+}
+
+// mounted serves receiver from a router built with routerOpts.
+func mounted(t *testing.T, receiver *Receiver, routerOpts []routing.RouterOption, middleware ...routing.Middleware) http.Handler {
+	t.Helper()
+
+	router := routing.New(
+		chi.NewBackend(&chi.Config{ServiceName: t.Name()}),
+		encoding.NewServerEncoderDecoder(encoding.ContentTypeJSON),
+		routerOpts...,
+	)
+	receiver.Mount(router, "/webhooks/acme", middleware...)
+
+	return router.Handler()
+}
+
+// countingCounter is a counter whose calls can be read back.
+func countingCounter() *metricsmock.Int64CounterMock {
+	return &metricsmock.Int64CounterMock{AddFunc: func(context.Context, int64, ...metric.AddOption) {}}
 }
 
 // do sends one request to the mounted endpoint and returns the response, body already closed.

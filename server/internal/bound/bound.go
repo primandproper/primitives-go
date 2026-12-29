@@ -19,7 +19,7 @@ import (
 	"net"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrNotBound is what a wait reports when the server settled without either an

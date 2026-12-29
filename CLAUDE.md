@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Go library (`github.com/primandproper/primitives-go/v2`) providing the infrastructure primitives cloud-native services are built from: database, caching, messaging, observability, secrets, uploads, email, and more. Single module, v2, Go 1.27.
+Go library (`github.com/primandproper/primitives-go/v3`) providing the infrastructure primitives cloud-native services are built from: database, caching, messaging, observability, secrets, uploads, email, and more. Single module, v3, Go 1.27.
 
 The packages arrived in one move from `platform-go`, history preserved, in primandproper/primitives-go#2 — `git log` and `git blame` reach back through the years they spent there. Five packages that were `internal/` in platform-go are exported here, because platform-go imports them and cannot reach `internal`: `database/sqlguard`, `database/postgres/pgretry`, `charset/plainname`, `config/injection` and `config/cfgnorm`.
 
@@ -18,7 +18,7 @@ Read this before proposing a package, and before adding an import.
 
 Three consequences worth stating separately, because they are the ones that get violated:
 
-- **Nothing here owns a table.** No DDL, no migrations, no `Store` over a noun of the consumer's. `database` is the tooling stores are built *with*, which is the opposite thing. The `sqlc-gen-unison` toolchain, the `unison.yaml` files and the dialect matrix stay in platform-go with the stores; there is no `make unison` here and there should not be one.
+- **Nothing here owns a table.** No DDL, no migrations, no `Store` over a noun of the consumer's. `database` is the tooling stores are built *with*, which is the opposite thing. The `sqlc-gen-unison` toolchain, the `unison.yaml` files and the dialect matrix stay in platform-go with the stores; there is no `make unison` here and there should not be one. One exception is named: `pgvector.WithCreateSchema()` runs the DDL for a vector index's table at construction, for tests and local development. It is off by default; a deployed service puts what `pgvector.Schema` renders in its own migrations.
 - **This module never imports platform-go.** Not in a test, not behind a build tag, not "just for the sentinel". The dependency runs one way, and it is what the split bought. A primitive that finds it needs a domain package has found a seam to invert: the domain package exports the value and platform-go's `service` registers it, which is how the error mappers work.
 - **Cadence is the point.** This is the slow tier. A breaking change here bumps the major for every consumer, including one that only wanted a fix in `retry`, so a change that can be additive should be.
 
@@ -63,19 +63,29 @@ That is a feature of the library and unrelated to how this repo builds itself.)
 Import ordering uses `gci` with four sections, separated by blank lines:
 
 1. Standard library
-2. `github.com/primandproper/primitives-go/v2` (this module)
+2. `github.com/primandproper/primitives-go/v3` (this module)
 3. `github.com/primandproper` (org-level packages)
 4. Everything else (third-party)
 
-The Makefile `THIS` variable must be the full module path (`github.com/primandproper/primitives-go/v2`). `format_imports.sh` derives the org prefix from it by stripping the trailing major-version suffix and then taking `dirname`, yielding `github.com/primandproper`. The `.golangci.yml` `gci` section list spells the same two prefixes and has to be edited with `THIS` or the formatter and the linter will disagree forever. If `THIS` is too short, the org prefix collapses toward `github.com`, creating a spurious `prefix(github.com)` gci section.
+The Makefile `THIS` variable must be the full module path (`github.com/primandproper/primitives-go/v3`). `format_imports.sh` derives the org prefix from it by stripping the trailing major-version suffix and then taking `dirname`, yielding `github.com/primandproper`. The `.golangci.yml` `gci` section list spells the same two prefixes and has to be edited with `THIS` or the formatter and the linter will disagree forever. If `THIS` is too short, the org prefix collapses toward `github.com`, creating a spurious `prefix(github.com)` gci section.
 
 ## Architecture Patterns
 
 **Interface + multi-implementation:** Most packages define an interface with multiple implementations selected by config. Examples: `cache.Cache[T]` (Redis, memory), `logging.Logger` (slog, zap, zerolog), `secrets.SecretSource` (env, GCP, AWS SSM), `uploads` (S3, GCS, filesystem).
 
-**Config structs:** Each major package has a `config` subpackage using `env:` struct tags and `ValidateWithContext()` via `go-ozzo/ozzo-validation`. Most, but not all, also have `EnsureDefaults()` — packages whose defaults are expressible as `envDefault:` tags use those instead.
+**Config structs:** Each major package has a `config` subpackage using `env:` struct tags and `ValidateWithContext()` via `go-ozzo/ozzo-validation`. A config struct is plain data the library never writes to, and each default has exactly one home:
 
-Constructors call the validation their config defines, and apply defaults *before* validating: an unset field that has a documented default is not a validation failure, and validating first turns the common case into one. Selecting an implementation is deliberate — an unrecognized provider name returns `ErrUnknownProvider` rather than a working-looking noop. Where a noop is genuinely wanted it has to be named.
+- `func (c Config) WithDefaults() Config` returns a copy with every unset field given its default, recursing into sub-configs. It copies a pointer sub-config before defaulting it, so it never writes through a pointer the caller holds. A config with no defaults has no `WithDefaults`.
+- `ValidateWithContext` validates `c.WithDefaults()`, so a field left to its default is never the failure, and `config.Validate` after `LoadFrom*` works for every config.
+- Constructors do `resolved := cfg.WithDefaults()` and read only `resolved` from then on. They never write to the config they were given. A `*Config` shared by two constructors, or rendered back out with `Render*` afterwards, is exactly what the caller wrote.
+- No `envDefault:` tags in this module's configs. Defaults are Go constants applied by `WithDefaults`, so they hold for env, file and hand-built configs alike. The loader still honours the tag for an application's own structs. `config/envvars` reads `WithDefaults` defaults from the values passed as `Options.Defaults`.
+- Where zero is a legitimate setting distinct from "unset", the field is a pointer: nil takes the default, and an explicit zero is kept (`cachecfg.Config.Expiry`, the database pool settings, `SweepInterval`).
+- Every duration field is a `config.Duration`, never a bare `time.Duration`, so it is a Go duration string (`"10m"`) in JSON, YAML, TOML and the environment alike, and a bare number is an error rather than nanoseconds. The exported `Default*` constants stay `time.Duration`, and `WithDefaults` converts them. Inside `observability/` the type is spelled `duration.Duration` (`internal/duration`), because `config` imports that tree.
+- Only an unset field is defaulted. A set but invalid value, such as a negative where non-negative is required, is a validation error. Nothing clamps silently.
+
+`config/conformance_test.go` enforces this over every config type in the module. A new config type goes in its table.
+
+Selecting an implementation is deliberate: an unrecognized provider name returns `ErrUnknownProvider` rather than a working-looking noop. Where a noop is genuinely wanted, it has to be named.
 
 **OpenTelemetry throughout:** Database, HTTP, gRPC, and messaging all instrument with OTel for traces, metrics, and logs.
 
@@ -95,7 +105,7 @@ That registration leaves its type argument inferred — `do.Provide(i, func(i do
 
 **Provider packages return their own concrete type** — `memory.NewInMemoryCache` returns `*memory.Cache[T]`, `postgres.NewDatabaseClient` returns `*postgres.Client`, `ssm.NewSecretSource` returns `*ssm.SecretSource` — never the interface it satisfies. Returning the interface is a lossy narrowing at the one point where the caller knows most: they picked this provider, and the interface hands back the union of every provider's failure modes and capabilities in exchange. A caller built on `*memory.Cache[T]` writes no `cache.ErrUnavailable` branch, because that cache has no network to lose; a caller built on `*postgres.Client` reads the native pgx pools off the value, without asserting for `PgxAccess`. A `var _ Iface = (*Impl)(nil)` next to the type keeps conformance a compile-time fact.
 
-This holds for an implementation living beside the interface it satisfies, not only for one in a provider subpackage. What it does not reach is an interface *method* that returns the interface — `logging.Logger.WithName` hands back a `logging.Logger` because that is what the interface says, so `zap.Logger.SetLevel` is reachable from what `NewZapLogger` returned and not from what `WithName` derived from it. Where that matters, the constructor's doc says so.
+This holds for an implementation living beside the interface it satisfies, not only for one in a provider subpackage, and it holds for the `noop` packages with no exception: `tracingnoop.NewTracerProvider` returns `*noop.TracerProvider`, `retry/noop.NewPolicy` returns `*noop.Policy`, and a noop constructor that cannot fail does not return an `error` either. A noop registered in a `do` container under its interface therefore spells the key, `do.ProvideValue[tracing.Provider](i, tracingnoop.NewTracerProvider())`; without it the registration is keyed on the pointer type, nothing resolves it, and `observability.InvokePillars` reads the pillar as absent. What it does not reach is an interface *method* that returns the interface — `logging.Logger.WithName` hands back a `logging.Logger` because that is what the interface says, so `zap.Logger.SetLevel` is reachable from what `NewZapLogger` returned and not from what `WithName` derived from it. Where that matters, the constructor's doc says so.
 
 The consequence lands on whoever narrows back to the interface, which is mostly the `config` subpackages. `return memory.NewInMemoryCache[T](...)` from a function returning `(cache.Cache[T], error)` converts a nil `*memory.Cache[T]` into a **non-nil** `cache.Cache[T]` on the error path, so a caller testing the result against nil finds a value that panics on first use. Build the provider into a variable and return it only once its error is known to be nil. This applies wherever a concrete-returning constructor feeds an interface-returning one, `do.Provide` blocks included; a constructor that cannot fail (the noops) needs no such care.
 
@@ -132,6 +142,8 @@ implementation written twice — extracted to `featureflags/internal/openfeature
 and embedded. Two translations to two APIs stay; one implementation against one
 seam does not.
 
+**No vendor SDK type in an exported signature.** A provider package translates between this module's types and one vendor's API, and the vendor's types stop at its boundary. That is what makes an SDK major bump an internal change that ships in a minor release. Where a caller needs to reach vendor configuration, add a named option in this module's types.
+
 ## Testing
 
 - **`stretchr/testify` is banned in its entirety** (`assert`, `require`, and `mock`).
@@ -153,6 +165,35 @@ seam does not.
   `.scripts/test.sh false` runs the suite without them
 - `make test` runs every package (`./...`)
 - Test command: `CGO_ENABLED=1 RUN_CONTAINER_TESTS=<true|false> go test -shuffle=on -race -vet=all -failfast`
+
+### Property tests
+
+Example tests stay. Property tests, with `pgregory.net/rapid`, are for code whose
+input space is too large to enumerate: round trips, parsers and validators,
+algebraic laws, and state machines checked against a trivially correct model.
+
+- They live beside the example tests in `<name>_property_test.go`, named after the
+  file under test, and are named `TestProperty_<Subject>_<Property>`
+  (`TestProperty_Keyring_RoundTrip`, `TestProperty_MemoryCache_MatchesModel`).
+- They call `t.Parallel()` like everything else, and run under `make test` at
+  rapid's default check count (100). Do not lower it per test; raise it for a
+  deeper run with `-rapid.checks=N` (or `RAPID_CHECKS=N`).
+- `*rapid.T` satisfies `test` and `must` as it is — pass it straight in, and a
+  failing `must` is shrunk like any other failure. No adapter.
+- A failure prints its seed and writes a fail file under `testdata/rapid/`, which
+  is gitignored. The fix PR pins the shrunk case as a plain example test, so it is
+  checked forever without depending on rapid finding it again.
+- Generators for the module's own types (`tenancy.Scope`, `filtering.QueryFilter`,
+  an encryption keyset and ring, ...) live in `testutils/gen` and are written once.
+  A generator produces every value a caller could legitimately hold; where it
+  narrows, its doc says what it leaves out and why.
+- No property test needs a container. State machines run against the in-memory
+  implementations; the conformance suites already check real backends match them.
+- A property that fails because of a bug already filed stays, skipped as narrowly
+  as possible with `t.Skip("blocked by #N")` (a single codec's subtest, not the
+  whole property), so the fix PR turns it on.
+- An in-package test cannot import `testutils/gen` when `gen` imports that package;
+  such a property goes in the `_test` package, or draws its inputs inline.
 
 ## Linting
 

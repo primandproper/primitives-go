@@ -2,10 +2,12 @@ package httprouter
 
 import (
 	"testing"
+	"time"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -23,6 +25,8 @@ func TestNewOptions(T *testing.T) {
 		test.Nil(t, o.logger)
 		test.Nil(t, o.tracerProvider)
 		test.Nil(t, o.metricsProvider)
+		test.Nil(t, o.securityHeaders)
+		test.EqOp(t, routing.DefaultRequestTimeout, o.requestTimeout)
 	})
 
 	T.Run("skips nil options", func(t *testing.T) {
@@ -41,12 +45,19 @@ func TestNewOptions(T *testing.T) {
 			WithLogger(loggingnoop.NewLogger()),
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 			WithMetricsProvider(metricsnoop.NewMetricsProvider()),
+			WithTrustedProxyHops(2),
+			WithRequestTimeout(time.Minute),
+			WithSecurityHeaders(routing.SecurityHeaders{FrameOptions: routing.FrameOptionsDeny}),
 		})
 
 		must.NotNil(t, o)
 		test.NotNil(t, o.logger)
 		test.NotNil(t, o.tracerProvider)
 		test.NotNil(t, o.metricsProvider)
+		test.EqOp(t, 2, o.trustedProxyHops)
+		test.EqOp(t, time.Minute, o.requestTimeout)
+		must.NotNil(t, o.securityHeaders)
+		test.EqOp(t, routing.FrameOptionsDeny, o.securityHeaders.FrameOptions)
 	})
 }
 

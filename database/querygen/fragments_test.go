@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/filtering"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/filtering"
 
 	"github.com/shoenig/test"
 )
@@ -37,11 +37,11 @@ func TestJoinStatement_String(T *testing.T) {
 func TestGenerator_ContainsCondition(T *testing.T) {
 	T.Parallel()
 
-	T.Run("binds the term and supplies the wildcards itself", func(t *testing.T) {
+	T.Run("binds the raw term, escapes it and supplies the wildcards itself", func(t *testing.T) {
 		t.Parallel()
 
 		test.EqOp(t,
-			`things.name ILIKE '%' || sqlc.arg(name_query)::text || '%'`,
+			`(things.name ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.arg(name_query)::text, '!', '!!'), '%', '!%'), '_', '!_') || '%' ESCAPE '!')`,
 			pg().ContainsCondition("things.name", "name_query"))
 	})
 }

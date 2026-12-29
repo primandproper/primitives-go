@@ -7,16 +7,17 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	vectorsearch "github.com/primandproper/primitives-go/v2/search/vector"
-	"github.com/primandproper/primitives-go/v2/testutils/containers/pgtest"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	searchfilter "github.com/primandproper/primitives-go/v3/search/filter"
+	vectorsearch "github.com/primandproper/primitives-go/v3/search/vector"
+	"github.com/primandproper/primitives-go/v3/testutils/containers/pgtest"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -65,8 +66,8 @@ func (c *testDBClient) RollbackTransaction(_ context.Context, tx database.SQLQue
 	_ = tx.Rollback()
 }
 
-func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn)
+func (c *testDBClient) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	return database.RunInTransaction(ctx, c.db, c.RollbackTransaction, fn, opts...)
 }
 
 type doc struct {
@@ -81,7 +82,7 @@ func provideTestIndex(t *testing.T, client database.Client, indexName string, di
 		Dimension: dim,
 		Metric:    distanceMetric,
 	}
-	im, err := NewIndex[doc](t.Context(), cfg, client, indexName, cbnoop.NewCircuitBreaker())
+	im, err := NewIndexManager[doc](t.Context(), cfg, client, indexName, cbnoop.NewCircuitBreaker(), WithCreateSchema())
 	must.NoError(t, err)
 	must.NotNil(t, im)
 	return im
@@ -89,12 +90,12 @@ func provideTestIndex(t *testing.T, client database.Client, indexName string, di
 
 // newRecordingIndex builds an indexManager with a RecordingObserver swapped in, so
 // a test can drive an operation and assert which fields it observed. It bypasses
-// NewIndex (and therefore the container-backed schema migration) by building
+// NewIndexManager (and therefore the schema check, which needs a container) by building
 // the struct directly, which the in-package test can do.
 func newRecordingIndex(t *testing.T) (*IndexManager[doc], *observability.RecordingObserver) {
 	t.Helper()
 
-	// Seeded as NewIndex seeds it: the index name is stated once at construction.
+	// Seeded as NewIndexManager seeds it: the index name is stated once at construction.
 	obs := observability.NewRecordingObserverWithValues(map[string]any{keys.IndexNameKey: t.Name()})
 	im := &IndexManager[doc]{
 		o11y:           obs,
@@ -105,7 +106,6 @@ func newRecordingIndex(t *testing.T) (*IndexManager[doc], *observability.Recordi
 		queryCounter:   metricnoop.Int64Counter{},
 		errCounter:     metricnoop.Int64Counter{},
 		latencyHist:    metricnoop.Float64Histogram{},
-		indexName:      t.Name(),
 		dimension:      3,
 	}
 
@@ -125,7 +125,7 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.NoError(t, im.Upsert(t.Context()))
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 	})
 
@@ -137,7 +137,7 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.NoError(t, im.Delete(t.Context()))
 
 		obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 	})
 
@@ -158,74 +158,54 @@ func TestIndexManager_ObservesIndexName(T *testing.T) {
 		must.Error(t, err)
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.IndexNameKey: im.indexName,
+			keys.IndexNameKey: t.Name(),
 		})
 		must.SliceLen(t, 1, op.Errors)
 	})
 }
 
-func TestIndexManager_Query_RejectsNonStringFilter(T *testing.T) {
-	T.Parallel()
-
-	T.Run("non-string filter is rejected rather than silently ignored", func(t *testing.T) {
-		t.Parallel()
-
-		im, _ := newRecordingIndex(t)
-
-		// A structured filter (e.g. one meant for the qdrant provider) must not be
-		// silently dropped — dropping a tenant-scoping filter could leak rows across
-		// tenants. It must fail loudly before any SQL is built or executed.
-		_, err := im.Query(t.Context(), vectorsearch.QueryRequest{
-			Embedding: []float32{1, 0, 0},
-			TopK:      1,
-			Filter:    map[string]any{"tenant": "acme"},
-		})
-		must.ErrorIs(t, err, ErrInvalidFilter)
-	})
-}
-
-func TestNewIndex(T *testing.T) {
+func TestNewIndexManager(T *testing.T) {
 	T.Parallel()
 
 	T.Run("nil config", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), nil, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), nil, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, vectorsearch.ErrNilConfig)
 	})
 
 	T.Run("nil database", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, nil, "idx", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, nil, "idx", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, vectorsearch.ErrNilDatabaseClient)
 	})
 
 	T.Run("invalid dimension", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 0, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 0, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
 	})
 
 	T.Run("invalid metric", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: "weird"}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: "weird"}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
 		must.Error(t, err)
 	})
 
 	T.Run("invalid index name", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "no-dashes", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "no-dashes", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, ErrInvalidIdentifier)
 	})
 
 	T.Run("invalid metadata column", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine, MetadataColumn: "weird-col"}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine, MetadataColumn: "weird-col"}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker())
 		must.ErrorIs(t, err, ErrInvalidIdentifier)
 	})
 
@@ -236,7 +216,7 @@ func TestNewIndex(T *testing.T) {
 			"pgvector_index_upserts": {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
 		})
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 1, mp.NewInt64CounterCalls())
 	})
@@ -249,7 +229,7 @@ func TestNewIndex(T *testing.T) {
 			"pgvector_index_deletes": {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
 		})
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 2, mp.NewInt64CounterCalls())
 	})
@@ -263,7 +243,7 @@ func TestNewIndex(T *testing.T) {
 			"pgvector_index_wipes":   {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
 		})
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 3, mp.NewInt64CounterCalls())
 	})
@@ -278,7 +258,7 @@ func TestNewIndex(T *testing.T) {
 			"pgvector_index_queries": {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
 		})
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 4, mp.NewInt64CounterCalls())
 	})
@@ -294,7 +274,7 @@ func TestNewIndex(T *testing.T) {
 			"pgvector_index_errors":  {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
 		})
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 5, mp.NewInt64CounterCalls())
 	})
@@ -311,7 +291,7 @@ func TestNewIndex(T *testing.T) {
 			},
 		}
 
-		_, err := NewIndex[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+		_, err := NewIndexManager[doc](t.Context(), &Config{Dimension: 3, Metric: vectorsearch.DistanceCosine}, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
 		must.Error(t, err)
 		test.SliceLen(t, 5, mp.NewInt64CounterCalls())
 		test.SliceLen(t, 1, mp.NewFloat64HistogramCalls())
@@ -511,6 +491,12 @@ func TestValidateWithContext(T *testing.T) {
 		must.NoError(t, err)
 	})
 
+	T.Run("metric left to its default", func(t *testing.T) {
+		t.Parallel()
+		cfg := &Config{Dimension: 3}
+		must.NoError(t, cfg.ValidateWithContext(t.Context()))
+	})
+
 	T.Run("missing dimension", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{Metric: vectorsearch.DistanceCosine}
@@ -526,12 +512,63 @@ func TestValidateWithContext(T *testing.T) {
 	})
 }
 
+func TestConfig_WithDefaults(T *testing.T) {
+	T.Parallel()
+
+	T.Run("fills in what is unset", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}.WithDefaults()
+
+		test.EqOp(t, DefaultMetadataColumn, cfg.MetadataColumn)
+		test.EqOp(t, DefaultMetric, cfg.Metric)
+		test.EqOp(t, 3, cfg.Dimension)
+	})
+
+	T.Run("keeps what is set", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3, MetadataColumn: "payload", Metric: vectorsearch.DistanceEuclidean}
+
+		test.EqOp(t, cfg, cfg.WithDefaults())
+	})
+
+	T.Run("leaves the receiver alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := Config{Dimension: 3}
+		_ = cfg.WithDefaults()
+
+		test.EqOp(t, Config{Dimension: 3}, cfg)
+	})
+}
+
+func TestNewIndexManager_LeavesTheConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	// The constructor gets as far as building its instruments, which is after
+	// it has resolved the defaults it needs.
+	mp := newCounterProviderMock(t, map[string]counterResult{
+		"pgvector_index_upserts": {counter: metricnoop.Int64Counter{}, err: errors.New("forced error")},
+	})
+
+	cfg := &Config{Dimension: 3}
+
+	_, err := NewIndexManager[doc](t.Context(), cfg, &testDBClient{}, "idx", cbnoop.NewCircuitBreaker(), WithMetricsProvider(mp))
+	must.Error(t, err)
+
+	test.EqOp(t, Config{Dimension: 3}, *cfg)
+}
+
 func TestPgvectorIndex_Container(T *testing.T) {
 	T.Parallel()
 
 	// One container for every subtest below; they isolate themselves by index name.
 	pgtest.Run(T, func(_ context.Context, pg *pgtest.Instance) {
 		client := &testDBClient{db: pg.DB}
+
+		runFilterTests(T, client)
+		runSchemaTests(T, client)
 
 		T.Run("Upsert and Query roundtrip", func(t *testing.T) {
 			t.Parallel()
@@ -607,7 +644,7 @@ func TestPgvectorIndex_Container(T *testing.T) {
 			results, err := idx.Query(ctx, vectorsearch.QueryRequest{
 				Embedding: []float32{1, 0, 0},
 				TopK:      10,
-				Filter:    "metadata->>'kind' = 'doc'",
+				Filter:    searchfilter.Eq("kind", "doc"),
 			})
 			must.NoError(t, err)
 			must.SliceLen(t, 1, results)
@@ -675,7 +712,7 @@ func TestPgvectorIndex_Container(T *testing.T) {
 			test.SliceEmpty(t, results)
 		})
 
-		T.Run("NewIndex is idempotent for the same index", func(t *testing.T) {
+		T.Run("NewIndexManager is idempotent for the same index", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			name := "idem_" + identifiers.New()

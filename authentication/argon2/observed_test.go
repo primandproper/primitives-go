@@ -3,11 +3,8 @@ package argon2
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
 
-	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 )
 
@@ -17,15 +14,14 @@ const (
 	observedArgon2HashedExamplePassword = `$argon2id$v=19$m=65536,t=1,p=2$C+YWiNi21e94acF3ip8UGA$Ru6oL96HZSP7cVcfAbRwOuK9+vwBo/BLhCzOrGrMH0M`
 )
 
-// newRecordingAuthenticator builds an Argon2Authenticator with a RecordingObserver
-// swapped in, so a test can both drive a method and assert that it opened and ended
-// an operation.
-func newRecordingAuthenticator(t *testing.T) (*Argon2Authenticator, *observability.RecordingObserver) {
+// newRecordingAuthenticator builds an Authenticator at the default cost with a
+// RecordingObserver swapped in, so a test can both drive a method and assert that
+// it opened and ended an operation.
+func newRecordingAuthenticator(t *testing.T) (*Authenticator, *observability.RecordingObserver) {
 	t.Helper()
 
-	a := &Argon2Authenticator{
-		o11y: observability.NewObserver(serviceName, loggingnoop.NewLogger(), tracingnoop.NewTracerProvider()),
-	}
+	a, err := NewAuthenticator(&Config{})
+	must.NoError(t, err)
 
 	obs := observability.NewRecordingObserver()
 	a.o11y = obs
@@ -33,19 +29,7 @@ func newRecordingAuthenticator(t *testing.T) (*Argon2Authenticator, *observabili
 	return a, obs
 }
 
-func TestArgonParams_parallelism(T *testing.T) {
-	T.Parallel()
-
-	T.Run("is clamped to a valid non-zero range", func(t *testing.T) {
-		t.Parallel()
-
-		// argon2 panics when the parallelism degree narrows to 0, which happens
-		// when runtime.NumCPU() exceeds 255 and is cast straight to uint8.
-		test.Between(t, uint8(minParallelism), argonParams.Parallelism, uint8(maxParallelism))
-	})
-}
-
-func TestArgon2Authenticator_HashPassword_observed(T *testing.T) {
+func TestAuthenticator_HashPassword_observed(T *testing.T) {
 	T.Parallel()
 
 	T.Run("standard", func(t *testing.T) {
@@ -58,10 +42,10 @@ func TestArgon2Authenticator_HashPassword_observed(T *testing.T) {
 		must.NotEq(t, "", actual)
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			"argon2.memory":      argonParams.Memory,
-			"argon2.iterations":  argonParams.Iterations,
-			"argon2.parallelism": argonParams.Parallelism,
-			"argon2.key_length":  argonParams.KeyLength,
+			"argon2.memory":      uint32(65536),
+			"argon2.iterations":  uint32(3),
+			"argon2.parallelism": uint8(4),
+			"argon2.key_length":  uint32(32),
 		})
 
 		must.SliceLen(t, 1, obs.Operations)
@@ -69,10 +53,10 @@ func TestArgon2Authenticator_HashPassword_observed(T *testing.T) {
 	})
 }
 
-func TestArgon2Authenticator_PasswordMatches_observed(T *testing.T) {
+func TestAuthenticator_PasswordMatches_observed(T *testing.T) {
 	T.Parallel()
 
-	T.Run("standard", func(t *testing.T) {
+	T.Run("records the stored hash's cost, not the configured one", func(t *testing.T) {
 		t.Parallel()
 
 		a, obs := newRecordingAuthenticator(t)
@@ -82,10 +66,10 @@ func TestArgon2Authenticator_PasswordMatches_observed(T *testing.T) {
 		must.True(t, matches)
 
 		op := obs.ObservedOperationWithData(t, map[string]any{
-			"argon2.memory":      argonParams.Memory,
-			"argon2.iterations":  argonParams.Iterations,
-			"argon2.parallelism": argonParams.Parallelism,
-			"argon2.key_length":  argonParams.KeyLength,
+			"argon2.memory":      uint32(65536),
+			"argon2.iterations":  uint32(1),
+			"argon2.parallelism": uint8(2),
+			"argon2.key_length":  uint32(32),
 		})
 
 		must.SliceLen(t, 1, obs.Operations)
@@ -101,12 +85,7 @@ func TestArgon2Authenticator_PasswordMatches_observed(T *testing.T) {
 		must.Error(t, err)
 		must.False(t, matches)
 
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			"argon2.memory":      argonParams.Memory,
-			"argon2.iterations":  argonParams.Iterations,
-			"argon2.parallelism": argonParams.Parallelism,
-			"argon2.key_length":  argonParams.KeyLength,
-		})
+		op := obs.ObservedOperationWithData(t, map[string]any{})
 
 		must.SliceLen(t, 1, obs.Operations)
 		must.True(t, op.Ended)

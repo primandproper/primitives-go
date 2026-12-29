@@ -3,9 +3,10 @@ package postmark
 import (
 	"testing"
 
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	cbnoop "github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -113,5 +114,27 @@ func TestWithMetricsProvider(T *testing.T) {
 
 		must.NotNil(t, o)
 		test.Nil(t, o.metricsProvider)
+	})
+}
+
+func TestWithCircuitBreaker(T *testing.T) {
+	T.Parallel()
+
+	T.Run("sets the circuit breaker", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithCircuitBreaker(cbnoop.NewCircuitBreaker())})
+
+		must.NotNil(t, o)
+		test.NotNil(t, o.circuitBreaker)
+	})
+
+	T.Run("last option wins", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{WithCircuitBreaker(cbnoop.NewCircuitBreaker()), WithCircuitBreaker(nil)})
+
+		must.NotNil(t, o)
+		test.Nil(t, o.circuitBreaker)
 	})
 }

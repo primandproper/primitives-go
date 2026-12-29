@@ -4,6 +4,32 @@ Package kubernetes sources secrets from the Kubernetes Secrets API.
 It talks to the API server in-process through client-go. It does not shell out
 to the kubectl binary, and does not require one to be installed — which is what
 the package was called until v9, and why it was renamed.
+
+# Bringing your own client
+
+SecretGetter is written in this module's types, not Kubernetes', so a client-go
+release cannot change this package's API. A caller that already holds a
+configured kubernetes.Interface forwards to it, keeping the not-found mapping:
+
+	// typedcorev1 is k8s.io/client-go/kubernetes/typed/core/v1.
+	type secretGetter struct{ c typedcorev1.SecretInterface }
+
+	func (s secretGetter) GetSecret(ctx context.Context, name string) (map[string][]byte, error) {
+		secret, err := s.c.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil, errors.Join(secrets.ErrSecretNotFound, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return secret.Data, nil
+	}
+
+	source, err := kubernetes.NewSecretSource(ctx, cfg,
+		secretGetter{c: clientset.CoreV1().Secrets(cfg.Namespace)})
+
+The client passed in decides the namespace: Config.Namespace is still required,
+but only the client this package builds for itself is bound to it.
 */
 package kubernetes
 
@@ -12,15 +38,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/secrets"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sclient "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -28,9 +51,18 @@ import (
 
 const name = "kubernetes_secret_source"
 
-// SecretGetter abstracts the Kubernetes Secrets API for testability.
+// SecretGetter reads one Kubernetes Secret, in this module's terms rather than
+// Kubernetes', so a client-go release cannot change this package's API.
+// NewSecretSource builds one over client-go when it is given none; a caller
+// holding a configured client of its own satisfies it with a few lines, as the
+// package doc shows.
+//
+// GetSecret returns the decoded data of the named Secret, by key. A Secret that
+// does not exist is reported as an error that errors.Is
+// secrets.ErrSecretNotFound; every other error is returned as the API server
+// reported it. A key absent from the map is the SecretSource's to report.
 type SecretGetter interface {
-	Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Secret, error)
+	GetSecret(ctx context.Context, name string) (map[string][]byte, error)
 }
 
 // SecretSource reads secrets from the Kubernetes Secrets API. It is exported,
@@ -103,7 +135,7 @@ func NewSecretSource(ctx context.Context, cfg *Config, client SecretGetter, opts
 		lookupCounter: lookupCounter,
 		errorCounter:  errorCounter,
 		latencyHist:   latencyHist,
-		client:        clientset.CoreV1().Secrets(cfg.Namespace),
+		client:        &sdkClient{api: clientset.CoreV1().Secrets(cfg.Namespace)},
 	}, nil
 }
 
@@ -122,26 +154,18 @@ func (k *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 	// Only the identifiers are observed here; secret values are never attached.
 	op.Set(keys.SecretNameKey, secretName).Set(keys.SecretEntryKey, key)
 
-	secret, err := k.client.Get(ctx, secretName, metav1.GetOptions{})
+	// A missing secret arrives already carrying secrets.ErrSecretNotFound: that
+	// is SecretGetter's contract, and sdkClient is where the API server's
+	// not-found is translated into it.
+	secret, err := k.client.GetSecret(ctx, secretName)
 	if err != nil {
 		k.errorCounter.Add(ctx, 1)
-
-		// Mapped, not passed through: secrets.ErrSecretNotFound exists so a
-		// caller can tell "no such secret" from "could not reach the provider"
-		// without knowing which provider it got.
-		if apierrors.IsNotFound(err) {
-			return "", op.Error(
-				errors.Join(secrets.ErrSecretNotFound, err),
-				"getting kubernetes secret %q", secretName,
-			)
-		}
-
 		return "", op.Error(err, "getting kubernetes secret %q", secretName)
 	}
 
 	// A missing key inside an existing secret is the same answer as a missing
 	// secret, as far as a caller asking for "secret-name/key" is concerned.
-	data, ok := secret.Data[key]
+	data, ok := secret[key]
 	if !ok {
 		k.errorCounter.Add(ctx, 1)
 		return "", op.Error(
@@ -157,6 +181,11 @@ func (k *SecretSource) GetSecret(ctx context.Context, name string) (string, erro
 
 func (k *SecretSource) Close() error {
 	return nil
+}
+
+// Shutdown is Close under the name a do container calls.
+func (k *SecretSource) Shutdown(context.Context) error {
+	return k.Close()
 }
 
 // resolveName splits a name in the form "secret-name/key" into its components.

@@ -3,7 +3,7 @@
 package noop
 
 import (
-	"github.com/primandproper/primitives-go/v2/eventcapture"
+	"github.com/primandproper/primitives-go/v3/eventcapture"
 )
 
 var _ eventcapture.Sink = (*Sink)(nil)

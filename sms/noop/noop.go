@@ -20,7 +20,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/sms"
+	"github.com/primandproper/primitives-go/v3/sms"
 )
 
 var _ sms.Sender = (*Sender)(nil)

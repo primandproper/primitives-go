@@ -1,7 +1,7 @@
 package idempotency
 
 import (
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Sentinels. errors/http and errors/grpc map these onto status codes, so those
@@ -41,6 +41,11 @@ var (
 	// ErrNilFunc indicates Do was called with no work to run. It wraps
 	// errors.ErrNilInputParameter, so a caller may check either.
 	ErrNilFunc = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil idempotency func")
+	// ErrNilPrincipalExtractor indicates a transport adapter was built with a
+	// nil principal extractor. Sharing one key space between all callers has to
+	// be asked for by name, with NoPrincipal. It wraps
+	// errors.ErrNilInputParameter, so a caller may check either.
+	ErrNilPrincipalExtractor = platformerrors.Wrap(platformerrors.ErrNilInputParameter, "nil idempotency principal extractor")
 	// ErrInvalidTTL indicates a non-positive TTL was configured.
 	ErrInvalidTTL = platformerrors.New("invalid idempotency TTL")
 	// ErrRecordableTypeMismatch indicates WithRecordable was given a predicate

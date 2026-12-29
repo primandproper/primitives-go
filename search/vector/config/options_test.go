@@ -3,11 +3,14 @@ package vectorsearchcfg
 import (
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	loggingnoop "github.com/primandproper/primitives-go/v2/observability/logging/noop"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	loggingnoop "github.com/primandproper/primitives-go/v3/observability/logging/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/search/vector/pgvector"
 
 	"github.com/shoenig/test"
 )
@@ -19,8 +22,8 @@ func TestOptions(T *testing.T) {
 		t.Parallel()
 
 		var logger logging.Logger = loggingnoop.NewLogger()
-		tracerProvider := tracingnoop.NewTracerProvider()
-		metricsProvider := metricsnoop.NewMetricsProvider()
+		var tracerProvider tracing.Provider = tracingnoop.NewTracerProvider()
+		var metricsProvider metrics.Provider = metricsnoop.NewMetricsProvider()
 
 		o := newOptions([]Option{
 			WithLogger(logger),
@@ -31,6 +34,17 @@ func TestOptions(T *testing.T) {
 		test.Eq(t, logger, o.logger)
 		test.Eq(t, tracerProvider, o.tracerProvider)
 		test.Eq(t, metricsProvider, o.metricsProvider)
+	})
+
+	T.Run("WithPgvectorOptions accumulates", func(t *testing.T) {
+		t.Parallel()
+
+		o := newOptions([]Option{
+			WithPgvectorOptions(pgvector.WithCreateSchema()),
+			WithPgvectorOptions(pgvector.WithLogger(nil)),
+		})
+
+		test.SliceLen(t, 2, o.pgvector)
 	})
 
 	T.Run("nil options are ignored", func(t *testing.T) {

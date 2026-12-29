@@ -2,10 +2,9 @@
 Package migrate provides the platform's standard database.Migrator: embedded
 SQL migrations with the operational discipline consumers otherwise hand-roll —
 an instance-based provider (no global goose state, so parallel tests never
-race), and on Postgres a session advisory lock that serializes concurrently
-booting replicas, with probe timeouts tightened so a waiting replica notices
-the winner promptly instead of goose's leisurely default. Lock and unlock
-timeouts are configurable via WithLockTimeout and WithUnlockTimeout.
+race), and on Postgres and MySQL a lock that serializes concurrently booting
+replicas, with probe timeouts tightened so a waiting replica notices the winner
+promptly instead of goose's leisurely default. Lock and unlock timeouts are configurable via WithLockTimeout and WithUnlockTimeout.
 
 # Writing a migration
 
@@ -36,7 +35,11 @@ a file on disk already uses fails New rather than the first Migrate.
 
 # Locking
 
-The advisory lock ID is derived from a caller-supplied lock key: deployments
+Postgres takes a session advisory lock, which leaves nothing behind in the
+database. MySQL takes goose's table lock, described below. SQLite, with its
+single writer, takes none. WithoutLock turns the lock off for either.
+
+The lock ID is derived from a caller-supplied lock key: deployments
 sharing a database serialize on the same key, while schema-isolated parallel
 tests pass distinct keys (their schema name) and migrate concurrently instead
 of queueing on a global ID.
@@ -55,6 +58,28 @@ schema-isolated tests queue on one global ID and their parallelism is only
 apparent. testutils/containers/pgtest's Instance.Schema is the harness this
 exists for. Databases cloned from a template need none of it: advisory locks are
 per-database, and the migration ran once into the template.
+
+# The MySQL lock table
+
+MySQL's lock is a row in a table named goose_lock, which goose creates in your
+database beside the goose_db_version table it already keeps there. The table
+stays after the run, so expect to see it in schema dumps and diffs. No migration
+of yours should create or drop it.
+
+It is a lease with a heartbeat. The holder takes the lock for 30 seconds and
+renews it every 5 for as long as its migrations run. If the holder dies, nothing
+releases the row, and a waiting replica takes over once the lease expires, up to
+30 seconds later. The default lock timeout outlasts that; keep it so if you
+lower it with WithLockTimeout.
+
+The lock asks three things of the connection that the migrations alone do not:
+
+  - At least two open connections, because goose holds one for the run and the
+    lock uses others. Migrate rejects a pool capped at one.
+  - parseTime=true in the DSN, which database/config always sets. Migrate
+    rejects a connection without it.
+  - The same session time zone on every replica, because the lease is written
+    and compared in the session's local time.
 
 Wire it through database/config by passing the Migrator to NewDatabase with
 RunMigrations enabled, or call Migrate directly with any *sql.DB.

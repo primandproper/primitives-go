@@ -6,7 +6,7 @@ import (
 	"iter"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 // ErrSigningUnsupported is returned by URLSigner.SignedURL when the storage behind it cannot mint
@@ -32,6 +32,7 @@ type (
 	RangeReader interface {
 		// OpenRange returns a reader over length bytes of the object at path, starting at offset.
 		// A negative length reads to the end of the object. The caller must close the reader.
+		// A missing object is ErrNotFound.
 		OpenRange(ctx context.Context, path string, offset, length int64) (io.ReadCloser, error)
 	}
 
@@ -47,7 +48,8 @@ type (
 		SignedURL(ctx context.Context, path string, opts *SignedURLOptions) (string, error)
 	}
 
-	// Attributer can fetch an object's stored metadata.
+	// Attributer can fetch an object's stored metadata. A missing object is
+	// ErrNotFound.
 	Attributer interface {
 		Attributes(ctx context.Context, path string) (*Attributes, error)
 	}
@@ -90,12 +92,13 @@ type (
 
 	// Attributes describes a stored object.
 	Attributes struct {
-		_            struct{} `json:"-"`
-		ModTime      time.Time
-		ContentType  string
-		CacheControl string
-		ETag         string
-		Size         int64
+		_                  struct{} `json:"-"`
+		ModTime            time.Time
+		ContentType        string
+		CacheControl       string
+		ContentDisposition string
+		ETag               string
+		Size               int64
 	}
 
 	// ObjectInfo describes a single entry returned by Lister.List.

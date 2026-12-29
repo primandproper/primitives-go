@@ -14,7 +14,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/analytics"
+	"github.com/primandproper/primitives-go/v3/analytics"
 )
 
 var _ analytics.EventReporter = (*EventReporter)(nil)
@@ -25,6 +25,11 @@ type EventReporter struct{}
 // NewEventReporter returns a new no-op EventReporter.
 func NewEventReporter() *EventReporter {
 	return &EventReporter{}
+}
+
+// Shutdown does nothing.
+func (c *EventReporter) Shutdown(context.Context) error {
+	return nil
 }
 
 // Close does nothing.

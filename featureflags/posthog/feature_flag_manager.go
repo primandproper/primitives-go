@@ -1,16 +1,19 @@
 package posthog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/featureflags"
-	"github.com/primandproper/primitives-go/v2/featureflags/internal/openfeatureflags"
-	"github.com/primandproper/primitives-go/v2/identifiers"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingcfg "github.com/primandproper/primitives-go/v3/circuitbreaking/config"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/featureflags"
+	"github.com/primandproper/primitives-go/v3/featureflags/internal/openfeatureflags"
+	"github.com/primandproper/primitives-go/v3/identifiers"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	openfeatureposthog "github.com/dhaus67/openfeature-posthog-go"
 	"github.com/open-feature/go-sdk/openfeature"
@@ -25,6 +28,9 @@ const (
 var (
 	ErrNilConfig          = platformerrors.New("missing posthog config")
 	ErrMissingCredentials = platformerrors.New("missing PostHog credentials")
+	// ErrInvalidPollInterval is returned for a WithPollInterval that is zero or
+	// negative.
+	ErrInvalidPollInterval = platformerrors.New("PostHog poll interval must be positive")
 )
 
 var _ featureflags.FeatureFlagManager = (*FeatureFlagManager)(nil)
@@ -41,6 +47,7 @@ type (
 		// this type still presents the whole featureflags.FeatureFlagManager
 		// surface.
 		openfeatureflags.Evaluator
+		closing teardown.Once
 	}
 )
 
@@ -60,6 +67,9 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	}
 
 	o := newOptions(opts)
+	if o.pollInterval != nil && *o.pollInterval <= 0 {
+		return nil, platformerrors.Wrapf(ErrInvalidPollInterval, "got %s", *o.pollInterval)
+	}
 
 	// Built before anything that can fail: the teardown paths below log, and an
 	// absent logger must log nowhere rather than panic on the one path that
@@ -97,17 +107,23 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 	// the domain (and thus the provider/client) out from under an existing one.
 	domain := fmt.Sprintf("%s_%s", clientDomain, identifiers.New())
 
+	// A setting left unset stays at its zero value, which the SDK replaces with
+	// its own default.
 	phc := posthog.Config{
-		PersonalApiKey: cfg.PersonalAPIKey,
+		PersonalApiKey: cfg.PersonalAPIKey.Reveal(),
 		Endpoint:       cfg.Endpoint,
 	}
 
-	for _, modifier := range o.configModifiers {
-		modifier(&phc)
+	if o.pollInterval != nil {
+		phc.DefaultFeatureFlagsPollingInterval = *o.pollInterval
+	}
+
+	if o.sdkConfigObserver != nil {
+		o.sdkConfigObserver(phc)
 	}
 
 	client, err := posthog.NewWithConfig(
-		cfg.ProjectAPIKey,
+		cfg.ProjectAPIKey.Reveal(),
 		phc,
 	)
 	if err != nil {
@@ -128,7 +144,7 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 		posthogClient:   client,
 		O11y:            o11y,
 		Client:          ofClient,
-		CircuitBreaker:  circuitBreaker,
+		CircuitBreaker:  circuitbreakingcfg.EnsureCircuitBreaker(circuitBreaker, circuitbreakingcfg.WithLogger(o.logger)),
 		Domain:          domain,
 		EvalCounter:     evalCounter,
 		ErrorCounter:    errorCounter,
@@ -149,6 +165,20 @@ func NewFeatureFlagManager(cfg *Config, circuitBreaker circuitbreaking.CircuitBr
 // registration with the no-op provider releases the client; the (small,
 // clientless) map entry itself is not removable and is left behind.
 func (f *FeatureFlagManager) Close() error {
+	return f.Shutdown(context.Background())
+}
+
+// Shutdown does what Close does, and returns when that finishes or when ctx is
+// done, whichever is first. An error matching ctx's means the client was still
+// flushing.
+//
+// Close and Shutdown share one release: whichever is called first performs it,
+// and both report how it went.
+func (f *FeatureFlagManager) Shutdown(ctx context.Context) error {
+	return f.closing.Do(ctx, f.release)
+}
+
+func (f *FeatureFlagManager) release() error {
 	var errs []error
 
 	if err := f.Detach(); err != nil {

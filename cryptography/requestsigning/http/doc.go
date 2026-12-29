@@ -12,7 +12,8 @@ directions.
 		return err
 	}
 
-	verifier, err := requestsigning.NewVerifier(keys)
+	verifier, err := requestsigning.NewVerifier(keys,
+		requestsigning.WithPublicHosts("api.example.com"))
 	if err != nil {
 		return err
 	}
@@ -38,6 +39,22 @@ connection, or decoded and re-encoded before acting, would be acting on
 something other than what the signature covered — which is the single most
 common way a correct scheme is deployed incorrectly.
 
+# What is verified
+
+The verifier decides, and requestsigning.NewVerifier's default is v2: the
+method, host, path and query as well as the body. An endpoint that receives
+webhooks signed over the body alone builds its verifier with
+requestsigning.WithScheme(requestsigning.SchemeV1).
+
+Name the service's own hosts with requestsigning.WithPublicHosts, as above.
+Behind a proxy it is required for the host to be checked against the right name,
+and anywhere it is what stops a request signed for another service that shares
+the key from being replayed here.
+
+Middleware that rewrites a request's method or Host has to run after this one.
+Rewriting its URL does no harm, since the path and query come from the request
+line.
+
 # The body cap
 
 Verification requires buffering, and an unauthenticated caller chooses how much.
@@ -54,7 +71,7 @@ The middleware holds a requestsigning.Verifier, not a keyring, so a scheme this
 platform did not design — a proof in another header, in another format — is an
 implementation of that interface rather than a second copy of this middleware.
 Construct one and pass it here; the verifier locates its own proof on the
-request, so nothing in this package is specific to v1.
+request, so nothing in this package is specific to one scheme.
 
 What this package does supply, whatever the scheme, is the bound: the body is
 read once and capped here, and the verifier is handed a request whose GetBody

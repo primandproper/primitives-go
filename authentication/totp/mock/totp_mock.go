@@ -7,7 +7,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/authentication/totp"
+	"github.com/primandproper/primitives-go/v3/authentication/totp"
 )
 
 // Ensure, that VerifierMock does implement totp.Verifier.
@@ -20,7 +20,7 @@ var _ totp.Verifier = &VerifierMock{}
 //
 //		// make and configure a mocked totp.Verifier
 //		mockedVerifier := &VerifierMock{
-//			VerifyFunc: func(ctx context.Context, secret string, code string) error {
+//			VerifyFunc: func(ctx context.Context, secret string, code string) (totp.Step, error) {
 //				panic("mock out the Verify method")
 //			},
 //		}
@@ -31,7 +31,7 @@ var _ totp.Verifier = &VerifierMock{}
 //	}
 type VerifierMock struct {
 	// VerifyFunc mocks the Verify method.
-	VerifyFunc func(ctx context.Context, secret string, code string) error
+	VerifyFunc func(ctx context.Context, secret string, code string) (totp.Step, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -49,7 +49,7 @@ type VerifierMock struct {
 }
 
 // Verify calls VerifyFunc.
-func (mock *VerifierMock) Verify(ctx context.Context, secret string, code string) error {
+func (mock *VerifierMock) Verify(ctx context.Context, secret string, code string) (totp.Step, error) {
 	if mock.VerifyFunc == nil {
 		panic("VerifierMock.VerifyFunc: method is nil but Verifier.Verify was just called")
 	}

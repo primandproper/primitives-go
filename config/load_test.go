@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -222,34 +223,96 @@ func TestLoadFromYAMLFile(t *testing.T) {
 	})
 }
 
-// dotEnvConfig uses env keys unique to the dotenv test. godotenv.Load mutates
-// the real process environment (not a test-scoped copy), so distinct keys keep
-// it from leaking into the other tests when they run in a shuffled order.
+// dotEnvConfig uses env keys no other test sets, so the parallel tests below see
+// only what their own files hold.
 type dotEnvConfig struct {
 	Name string `env:"DOTENV_NAME"`
 	Port int    `env:"DOTENV_PORT" envDefault:"8080"`
 }
 
-//nolint:paralleltest // godotenv.Load mutates the process environment; must run serially.
+func writeDotEnvFile(t *testing.T, contents string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), ".env")
+	must.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+
+	return path
+}
+
 func TestLoadFromDotEnvFile(t *testing.T) {
-	t.Cleanup(func() {
-		os.Unsetenv("DOTENV_NAME")
-		os.Unsetenv("DOTENV_PORT")
+	t.Parallel()
+
+	t.Run("leaves the process environment alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := LoadFromDotEnvFile[dotEnvConfig](writeDotEnvFile(t, "DOTENV_NAME=fromdotenv\nDOTENV_PORT=1234\n"))
+		must.NoError(t, err)
+		test.EqOp(t, "fromdotenv", cfg.Name)
+		test.EqOp(t, 1234, cfg.Port)
+
+		for _, key := range []string{"DOTENV_NAME", "DOTENV_PORT"} {
+			_, set := os.LookupEnv(key)
+			test.False(t, set, test.Sprintf("%s reached the process environment", key))
+		}
 	})
 
-	dir := t.TempDir()
-	path := filepath.Join(dir, ".env")
-	must.NoError(t, os.WriteFile(path, []byte("DOTENV_NAME=fromdotenv\nDOTENV_PORT=1234\n"), 0o600))
+	t.Run("applies options and defaults", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := LoadFromDotEnvFile[dotEnvConfig](writeDotEnvFile(t, "APP_DOTENV_NAME=prefixed\n"), WithPrefix("APP_"))
+		must.NoError(t, err)
+		test.EqOp(t, "prefixed", cfg.Name)
+		test.EqOp(t, 8080, cfg.Port)
+	})
+
+	t.Run("reports a value the field cannot hold", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := LoadFromDotEnvFile[dotEnvConfig](writeDotEnvFile(t, "DOTENV_PORT=not-an-int\n"))
+		test.Error(t, err)
+		test.Nil(t, cfg)
+	})
+
+	for i := range 2 {
+		t.Run(fmt.Sprintf("concurrent load %d sees only its own file", i), func(t *testing.T) {
+			t.Parallel()
+
+			// Each file leaves out the key the other one sets.
+			contents, want := "DOTENV_NAME=first\n", dotEnvConfig{Name: "first", Port: 8080}
+			if i == 1 {
+				contents, want = "DOTENV_PORT=2222\n", dotEnvConfig{Port: 2222}
+			}
+
+			path := writeDotEnvFile(t, contents)
+			for range 50 {
+				cfg, err := LoadFromDotEnvFile[dotEnvConfig](path)
+				must.NoError(t, err)
+				must.EqOp(t, want, *cfg)
+			}
+		})
+	}
+}
+
+// TestLoadFromDotEnvFile_RealEnvironmentWins uses t.Setenv and therefore runs
+// serially.
+func TestLoadFromDotEnvFile_RealEnvironmentWins(t *testing.T) {
+	path := writeDotEnvFile(t, "DOTENV_NAME=fromdotenv\nDOTENV_PORT=1234\n")
+
+	t.Setenv("DOTENV_NAME", "fromenv")
 
 	cfg, err := LoadFromDotEnvFile[dotEnvConfig](path)
 	must.NoError(t, err)
-	test.EqOp(t, "fromdotenv", cfg.Name)
+	test.EqOp(t, "fromenv", cfg.Name)
 	test.EqOp(t, 1234, cfg.Port)
+	test.EqOp(t, "fromenv", os.Getenv("DOTENV_NAME"))
+
+	t.Setenv("DOTENV_NAME", "")
+
+	cfg, err = LoadFromDotEnvFile[dotEnvConfig](path)
+	must.NoError(t, err)
+	test.EqOp(t, "", cfg.Name)
 }
 
-// TestLoadFromDotEnvFile_MissingFile covers the godotenv.Load error branch. A
-// missing file fails before any environment mutation, so this test is
-// parallel-safe.
 func TestLoadFromDotEnvFile_MissingFile(t *testing.T) {
 	t.Parallel()
 

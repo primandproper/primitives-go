@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/shoenig/test"
@@ -102,7 +102,6 @@ func (l *recordingLogger) WithValues(values map[string]any) logging.Logger { ret
 func (l *recordingLogger) Debug(string)                               {}
 func (l *recordingLogger) Warn(string)                                {}
 func (l *recordingLogger) Error(string, error)                        {}
-func (l *recordingLogger) SetRequestIDFunc(logging.RequestIDFunc)     {}
 func (l *recordingLogger) Clone() logging.Logger                      { return l.with(nil) }
 func (l *recordingLogger) WithName(string) logging.Logger             { return l.with(nil) }
 func (l *recordingLogger) WithRequest(*http.Request) logging.Logger   { return l.with(nil) }
@@ -301,6 +300,32 @@ func TestGuard_Count(T *testing.T) {
 		last := lines[len(lines)-1]
 		test.EqOp(t, "thing left the active set before its outcome could be recorded", last.message)
 		test.EqOp(t, "id-9", last.values["things.id"])
+	})
+}
+
+func TestGuard_zeroValue(T *testing.T) {
+	T.Parallel()
+
+	T.Run("returns a readable error and logs nothing", func(t *testing.T) {
+		t.Parallel()
+
+		logger := newRecordingLogger()
+
+		err := (&Guard{}).Count(t.Context(), beginOpWith(t, logger), 0, nil, "abc", "finish", "finishing thing")
+		must.Error(t, err)
+
+		test.EqOp(t, `guarded write of "abc" matched no row`, err.Error())
+		test.SliceEmpty(t, logger.recorded())
+	})
+
+	T.Run("a sentinel with no reason stays matchable and readable", func(t *testing.T) {
+		t.Parallel()
+
+		err := (&Guard{NotFound: errNotFound}).Count(t.Context(), beginOp(t), 0, nil, "abc", "finish", "finishing thing")
+
+		test.ErrorIs(t, err, errNotFound)
+		test.StrContains(t, err.Error(), `guarded write of "abc" matched no row`)
+		test.StrNotContains(t, err.Error(), "%!")
 	})
 }
 

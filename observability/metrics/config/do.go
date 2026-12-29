@@ -3,9 +3,9 @@ package metricscfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/config/injection"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/config/injection"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"github.com/samber/do/v2"
 )
@@ -15,6 +15,10 @@ import (
 // The logger is looked up optionally rather than through do.MustInvoke: a
 // container that registers no logger still gets a metrics provider, which just
 // says nothing about how it was set up.
+//
+// It sets no OpenTelemetry global. observability.RegisterPillars does; a
+// container that registers the pillars one at a time calls
+// observability.InstallGlobals itself.
 func RegisterMetricsProvider(i do.Injector) {
 	do.Provide(i, func(i do.Injector) (metrics.Provider, error) {
 		logger, err := injection.InvokeOptional[logging.Logger](i)

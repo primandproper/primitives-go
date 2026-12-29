@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/embeddings"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	tracingnoop "github.com/primandproper/primitives-go/v2/observability/tracing/noop"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/embeddings"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	tracingnoop "github.com/primandproper/primitives-go/v3/observability/tracing/noop"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -88,7 +89,7 @@ func TestNewEmbedder(T *testing.T) {
 			t.Context(),
 			&Config{
 				APIKey:  "test-key",
-				Timeout: 5 * time.Second,
+				Timeout: config.Duration(5 * time.Second),
 			},
 			WithTracerProvider(tracingnoop.NewTracerProvider()),
 		)

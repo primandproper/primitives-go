@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -101,7 +101,7 @@ func TestConsumerProvider_NewConsumer(T *testing.T) {
 		t.Parallel()
 
 		p := NewConsumerProvider()
-		c, err := p.NewConsumer(context.Background(), "topic", func(_ context.Context, _ []byte) error { return nil })
+		c, err := p.NewConsumer(context.Background(), "topic", func(context.Context, messagequeue.Message) error { return nil })
 		must.NoError(t, err)
 		test.NotNil(t, c)
 	})
@@ -120,7 +120,7 @@ func TestConsumer_Consume(T *testing.T) {
 		c := NewConsumer()
 		go func() {
 			defer close(returned)
-			c.Consume(ctx, make(chan error))
+			test.ErrorIs(t, c.Consume(ctx), context.Canceled)
 		}()
 
 		cancel()
@@ -132,6 +132,24 @@ func TestConsumer_Consume(T *testing.T) {
 		}
 	})
 
+	T.Run("returns once it is closed", func(t *testing.T) {
+		t.Parallel()
+
+		returned := make(chan error, 1)
+
+		c := NewConsumer()
+		go func() { returned <- c.Consume(t.Context()) }()
+
+		must.NoError(t, c.Close(t.Context()))
+
+		select {
+		case err := <-returned:
+			test.ErrorIs(t, err, messagequeue.ErrConsumerClosed)
+		case <-time.After(time.Second):
+			t.Fatal("Consume did not return after Close")
+		}
+	})
+
 	T.Run("blocks while the context is live", func(t *testing.T) {
 		t.Parallel()
 
@@ -140,7 +158,7 @@ func TestConsumer_Consume(T *testing.T) {
 		c := NewConsumer()
 		go func() {
 			defer close(returned)
-			c.Consume(t.Context(), make(chan error))
+			_ = c.Consume(t.Context())
 		}()
 
 		// The messagequeue.Consumer contract is that Consume runs until ctx is

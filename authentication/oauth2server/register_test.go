@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server"
-	"github.com/primandproper/primitives-go/v2/authentication/oauth2server/memory"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server"
+	"github.com/primandproper/primitives-go/v3/authentication/oauth2server/memory"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -45,6 +45,12 @@ func TestRegister(T *testing.T) {
 		test.Eq(t, []string{oauth2server.ResponseTypeCode}, reg.ResponseTypes)
 
 		test.Greater(t, int64(0), reg.ClientIDIssuedAt)
+
+		// What the client is trusted with later rests on this having been
+		// recorded now.
+		stored, err := h.store.GetClient(t.Context(), reg.ClientID)
+		must.NoError(t, err)
+		test.True(t, stored.DynamicallyRegistered)
 
 		// The registration lapses, so the table an anonymous caller writes to
 		// is bounded without anybody having to decide which rows are garbage.

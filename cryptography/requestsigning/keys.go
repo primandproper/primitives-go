@@ -4,8 +4,8 @@ import (
 	"context"
 	stderrors "errors"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/secrets"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/secrets"
 )
 
 // KeySource resolves the keyring a signature is minted or checked under, at the
@@ -66,7 +66,8 @@ var _ KeySource = (*SecretKeySource)(nil)
 // Reading per operation is what makes rotation a secret-store change rather
 // than a deploy, and it is only affordable because secrets.NewCachingSource
 // exists: wrap the provider in one and these reads are answered from memory,
-// with the backend consulted once per TTL. Pair it with secrets.WithRefresh so
+// with the backend consulted once per TTL, or once per negative TTL for a
+// previous key that is absent. Pair it with secrets.WithRefresh so
 // a rotation is noticed on a timer instead of on the next request, and with
 // OnChange if something else in the process must be told.
 //

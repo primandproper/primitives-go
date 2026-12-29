@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -33,6 +33,7 @@ const (
 	opCreateCustomer      = "create_customer"
 	opCreatePaymentIntent = "create_payment_intent"
 	opCreateSubscription  = "create_subscription"
+	opCancelSubscription  = "cancel_subscription"
 	opReportUsage         = "report_usage"
 )
 

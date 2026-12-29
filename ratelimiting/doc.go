@@ -2,15 +2,15 @@
 Package ratelimiting provides a per-key rate limiter interface using the token
 bucket algorithm.
 
-RateLimiter is deliberately narrow: Allow says yes or no for a key, and Close
-releases whatever the implementation held. Implementations live in this package
+RateLimiter is deliberately narrow: Allow rules on a key, and Close releases
+whatever the implementation held. Implementations live in this package
 (in-memory), ratelimiting/redis (shared, sliding window), and ratelimiting/noop.
 Select one from configuration with ratelimiting/config.
 
 # Refusals
 
-Allow expresses a refusal as (false, nil), because the caller is usually
-deciding what to do next rather than propagating a failure. ErrRateLimited
+Allow expresses a refusal as a Decision with a nil error, because the caller is
+usually deciding what to do next rather than propagating a failure. ErrRateLimited
 exists for the callers that have to hand a refusal back as an error instead —
 an http.RoundTripper has nowhere else to put it. errors/http maps that sentinel
 to 429 and errors/grpc to RESOURCE_EXHAUSTED, so a refusal crosses the wire as
@@ -19,13 +19,19 @@ back too: ErrorForCode turns the E116 in a response envelope into this same
 sentinel, which is what lets a typed client hand its caller the value an
 in-process caller would have gotten.
 
-# Retry hints
+# Decisions
 
-RetryHinter is the optional half of the interface: an implementation that can
-say when a refused key will next be allowed implements it, and callers ask
-through RetryAfterFor rather than asserting for it themselves. It is separate
-from RateLimiter because a limiter fronting a third party often cannot answer,
-and an invented Retry-After is worse than none — clients obey it.
+Allow returns a Decision: whether the request may proceed, the limit, how much of
+it is left, when a refused request is worth repeating, and when the whole limit
+is available again. It is computed in one step, so its parts agree with each
+other.
+
+A limiter that cannot answer one of those leaves it zero. One fronting a third
+party often cannot say when to retry, and an invented Retry-After is worse than
+none, because clients obey it.
+
+WithCost charges a request more than one token, for one that costs the service
+more than its neighbors.
 
 # What the in-memory limiter keeps
 
@@ -44,6 +50,9 @@ exactly what the bucket it left behind would have refilled to. Eviction is
 therefore invisible to callers, and Close is not optional — an unclosed limiter
 keeps its sweeper, and itself, alive for the life of the process.
 
+A rate of zero never refills a bucket, so its keys are never idle long enough to
+drop, and only the bound below reclaims them.
+
 The TTL cannot cover one case: a flood of distinct keys inside a single window,
 where nothing has been idle long enough to reclaim. That is what
 DefaultMaxLimiters bounds, evicting the least recently seen — the buckets
@@ -56,10 +65,11 @@ WithMaxLimiters.
 # Guarding a service
 
 The transport adapters are ratelimiting/http (a routing.Middleware answering
-429, with Retry-After) and ratelimiting/grpc (a unary interceptor answering
-RESOURCE_EXHAUSTED, with RetryInfo). Outbound, httpclient.WithRateLimit spends
-from a limiter before each request. All three take the same RateLimiter, so one
-configured limiter can govern a service's inbound and outbound traffic alike.
+429, with Retry-After and the RateLimit-* headers) and ratelimiting/grpc (a unary
+interceptor answering RESOURCE_EXHAUSTED, with RetryInfo and the ratelimit-*
+metadata). Outbound, httpclient.WithRateLimit spends from a limiter before each
+request. All three take the same RateLimiter, so one configured limiter can
+govern a service's inbound and outbound traffic alike.
 
 # Not quota
 

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	cbnoop "github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/email"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/email"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -45,7 +45,7 @@ type (
 func newRecordingEmailer(t *testing.T, cfg *Config, client *http.Client) (*Emailer, *observability.RecordingObserver) {
 	t.Helper()
 
-	c, err := NewSendGridEmailer(cfg, client, cbnoop.NewCircuitBreaker())
+	c, err := NewSendGridEmailer(cfg, client)
 	must.NotNil(t, c)
 	must.NoError(t, err)
 
@@ -59,9 +59,9 @@ func testEmailMessage(t *testing.T) *email.OutboundEmailMessage {
 	t.Helper()
 
 	return &email.OutboundEmailMessage{
-		ToAddress:   t.Name(),
+		ToAddress:   "recipient@example.com",
 		ToName:      t.Name(),
-		FromAddress: t.Name(),
+		FromAddress: "sender@example.com",
 		FromName:    t.Name(),
 		Subject:     t.Name(),
 		HTMLContent: t.Name(),
@@ -74,7 +74,7 @@ func TestNewSendGridEmailer(T *testing.T) {
 	T.Run("standard", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := NewSendGridEmailer(&Config{APIToken: t.Name()}, &http.Client{}, cbnoop.NewCircuitBreaker())
+		client, err := NewSendGridEmailer(&Config{APIToken: config.Secret(t.Name())}, &http.Client{})
 		must.NotNil(t, client)
 		must.NoError(t, err)
 	})
@@ -90,11 +90,11 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailToAddressKey: details.ToAddress,
@@ -112,7 +112,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := &email.OutboundEmailMessage{
@@ -122,8 +122,9 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			FromName:    "Sender Name",
 			Subject:     "the subject line",
 			HTMLContent: "<p>the html body</p>",
+			TextContent: "the text body",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 
 		test.EqOp(t, details.FromName, gotBody.From.Name)
 		test.EqOp(t, details.FromAddress, gotBody.From.Email)
@@ -141,6 +142,10 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			}
 		}
 		test.EqOp(t, details.HTMLContent, html)
+
+		// SendGrid refuses a send whose plain text does not come first.
+		must.SliceLen(t, 2, gotBody.Content)
+		test.Eq(t, sgContent{Type: "text/plain", Value: details.TextContent}, gotBody.Content[0])
 	})
 
 	T.Run("sets Reply-To only when the message names one", func(t *testing.T) {
@@ -153,7 +158,7 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusAccepted)
 		}))
 
-		c, _ := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, _ := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := &email.OutboundEmailMessage{
@@ -164,13 +169,13 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			Subject:        "the subject line",
 			HTMLContent:    "<p>the html body</p>",
 		}
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		must.NotNil(t, gotBody.ReplyTo)
 		test.EqOp(t, "owner@example.com", gotBody.ReplyTo.Email)
 		test.EqOp(t, "Owner", gotBody.ReplyTo.Name)
 
 		details.ReplyToAddress, details.ReplyToName = "", ""
-		must.NoError(t, c.SendEmail(t.Context(), details))
+		must.NoError(t, sendError(c.SendEmail(t.Context(), details)))
 		test.Nil(t, gotBody.ReplyTo)
 	})
 
@@ -183,11 +188,11 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 		client := ts.Client()
 		client.Timeout = time.Millisecond
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, client)
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, client)
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		// Even though the send failed, the values must still have been observed.
 		// This package records failures span-only via observability.PrepareError,
@@ -204,14 +209,17 @@ func TestSendGridEmailer_SendEmail(T *testing.T) {
 			res.WriteHeader(http.StatusInternalServerError)
 		}))
 
-		c, obs := newRecordingEmailer(t, &Config{APIToken: t.Name()}, ts.Client())
+		c, obs := newRecordingEmailer(t, &Config{APIToken: config.Secret(t.Name())}, ts.Client())
 		c.client.BaseURL = ts.URL
 
 		details := testEmailMessage(t)
-		must.Error(t, c.SendEmail(t.Context(), details))
+		must.Error(t, sendError(c.SendEmail(t.Context(), details)))
 
 		obs.ObservedOperationWithData(t, map[string]any{
 			keys.EmailToAddressKey: details.ToAddress,
 		})
 	})
 }
+
+// sendError is the error half of a SendEmail call.
+func sendError(_ *email.Receipt, err error) error { return err }

@@ -1,20 +1,23 @@
 package mailjet
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the Emailer this package constructs. The zero
 // configuration works: an absent logger logs nowhere, an absent tracer
-// provider traces nowhere, and an absent metrics provider records nothing.
+// provider traces nowhere, an absent metrics provider records nothing, and an
+// absent circuit breaker never trips.
 type Option func(*options)
 
 type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	circuitBreaker  circuitbreaking.CircuitBreaker
 }
 
 func newOptions(opts []Option) *options {
@@ -41,4 +44,10 @@ func WithTracerProvider(tracerProvider tracing.Provider) Option {
 // WithMetricsProvider attaches a metrics provider.
 func WithMetricsProvider(metricsProvider metrics.Provider) Option {
 	return func(o *options) { o.metricsProvider = metricsProvider }
+}
+
+// WithCircuitBreaker attaches the breaker every send consults and reports to.
+// Without one, or with a nil one, sends are never refused.
+func WithCircuitBreaker(circuitBreaker circuitbreaking.CircuitBreaker) Option {
+	return func(o *options) { o.circuitBreaker = circuitBreaker }
 }

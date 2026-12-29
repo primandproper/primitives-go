@@ -3,7 +3,6 @@ package ratelimiting
 import (
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/shoenig/test/must"
 )
@@ -38,7 +37,7 @@ func BenchmarkInMemoryRateLimiter_Allow(b *testing.B) {
 		limiter := newLimiter(b)
 
 		for b.Loop() {
-			boolSink, _ = limiter.Allow(ctx, "route:/v1/charges")
+			decisionSink, _ = limiter.Allow(ctx, "route:/v1/charges")
 		}
 	})
 
@@ -56,7 +55,7 @@ func BenchmarkInMemoryRateLimiter_Allow(b *testing.B) {
 			var i int
 			for b.Loop() {
 				i++
-				boolSink, _ = limiter.Allow(ctx, strconv.Itoa(i%keys))
+				decisionSink, _ = limiter.Allow(ctx, strconv.Itoa(i%keys))
 			}
 		})
 	}
@@ -70,7 +69,7 @@ func BenchmarkInMemoryRateLimiter_Allow(b *testing.B) {
 		var i int
 		for b.Loop() {
 			i++
-			boolSink, _ = limiter.Allow(ctx, strconv.Itoa(i))
+			decisionSink, _ = limiter.Allow(ctx, strconv.Itoa(i))
 		}
 	})
 
@@ -121,30 +120,9 @@ func BenchmarkInMemoryRateLimiter_Rejected(b *testing.B) {
 
 	b.Run("Allow", func(b *testing.B) {
 		for b.Loop() {
-			boolSink, _ = limiter.Allow(ctx, "key")
-		}
-	})
-
-	// RetryAfterFor is what a refused caller is told, so it runs once per
-	// rejection and its cost belongs next to the rejection's. It is measured
-	// through the package function rather than the method because that is the
-	// call every caller makes — the interface assertion it performs to find a
-	// RetryHinter is part of what a retry hint costs.
-	b.Run("RetryAfterFor", func(b *testing.B) {
-		for b.Loop() {
-			durationSink, boolSink = RetryAfterFor(ctx, limiter, "key")
-		}
-	})
-
-	// An unknown key reports no hint and returns before touching the bucket.
-	b.Run("RetryAfterFor/unknownKey", func(b *testing.B) {
-		for b.Loop() {
-			durationSink, boolSink = RetryAfterFor(ctx, limiter, "never-seen")
+			decisionSink, _ = limiter.Allow(ctx, "key")
 		}
 	})
 }
 
-var (
-	boolSink     bool
-	durationSink time.Duration
-)
+var decisionSink Decision

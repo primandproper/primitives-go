@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/primandproper/primitives-go/v2/uploads"
-	"github.com/primandproper/primitives-go/v2/uploads/objectstorage"
+	"github.com/primandproper/primitives-go/v3/uploads"
+	"github.com/primandproper/primitives-go/v3/uploads/objectstorage"
 )
 
 func newExampleManager() *objectstorage.Uploader {

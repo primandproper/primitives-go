@@ -3,11 +3,11 @@ package jobs
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/retry"
 )
 
 // SchedulerOption configures a Scheduler.
@@ -101,6 +101,16 @@ func WithPoolMetricsProvider(metricsProvider metrics.Provider) PoolOption {
 	}
 }
 
+// WithPoolOwnedProvider makes the Pool close the ConsumerProvider it was built
+// with once Run has finished with it. It is for a caller that built the provider
+// for this Pool alone and keeps no reference to it, as jobscfg.NewPool does.
+//
+// A provider that also serves other consumers must not be given away like this,
+// and neither must a PoolGroup's.
+func WithPoolOwnedProvider() PoolOption {
+	return func(p *Pool) { p.ownsProvider = true }
+}
+
 // WithPoolRetryPolicy replaces the retry policy built from PoolConfig.Retry.
 // The policy still governs how many times the handler runs, so a policy whose
 // attempt count disagrees with PoolConfig.Retry.MaxAttempts changes when a
@@ -148,6 +158,16 @@ func WithPoolGroupDrainTimeout(d time.Duration) PoolGroupOption {
 			g.drainTimeout = d
 		}
 	}
+}
+
+// WithPoolGroupStartupGrace sets how long Start watches the pools it started for
+// a consumer that stops at once, before reporting success. Unset, it is
+// DefaultStartupGrace. Zero or negative checks without waiting, which catches
+// little: a broker's refusal takes a round trip to arrive.
+//
+// A consumer that stops after the grace is reported through PoolGroup.Done.
+func WithPoolGroupStartupGrace(d time.Duration) PoolGroupOption {
+	return func(g *PoolGroup) { g.startupGrace = max(d, 0) }
 }
 
 // WithPoolGroupLogger attaches a logger to the group and to every pool in it.

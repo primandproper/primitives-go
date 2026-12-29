@@ -3,12 +3,13 @@ package idempotency
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cache"
-	"github.com/primandproper/primitives-go/v2/clock"
-	"github.com/primandproper/primitives-go/v2/distributedlock"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/cache"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 const (
@@ -25,16 +26,19 @@ const (
 	// idempotency key cannot collide with an unrelated entry in a cache or
 	// locker shared with something else.
 	DefaultKeyPrefix = "idempotency:"
+	// DefaultRecordVersion is the version a Manager stamps on its records when
+	// WithRecordVersion is not supplied.
+	DefaultRecordVersion = 1
 
 	// serviceName names the loggers, spans, and metrics this package emits.
 	serviceName = "idempotency"
 
-	// recordVersion stamps every record written. A deploy that changes the
-	// shape of T (or of Record itself) bumps it, and records written by the
-	// previous shape are then ignored rather than misread. Without it a
-	// gob-decoded record from an older binary would surface as a plausible
-	// but wrong replay.
-	recordVersion = 1
+	// detachedTimeout bounds the commit and the release. Both run after the
+	// work, on a context detached from the request's cancellation, because a
+	// client that disconnected mid-work has already had its effect and is
+	// owed the record of it. Detached is not unbounded: a store that hangs
+	// must not pin the request's goroutine on its way out.
+	detachedTimeout = 5 * time.Second
 )
 
 // State is the lifecycle stage of a record.
@@ -47,18 +51,26 @@ const (
 	StateCompleted
 )
 
-// StoreFailurePolicy decides what happens when the record store cannot be
-// read. It is the most consequential setting in this package, because the two
-// answers fail in opposite directions.
+// StoreFailurePolicy decides what happens when the record store or the locker
+// cannot be reached. It is the most consequential setting in this package,
+// because the two answers fail in opposite directions.
 type StoreFailurePolicy uint8
 
 const (
-	// FailClosed refuses the request when the store is unreachable. The
-	// default, and the right answer whenever the guarded work costs money: a
-	// brief outage becomes downtime rather than duplicate charges.
+	// FailClosed refuses the request when the store is unreachable, with an
+	// error satisfying errors.Is(err, ErrStoreUnavailable). The default, and
+	// the right answer whenever the guarded work costs money: a brief outage
+	// becomes downtime rather than duplicate charges.
 	FailClosed StoreFailurePolicy = iota
 	// FailOpen runs the work anyway, trading the guarantee for availability.
 	// Appropriate only where a duplicate effect is cheaper than a rejection.
+	//
+	// It covers every way the guard can be unavailable: a store that cannot be
+	// read, a claim that cannot be written, and a locker that cannot be
+	// acquired. In the last two the work runs unguarded — no claim, so nothing
+	// to record into — and its result is returned without a replay record. A
+	// request whose own context is already done is refused rather than run,
+	// since that is a disconnect, not an outage.
 	FailOpen
 )
 
@@ -108,8 +120,6 @@ type (
 		o11y   observability.Observer
 		clock  clock.Clock
 
-		recordable func(*T) bool
-
 		requestCounter       metrics.Int64Counter
 		claimLostCounter     metrics.Int64Counter
 		recordFailureCounter metrics.Int64Counter
@@ -120,10 +130,15 @@ type (
 		tracerProvider  tracing.Provider
 		metricsProvider metrics.Provider
 
+		recordable func(*T) bool
+
 		keyPrefix          string
+		closing            teardown.Once
 		ttl                time.Duration
 		inFlightTTL        time.Duration
 		maxKeyLength       int
+		recordVersion      int
 		storeFailurePolicy StoreFailurePolicy
+		ownsStore          bool
 	}
 )

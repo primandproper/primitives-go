@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/secrets"
-	"github.com/primandproper/primitives-go/v2/secrets/env"
+	"github.com/primandproper/primitives-go/v3/secrets"
+	"github.com/primandproper/primitives-go/v3/secrets/env"
 )
 
 func Example_envSecretSource() {

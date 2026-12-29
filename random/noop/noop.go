@@ -19,7 +19,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/random"
+	"github.com/primandproper/primitives-go/v3/random"
 )
 
 var _ random.Generator = (*Generator)(nil)
@@ -28,7 +28,7 @@ var _ random.Generator = (*Generator)(nil)
 type Generator struct{}
 
 // NewGenerator returns a no-op Generator.
-func NewGenerator() random.Generator {
+func NewGenerator() *Generator {
 	return &Generator{}
 }
 

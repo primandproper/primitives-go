@@ -2,9 +2,10 @@ package httpclient
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -137,4 +138,71 @@ func TestBaseURLClientDo(t *testing.T) {
 		must.Nil(t, resp)
 		must.Nil(t, transport.seen)
 	})
+}
+
+func TestBaseURLClientStaysWithinItsBase(t *testing.T) {
+	t.Parallel()
+
+	const base = "https://leader.example/api/v1/tenants/42"
+
+	for _, tc := range []struct {
+		name    string
+		baseURL string
+		path    string
+	}{
+		{name: "climbing to a sibling tree", baseURL: base, path: "/docs/../../../admin/keys"},
+		{name: "climbing to the parent", baseURL: base, path: "/.."},
+		{name: "a base with a trailing slash", baseURL: base + "/", path: "/../43"},
+		{name: "a sibling the base is a string prefix of", baseURL: base, path: "/../421/keys"},
+		{name: "climbing past the root", baseURL: base, path: "/../../../../../../etc"},
+		{name: "escaped dots", baseURL: base, path: "/%2e%2e/43"},
+		{name: "half-escaped dots", baseURL: base, path: "/.%2E/43"},
+		{name: "escaped separators", baseURL: base, path: "/docs%2F..%2F..%2F43"},
+		// Inside the base if the server splits on %2F, outside if it does not.
+		{name: "an escaped separator hiding the depth", baseURL: base, path: "/a%2Fb/%2e%2e/%2e%2e/43"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport := &recordingTransport{resp: response(http.StatusOK, `{}`)}
+
+			bound, err := NewBaseURLClient(exchangeClient(t, transport), tc.baseURL)
+			must.NoError(t, err)
+
+			body := &trackedBody{Reader: strings.NewReader("body")}
+
+			resp, err := bound.Do(newRequest(t.Context(), http.MethodPost, tc.path, body))
+			must.ErrorIs(t, err, ErrPathOutsideBaseURL)
+			must.Nil(t, resp)
+			test.Nil(t, transport.seen)
+			test.True(t, body.closed)
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		baseURL string
+		path    string
+		want    string
+	}{
+		{name: "dots that stay inside", baseURL: base, path: "/docs/../keys", want: base + "/keys"},
+		{name: "dots back to the base itself", baseURL: base, path: "/docs/..", want: base},
+		{name: "a name that merely starts with dots", baseURL: base, path: "/..keys", want: base + "/..keys"},
+		{name: "a bare host has nothing above it", baseURL: "https://leader.example", path: "/../keys", want: "https://leader.example/keys"},
+		{name: "a base with an escaped segment", baseURL: "https://leader.example/a%2Fb", path: "/keys", want: "https://leader.example/a%2Fb/keys"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport := &recordingTransport{resp: response(http.StatusOK, `{}`)}
+
+			bound, err := NewBaseURLClient(exchangeClient(t, transport), tc.baseURL)
+			must.NoError(t, err)
+
+			resp, err := bound.Do(newRequest(t.Context(), http.MethodGet, tc.path, nil))
+			must.NoError(t, err)
+			must.NoError(t, resp.Body.Close())
+			test.EqOp(t, tc.want, transport.seen.URL.String())
+		})
+	}
 }

@@ -6,8 +6,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
 var (
@@ -73,8 +73,9 @@ type (
 		// Writer returns an executor for the write database, for single, non-transactional
 		// statements. Multi-statement work belongs in WithTransaction.
 		Writer() SQLQueryExecutor
-		// WithTransaction begins a transaction on the write database, invokes fn with it as
-		// the sole executor, commits on a nil return, and rolls back on error or panic.
+		// WithTransaction begins a transaction, on the write database unless ReadOnly says
+		// otherwise, invokes fn with it as the sole executor, commits on a nil return, and
+		// rolls back on error or panic.
 		//
 		// fn receives only an executor, not the transaction handle: it cannot commit or
 		// roll back. Returning an error (or panicking) is the sole way to abort, and drives
@@ -90,13 +91,13 @@ type (
 		// twice. A delegating alias cannot drift from its delegate, so there is nothing for
 		// the second name to protect. Per-store WithTransaction wrappers are rejected on the
 		// same ground, and RunInTransaction is the engine rather than the entry point: it
-		// takes a raw *sql.DB and a rollback function, and skips this method's observability.
+		// takes a raw pool and a rollback function, and skips this method's observability.
 		//
-		// A transaction that takes options, RetryOnConflict among them, goes through the
-		// package-level WithTransaction instead. That one is not an alias: it carries the
-		// options this method cannot take without breaking every implementer, and runs fn
-		// through TxOptionsAccess where the client has it.
-		WithTransaction(ctx context.Context, fn func(querier Tx) error) error
+		// opts configure this one transaction: WithIsolation sets its isolation level,
+		// ReadOnly makes it refuse writes and runs it on the read database, and
+		// RetryOnConflict re-runs fn when the database aborts it with a conflict. With
+		// none, fn runs once at the server's default isolation.
+		WithTransaction(ctx context.Context, fn func(querier Tx) error, opts ...TxOption) error
 		Close() error
 		CurrentTime() time.Time
 	}
@@ -115,17 +116,5 @@ type (
 	RawAccess interface {
 		ReadDB() *sql.DB
 		WriteDB() *sql.DB
-	}
-
-	// TxOptionsAccess is an optional capability: a Client whose transactions take
-	// TxOptions. The postgres, mysql, and sqlite clients have it. It is a capability
-	// rather than a parameter on Client.WithTransaction because adding one there breaks
-	// every Client implementation, test doubles included, for a feature none of them has
-	// to support.
-	//
-	// Callers reach it through the package-level WithTransaction rather than by
-	// asserting for it, so the fallback for a client without it is decided once.
-	TxOptionsAccess interface {
-		WithTransactionOptions(ctx context.Context, fn func(querier Tx) error, opts ...TxOption) error
 	}
 )

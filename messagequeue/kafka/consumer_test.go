@@ -3,17 +3,20 @@ package kafka
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/messagequeue/internal/mqmetrics"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/metricstest"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/messagequeue/internal/mqmetrics"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/metricstest"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
 
 	"github.com/segmentio/kafka-go"
 	"github.com/shoenig/test"
@@ -25,486 +28,334 @@ import (
 // for what provideKafkaConsumer seeds onto the observer.
 const observedTopic = "observed-topic"
 
+// mockKafkaReader serves queued messages and then blocks, as a reader does at the
+// end of a topic.
 type mockKafkaReader struct {
-	fetchMessageFunc   func(ctx context.Context) (kafka.Message, error)
-	commitMessagesFunc func(ctx context.Context, msgs ...kafka.Message) error
-	closeFunc          func() error
-	fetchCalls         int
-	commitCalls        int
-	closeCalls         int
+	commitErr error
+	messages  chan kafka.Message
+	fetchErrs chan error
+	committed []kafka.Message
+	closes    int
+	mu        sync.Mutex
+}
+
+func newMockKafkaReader(messages ...kafka.Message) *mockKafkaReader {
+	m := &mockKafkaReader{messages: make(chan kafka.Message, len(messages)), fetchErrs: make(chan error, 8)}
+	for i := range messages {
+		m.messages <- messages[i]
+	}
+
+	return m
 }
 
 func (m *mockKafkaReader) FetchMessage(ctx context.Context) (kafka.Message, error) {
-	m.fetchCalls++
-	return m.fetchMessageFunc(ctx)
+	select {
+	case err := <-m.fetchErrs:
+		return kafka.Message{}, err
+	default:
+	}
+
+	select {
+	case msg := <-m.messages:
+		return msg, nil
+	case <-ctx.Done():
+		return kafka.Message{}, ctx.Err()
+	}
 }
 
 func (m *mockKafkaReader) CommitMessages(ctx context.Context, msgs ...kafka.Message) error {
-	m.commitCalls++
-	return m.commitMessagesFunc(ctx, msgs...)
+	// As kafka-go's reader does.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.committed = append(m.committed, msgs...)
+
+	return m.commitErr
 }
 
 func (m *mockKafkaReader) Close() error {
-	m.closeCalls++
-	if m.closeFunc == nil {
-		return nil
-	}
-	return m.closeFunc()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closes++
+
+	return nil
 }
 
-// testConsumerInstruments builds the consumer instrument set against the noop
-// metrics provider, which is what these tests care about: the consume loop's
-// control flow, not the numbers it records.
-func testConsumerInstruments(t *testing.T) *mqmetrics.Consumer {
+// buildTestConsumer builds a consumer over reader, seeded as provideKafkaConsumer
+// seeds it.
+func buildTestConsumer(t *testing.T, reader kafkaReader, handler messagequeue.Handler, opts ...messagequeue.ConsumerOption) (*kafkaConsumer, *observability.RecordingObserver) {
 	t.Helper()
 
 	instruments, err := mqmetrics.NewConsumer(metricsnoop.NewMetricsProvider(), t.Name())
 	must.NoError(t, err)
 
-	return instruments
+	o, err := messagequeue.NewConsumerOptions(opts...)
+	must.NoError(t, err)
+
+	obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: observedTopic})
+
+	return newKafkaConsumer(obs, instruments, reader, handler, o, nil), obs
 }
 
 func Test_kafkaConsumer_Consume(T *testing.T) {
 	T.Parallel()
 
-	T.Run("stops on context cancellation", func(t *testing.T) {
+	errHandler := errors.New("handler failed")
+
+	T.Run("returns why its context ended, and closes the reader", func(t *testing.T) {
 		t.Parallel()
+
+		reader := newMockKafkaReader()
+		c, _ := buildTestConsumer(t, reader, nil)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+
+		test.ErrorIs(t, c.Consume(ctx), context.DeadlineExceeded)
+		test.EqOp(t, 1, reader.closes)
+	})
+
+	T.Run("closing a consumer that never consumed closes the reader", func(t *testing.T) {
+		t.Parallel()
+
+		reader := newMockKafkaReader()
+		c, _ := buildTestConsumer(t, reader, nil)
+
+		must.NoError(t, c.Close(t.Context()))
+		test.EqOp(t, 1, reader.closes)
+		test.ErrorIs(t, c.Consume(t.Context()), messagequeue.ErrConsumerClosed)
+	})
+
+	T.Run("hands over the message and its metadata, then commits", func(t *testing.T) {
+		t.Parallel()
+
+		sent := kafka.Message{
+			Topic: "orders", Partition: 3, Offset: 41,
+			Key: []byte("account_1"), Value: []byte("body"),
+			Headers: []kafka.Header{{Key: "kind", Value: []byte("greeting")}},
+		}
+		reader := newMockKafkaReader(sent)
 
 		ctx, cancel := context.WithCancel(t.Context())
 
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				return kafka.Message{}, context.Canceled
-			},
-		}
+		var received messagequeue.Message
 
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				return nil
-			},
-		}
+		c, obs := buildTestConsumer(t, reader, func(_ context.Context, msg messagequeue.Message) error {
+			received = msg
+			cancel()
 
-		errs := make(chan error, 1)
-
-		cancel()
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, errs)
-
-		// The reader (group membership + connections) must be closed on exit.
-		test.EqOp(t, 1, reader.closeCalls)
-	})
-
-	T.Run("interrupts a blocked fetch on stop and closes the reader", func(t *testing.T) {
-		t.Parallel()
-
-		// FetchMessage blocks until its context is canceled, mimicking a reader waiting
-		// for the next message. Signaling stop must unblock it (via ctx cancellation).
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(ctx context.Context) (kafka.Message, error) {
-				<-ctx.Done()
-				return kafka.Message{}, ctx.Err()
-			},
-		}
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error { return nil },
-		}
-
-		done := make(chan struct{})
-		consumeCtx, stopConsuming := context.WithCancel(t.Context())
-		go func() {
-			c.Consume(consumeCtx, nil)
-			close(done)
-		}()
-
-		stopConsuming()
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("Consume did not return after stop signal interrupted the blocked fetch")
-		}
-		test.EqOp(t, 1, reader.closeCalls)
-	})
-
-	T.Run("stops on stop channel signal", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := t.Context()
-
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				return kafka.Message{}, context.Canceled
-			},
-		}
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				return nil
-			},
-		}
-
-		errs := make(chan error, 1)
-
-		// Already-cancelled: Consume must return promptly rather than block.
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		stopConsuming()
-
-		c.Consume(consumeCtx, errs)
-	})
-
-	T.Run("with a nil error channel", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, cancel := context.WithCancel(t.Context())
-
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				return kafka.Message{}, context.Canceled
-			},
-		}
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				return nil
-			},
-		}
-
-		errs := make(chan error, 1)
-
-		cancel()
-		c.Consume(ctx, errs)
-	})
-
-	T.Run("with fetch error and context still alive", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, cancel := context.WithCancel(t.Context())
-
-		fetchErr := errors.New("fetch failed")
-		callCount := 0
-
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				callCount++
-				if callCount >= 2 {
-					cancel()
-				}
-				return kafka.Message{}, fetchErr
-			},
-		}
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				return nil
-			},
-		}
-
-		errs := make(chan error, 10)
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, errs)
-
-		select {
-		case receivedErr := <-errs:
-			test.ErrorIs(t, receivedErr, fetchErr)
-		default:
-			t.Error("expected an error on the errors channel")
-		}
-	})
-
-	T.Run("with fetch error and nil errors channel", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, cancel := context.WithCancel(t.Context())
-
-		fetchErr := errors.New("fetch failed")
-
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				cancel()
-				return kafka.Message{}, fetchErr
-			},
-		}
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				return nil
-			},
-		}
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, nil)
-	})
-
-	T.Run("with successful message handling", func(t *testing.T) {
-		t.Parallel()
-
-		ctx, cancel := context.WithCancel(t.Context())
-
-		msg := kafka.Message{Value: []byte("test-message")}
-
-		var fetchCount int
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				fetchCount++
-				if fetchCount == 1 {
-					return msg, nil
-				}
-				return kafka.Message{}, context.Canceled
-			},
-			commitMessagesFunc: func(_ context.Context, msgs ...kafka.Message) error {
-				must.SliceLen(t, 1, msgs)
-				test.Eq(t, msg, msgs[0])
-				return nil
-			},
-		}
-
-		// Seeded as provideKafkaConsumer seeds it: a reader is bound to one topic,
-		// so the topic is stated at construction rather than read off each message.
-		obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: observedTopic})
-
-		handlerCalled := false
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        obs,
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(_ context.Context, data []byte) error {
-				handlerCalled = true
-				test.Eq(t, []byte("test-message"), data)
-				cancel()
-				return nil
-			},
-		}
-
-		errs := make(chan error, 10)
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, errs)
-		test.True(t, handlerCalled)
-		test.EqOp(t, 1, reader.commitCalls)
-
-		// The message's topic and payload length must have been observed, and the
-		// operation should have ended cleanly.
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.TopicKey:  observedTopic,
-			keys.LengthKey: len(msg.Value),
+			return nil
 		})
+
+		test.ErrorIs(t, c.Consume(ctx), context.Canceled)
+		test.Eq(t, messagequeue.Message{
+			ID:          "orders/3/41",
+			Body:        []byte("body"),
+			OrderingKey: "account_1",
+			Attributes:  map[string]string{"kind": "greeting"},
+		}, received)
+		test.Eq(t, []kafka.Message{sent}, reader.committed)
+
+		op := obs.ObservedOperationWithData(t, map[string]any{keys.TopicKey: observedTopic, keys.LengthKey: 4})
 		test.True(t, op.Ended)
 		test.SliceEmpty(t, op.Errors)
 	})
 
-	T.Run("with handler error", func(t *testing.T) {
+	T.Run("a handler error stops it, and nothing later is committed", func(t *testing.T) {
 		t.Parallel()
 
-		ctx, cancel := context.WithCancel(t.Context())
+		reader := newMockKafkaReader(kafka.Message{Offset: 0}, kafka.Message{Offset: 1})
 
-		msg := kafka.Message{Value: []byte("test-message")}
-		handlerErr := errors.New("handler failed")
+		var (
+			calls    int
+			reported []error
+		)
 
-		var fetchCount int
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				fetchCount++
-				if fetchCount == 1 {
-					return msg, nil
-				}
-				return kafka.Message{}, context.Canceled
-			},
-		}
+		c, obs := buildTestConsumer(t, reader, func(context.Context, messagequeue.Message) error {
+			calls++
 
-		// Seeded as provideKafkaConsumer seeds it: a reader is bound to one topic,
-		// so the topic is stated at construction rather than read off each message.
-		obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: observedTopic})
+			return errHandler
+		}, messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+			reported = append(reported, err)
+		}))
 
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        obs,
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				cancel()
-				return handlerErr
-			},
-		}
+		test.ErrorIs(t, c.Consume(t.Context()), errHandler)
+		test.EqOp(t, 1, calls)
+		test.SliceEmpty(t, reader.committed)
+		test.EqOp(t, 1, reader.closes)
+		must.SliceLen(t, 1, reported)
+		test.ErrorIs(t, reported[0], errHandler)
 
-		errs := make(chan error, 10)
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, errs)
-
-		receivedErr := <-errs
-		test.Error(t, receivedErr)
-		test.ErrorIs(t, receivedErr, handlerErr)
-
-		// The topic and payload length must still have been observed, and the
-		// handler failure acknowledged on the operation.
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.TopicKey:  observedTopic,
-			keys.LengthKey: len(msg.Value),
-		})
+		op := obs.ObservedOperationWithData(t, map[string]any{keys.TopicKey: observedTopic})
 		test.True(t, op.Ended)
 		must.SliceLen(t, 1, op.Errors)
 	})
 
-	T.Run("with handler error and nil errors channel", func(t *testing.T) {
+	T.Run("a message handled while Close waits is committed", func(t *testing.T) {
 		t.Parallel()
+
+		reader := newMockKafkaReader(kafka.Message{Offset: 7})
+		started, returned := make(chan struct{}), make(chan error, 1)
+
+		c, _ := buildTestConsumer(t, reader, func(ctx context.Context, _ messagequeue.Message) error {
+			close(started)
+			<-ctx.Done()
+
+			return nil
+		}, messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+			t.Errorf("a handled message was reported as failed: %v", err)
+		}))
+
+		go func() { returned <- c.Consume(t.Context()) }()
+
+		<-started
+		must.NoError(t, c.Close(t.Context()))
+		test.ErrorIs(t, <-returned, messagequeue.ErrConsumerClosed)
+		must.SliceLen(t, 1, reader.committed)
+		test.EqOp(t, int64(7), reader.committed[0].Offset)
+	})
+
+	T.Run("a commit error is reported and does not stop it", func(t *testing.T) {
+		t.Parallel()
+
+		reader := newMockKafkaReader(kafka.Message{Offset: 0}, kafka.Message{Offset: 1})
+		reader.commitErr = errors.New("commit failed")
 
 		ctx, cancel := context.WithCancel(t.Context())
 
-		msg := kafka.Message{Value: []byte("test-message")}
+		var reported []error
 
-		var fetchCount int
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				fetchCount++
-				if fetchCount == 1 {
-					return msg, nil
+		c, _ := buildTestConsumer(t, reader, func(context.Context, messagequeue.Message) error { return nil },
+			messagequeue.WithErrorHandler(func(_ context.Context, _ messagequeue.Message, err error) {
+				if reported = append(reported, err); len(reported) == 2 {
+					cancel()
 				}
-				return kafka.Message{}, context.Canceled
-			},
-		}
+			}))
 
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				cancel()
-				return errors.New("handler failed")
-			},
-		}
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, nil)
+		test.ErrorIs(t, c.Consume(ctx), context.Canceled)
+		must.SliceLen(t, 2, reported)
+		test.ErrorIs(t, reported[0], reader.commitErr)
 	})
 
-	T.Run("does not commit past a failed message", func(t *testing.T) {
+	T.Run("a failed fetch is retried", func(t *testing.T) {
 		t.Parallel()
 
-		ctx := t.Context()
-
-		msg1 := kafka.Message{Value: []byte("fails"), Offset: 0}
-		msg2 := kafka.Message{Value: []byte("succeeds"), Offset: 1}
-		handlerErr := errors.New("handler failed")
-
-		var fetchCount int
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				fetchCount++
-				switch fetchCount {
-				case 1:
-					return msg1, nil
-				case 2:
-					return msg2, nil
-				default:
-					return kafka.Message{}, context.Canceled
-				}
-			},
-			commitMessagesFunc: func(_ context.Context, _ ...kafka.Message) error {
-				t.Error("CommitMessages must not be called after a handler failure")
-				return nil
-			},
-		}
-
-		var handlerCalls int
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        observability.NewObserverForTest(t.Name()),
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				handlerCalls++
-				return handlerErr
-			},
-		}
-
-		errs := make(chan error, 1)
-
-		c.Consume(ctx, errs)
-
-		// The failed message must not have been committed, and the consumer must not
-		// have advanced to (and committed) the following message.
-		test.EqOp(t, 0, reader.commitCalls)
-		test.EqOp(t, 1, reader.fetchCalls)
-		test.EqOp(t, 1, handlerCalls)
-
-		receivedErr := <-errs
-		test.ErrorIs(t, receivedErr, handlerErr)
-	})
-
-	T.Run("with commit error", func(t *testing.T) {
-		t.Parallel()
+		reader := newMockKafkaReader(kafka.Message{Value: []byte("after")})
+		reader.fetchErrs <- errors.New("fetch failed")
 
 		ctx, cancel := context.WithCancel(t.Context())
 
-		msg := kafka.Message{Value: []byte("test-message")}
+		c, _ := buildTestConsumer(t, reader, func(context.Context, messagequeue.Message) error {
+			cancel()
 
-		var fetchCount int
-		reader := &mockKafkaReader{
-			fetchMessageFunc: func(_ context.Context) (kafka.Message, error) {
-				fetchCount++
-				if fetchCount == 1 {
-					return msg, nil
-				}
-				return kafka.Message{}, context.Canceled
-			},
-			commitMessagesFunc: func(_ context.Context, _ ...kafka.Message) error {
-				return errors.New("commit failed")
-			},
-		}
-
-		// Seeded as provideKafkaConsumer seeds it: a reader is bound to one topic,
-		// so the topic is stated at construction rather than read off each message.
-		obs := observability.NewRecordingObserverWithValues(map[string]any{keys.TopicKey: observedTopic})
-
-		c := &kafkaConsumer{
-			reader:      reader,
-			o11y:        obs,
-			instruments: testConsumerInstruments(t),
-			handlerFunc: func(context.Context, []byte) error {
-				cancel()
-				return nil
-			},
-		}
-
-		errs := make(chan error, 10)
-
-		consumeCtx, stopConsuming := context.WithCancel(ctx)
-		defer stopConsuming()
-		c.Consume(consumeCtx, errs)
-		test.EqOp(t, 1, reader.commitCalls)
-
-		// The topic and payload length must still have been observed, and the
-		// commit failure acknowledged on the operation.
-		op := obs.ObservedOperationWithData(t, map[string]any{
-			keys.TopicKey:  observedTopic,
-			keys.LengthKey: len(msg.Value),
+			return nil
 		})
-		test.True(t, op.Ended)
-		must.SliceLen(t, 1, op.Errors)
+
+		test.ErrorIs(t, c.Consume(ctx), context.Canceled)
+		test.SliceLen(t, 1, reader.committed)
+	})
+}
+
+func Test_kafkaConsumer_Consume_concurrently(T *testing.T) {
+	T.Parallel()
+
+	T.Run("handles partitions at once and each in order", func(t *testing.T) {
+		t.Parallel()
+
+		const partitions, perPartition = 3, 20
+
+		var messages []kafka.Message
+		for offset := range perPartition {
+			for partition := range partitions {
+				messages = append(messages, kafka.Message{Partition: partition, Offset: int64(offset)})
+			}
+		}
+
+		reader := newMockKafkaReader(messages...)
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var (
+			handled atomic.Int64
+			running [partitions]atomic.Int64
+			barrier sync.WaitGroup
+			first   [partitions]sync.Once
+		)
+
+		barrier.Add(partitions)
+
+		c, _ := buildTestConsumer(t, reader, func(_ context.Context, msg messagequeue.Message) error {
+			var partition, offset int
+			if _, err := fmt.Sscanf(msg.ID, "/%d/%d", &partition, &offset); err != nil {
+				return err
+			}
+
+			test.EqOp(t, int64(1), running[partition].Add(1))
+			defer running[partition].Add(-1)
+
+			// Every partition's first message waits for all the others', which
+			// only ends if the partitions really are handled at once.
+			first[partition].Do(func() {
+				barrier.Done()
+				barrier.Wait()
+			})
+
+			if handled.Add(1) == int64(len(messages)) {
+				cancel()
+			}
+
+			return nil
+		}, messagequeue.WithConcurrency(partitions))
+
+		test.ErrorIs(t, c.Consume(ctx), context.Canceled)
+		must.SliceLen(t, len(messages), reader.committed)
+
+		next := map[int]int64{}
+		for i := range reader.committed {
+			msg := &reader.committed[i]
+			test.EqOp(t, next[msg.Partition], msg.Offset)
+			next[msg.Partition]++
+		}
+	})
+
+	T.Run("a failure stops its own partition and lets the others finish", func(t *testing.T) {
+		t.Parallel()
+
+		errHandler := errors.New("handler failed")
+		reader := newMockKafkaReader(
+			kafka.Message{Partition: 0, Offset: 0}, kafka.Message{Partition: 1, Offset: 0},
+			kafka.Message{Partition: 0, Offset: 1}, kafka.Message{Partition: 1, Offset: 1},
+		)
+
+		started, failed := make(chan struct{}), make(chan struct{})
+
+		c, _ := buildTestConsumer(t, reader, func(ctx context.Context, msg messagequeue.Message) error {
+			switch msg.ID {
+			case "/0/0":
+				<-started
+
+				return errHandler
+			case "/1/0":
+				close(started)
+				<-failed
+
+				// Not canceled by its neighbor.
+				return ctx.Err()
+			default:
+				t.Errorf("message %s was handled after the failure", msg.ID)
+
+				return nil
+			}
+		}, messagequeue.WithConcurrency(2), messagequeue.WithErrorHandler(func(context.Context, messagequeue.Message, error) {
+			// The failing lane stops the consumer straight after this returns.
+			time.AfterFunc(100*time.Millisecond, func() { close(failed) })
+		}))
+
+		test.ErrorIs(t, c.Consume(t.Context()), errHandler)
+		must.SliceLen(t, 1, reader.committed)
+		test.EqOp(t, 1, reader.committed[0].Partition)
 	})
 }
 
@@ -540,7 +391,7 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		provider := NewKafkaConsumerProvider(cfg)
 		must.NotNil(t, provider)
 
-		hf := func(context.Context, []byte) error { return nil }
+		hf := func(context.Context, messagequeue.Message) error { return nil }
 
 		actual, err := provider.NewConsumer(ctx, t.Name(), hf)
 		test.NoError(t, err)
@@ -566,6 +417,16 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		test.Nil(t, actual)
 	})
 
+	T.Run("with an invalid concurrency", func(t *testing.T) {
+		t.Parallel()
+
+		provider := NewKafkaConsumerProvider(Config{Brokers: []string{"localhost:9092"}, GroupID: "test-group"})
+
+		actual, err := provider.NewConsumer(t.Context(), t.Name(), nil, messagequeue.WithConcurrency(0))
+		test.ErrorIs(t, err, messagequeue.ErrInvalidConcurrency)
+		test.Nil(t, actual)
+	})
+
 	T.Run("with error creating consumed counter", func(t *testing.T) {
 		t.Parallel()
 
@@ -585,7 +446,7 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		provider := NewKafkaConsumerProvider(cfg, WithMetricsProvider(mp))
 		must.NotNil(t, provider)
 
-		hf := func(context.Context, []byte) error { return nil }
+		hf := func(context.Context, messagequeue.Message) error { return nil }
 
 		actual, err := provider.NewConsumer(ctx, t.Name(), hf)
 		test.Error(t, err)
@@ -607,7 +468,7 @@ func Test_consumerProvider_NewConsumer(T *testing.T) {
 		provider := NewKafkaConsumerProvider(cfg)
 		must.NotNil(t, provider)
 
-		hf := func(context.Context, []byte) error { return nil }
+		hf := func(context.Context, messagequeue.Message) error { return nil }
 
 		first, err := provider.NewConsumer(ctx, t.Name(), hf)
 		test.NoError(t, err)

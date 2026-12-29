@@ -1,9 +1,10 @@
 package redis
 
 import (
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/clock"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the redis-backed rate limiter this package constructs.
@@ -14,6 +15,7 @@ type options struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	clock           clock.Clock
 }
 
 func newOptions(opts []Option) *options {
@@ -22,6 +24,10 @@ func newOptions(opts []Option) *options {
 		if opt != nil {
 			opt(cfg)
 		}
+	}
+
+	if cfg.clock == nil {
+		cfg.clock = clock.NewClock()
 	}
 
 	return cfg
@@ -42,4 +48,11 @@ func WithLogger(logger logging.Logger) Option {
 // children of the request that consulted it.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
+}
+
+// WithClock supplies the clock Decision.ResetAt is expressed on. It has no part
+// in limiting: the window is measured by Redis's own clock, so that replicas
+// whose clocks disagree still enforce one limit.
+func WithClock(c clock.Clock) Option {
+	return func(o *options) { o.clock = c }
 }

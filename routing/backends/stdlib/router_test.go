@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/routing"
+	"github.com/primandproper/primitives-go/v3/routing"
 
 	"github.com/shoenig/test"
 )
@@ -165,6 +165,77 @@ func TestBackend_CORS(T *testing.T) {
 			t.Parallel()
 
 			test.EqOp(t, tc.want, allowOrigin(t, tc.origin))
+		})
+	}
+}
+
+// ServeMux offers a redirect to "/docs/" ahead of the catch-all that matches
+// "/docs", so a route beneath a path used to hide the fallback for the path.
+func TestBackend_CatchAllBesideASubtree(T *testing.T) {
+	T.Parallel()
+
+	b := newTestBackend(T, &Config{ServiceName: T.Name()})
+
+	for _, pattern := range []string{
+		"/{path...}",
+		"/docs/{path...}",
+		"/slashed/",
+		"/orgs/{org}/{path...}",
+		"/orgs/{org}/teams/{path...}",
+		"/exact/{path...}",
+		"/exact",
+	} {
+		b.Handle(http.MethodGet, pattern, http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+			res.Header().Set("X-Route", pattern)
+			res.Header().Set("X-Pattern", req.Pattern)
+			res.Header().Set("X-Org", b.PathValue(req, "org"))
+			res.Header().Set("X-Rest", b.PathValue(req, "path"))
+			res.Header().Set("X-Url", req.URL.String())
+		}))
+	}
+
+	b.Handle(http.MethodPost, "/posted/{path...}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	for _, tc := range []struct{ target, route, org, rest string }{
+		{target: "/", route: "/{path...}"},
+		{target: "/other", route: "/{path...}", rest: "other"},
+		{target: "/docs", route: "/{path...}", rest: "docs"},
+		{target: "/docs?q=1", route: "/{path...}", rest: "docs"},
+		{target: "/docs/", route: "/docs/{path...}"},
+		{target: "/docs/a/b", route: "/docs/{path...}", rest: "a/b"},
+		{target: "/slashed", route: "/{path...}", rest: "slashed"},
+		{target: "/slashed/more", route: "/{path...}", rest: "slashed/more"},
+		{target: "/exact", route: "/exact"},
+		{target: "/orgs/x", route: "/{path...}", rest: "orgs/x"},
+		{target: "/orgs/x%2Fy/teams", route: "/orgs/{org}/{path...}", org: "x/y", rest: "teams"},
+		{target: "/orgs/x/teams/a%2Fb", route: "/orgs/{org}/teams/{path...}", org: "x", rest: "a/b"},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			T.Run(method+" "+tc.target, func(t *testing.T) {
+				t.Parallel()
+
+				rec := httptest.NewRecorder()
+				b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, tc.target, http.NoBody))
+
+				test.EqOp(t, http.StatusOK, rec.Code)
+				test.EqOp(t, tc.route, rec.Header().Get("X-Route"))
+				test.EqOp(t, "GET "+tc.route, rec.Header().Get("X-Pattern"))
+				test.EqOp(t, tc.org, rec.Header().Get("X-Org"))
+				test.EqOp(t, tc.rest, rec.Header().Get("X-Rest"))
+				test.EqOp(t, tc.target, rec.Header().Get("X-Url"))
+			})
+		}
+	}
+
+	for target, allow := range map[string]string{"/docs": "GET, HEAD", "/posted": "GET, HEAD", "/posted/x": "GET, HEAD, POST"} {
+		T.Run("DELETE "+target, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			b.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, target, http.NoBody))
+
+			test.EqOp(t, http.StatusMethodNotAllowed, rec.Code)
+			test.EqOp(t, allow, rec.Header().Get("Allow"))
 		})
 	}
 }

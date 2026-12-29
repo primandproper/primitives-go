@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -117,6 +117,18 @@ func TestSchema_Tables(T *testing.T) {
 		test.Eq(t, []string{"widget_items", "widget_totals"}, wrapped.Tables(""))
 	})
 
+	T.Run("reads a quoted name", func(t *testing.T) {
+		t.Parallel()
+
+		quoted := Schema{
+			Component: "widget",
+			Postgres:  `CREATE TABLE IF NOT EXISTS "{{PREFIX}}Widgets" (id TEXT);`,
+			MySQL:     "CREATE TABLE `{{PREFIX}}Widgets` (id TEXT);",
+		}
+
+		test.Eq(t, []string{"ddb_Widgets"}, quoted.Tables("ddb"))
+	})
+
 	T.Run("is a subset of the identifiers the same schema renders", func(t *testing.T) {
 		t.Parallel()
 
@@ -216,6 +228,17 @@ func TestSchema_ValidatePrefix(T *testing.T) {
 			must.Error(t, err, must.Sprintf("namespace %q", namespace))
 			test.ErrorIs(t, err, dialect.ErrInvalidIdentifier, test.Sprintf("namespace %q", namespace))
 		}
+	})
+
+	// Every name a dotted namespace renders is a valid schema-qualified identifier,
+	// so only asking about the namespace itself refuses it.
+	T.Run("rejects a namespace naming another schema", func(t *testing.T) {
+		t.Parallel()
+
+		test.ErrorIs(t, testSchema.ValidatePrefix("other.ns"), dialect.ErrInvalidIdentifier)
+
+		_, err := testSchema.Statements(dialect.Postgres, "other.ns")
+		test.ErrorIs(t, err, dialect.ErrInvalidIdentifier)
 	})
 
 	T.Run("rejects a namespace that pushes an identifier past the limit", func(t *testing.T) {

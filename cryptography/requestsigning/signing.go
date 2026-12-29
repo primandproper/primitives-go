@@ -2,18 +2,19 @@ package requestsigning
 
 import (
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
-	hmachasher "github.com/primandproper/primitives-go/v2/cryptography/hashing/hmac"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
+	hmachasher "github.com/primandproper/primitives-go/v3/cryptography/hashing/hmac"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 )
 
-// signingPayload renders the bytes a signature actually covers:
+// signingPayloadV1 renders the bytes a v1 signature actually covers:
 //
-//	<scheme>.<unix timestamp>.<body>
+//	v1.<unix timestamp>.<body>
 //
 // The scheme and the timestamp are inside the signed material rather than
 // merely alongside it, and both are load-bearing.
@@ -23,13 +24,12 @@ import (
 // replay it against the receiver indefinitely.
 //
 // The scheme prefix is what makes the construction replaceable. Without it, a
-// v2 that signed different material could be substituted by an attacker for a
-// v1 signature over material that happens to coincide, and a receiver accepting
-// both schemes during a migration would have no way to tell them apart. Binding
-// the scheme into the signed bytes means a v1 signature can only ever verify as
-// v1.
-func signingPayload(scheme string, timestamp int64, body []byte) []byte {
-	prefix := scheme + "." + strconv.FormatInt(timestamp, 10) + "."
+// v2 signature could be substituted by an attacker for a v1 signature over
+// material that happens to coincide, and a receiver accepting both schemes
+// during a migration would have no way to tell them apart. Binding the scheme
+// into the signed bytes means a v1 signature can only ever verify as v1.
+func signingPayloadV1(timestamp int64, body []byte) []byte {
+	prefix := SchemeV1 + "." + strconv.FormatInt(timestamp, 10) + "."
 
 	// Built in one allocation: this runs once per key per attempt, on bodies
 	// that can be large.
@@ -40,8 +40,11 @@ func signingPayload(scheme string, timestamp int64, body []byte) []byte {
 	return buf
 }
 
-// Sign renders the SignatureHeader value for body at the given time, under
+// Sign renders the v1 SignatureHeader value for body at the given time, under
 // every active key in keyring.
+//
+// It signs bytes, and knows nothing about the request that will carry them. A
+// default Verifier therefore refuses what it returns; see SchemeV1.
 //
 // The result looks like:
 //
@@ -61,11 +64,16 @@ func Sign(keyring Keyring, body []byte, at time.Time) (string, error) {
 	}
 
 	timestamp := at.UTC().Unix()
-	payload := signingPayload(SchemeV1, timestamp, body)
 
+	return renderSignature(SchemeV1, keyring, timestamp, signingPayloadV1(timestamp, body)), nil
+}
+
+// renderSignature MACs payload under every key in keyring and renders the
+// header. Both schemes share this format and differ in what payload holds.
+func renderSignature(scheme string, keyring Keyring, timestamp int64, payload []byte) string {
 	var sb strings.Builder
 
-	sb.WriteString(SchemeV1)
+	sb.WriteString(scheme)
 	sb.WriteString(",t=")
 	sb.WriteString(strconv.FormatInt(timestamp, 10))
 
@@ -74,11 +82,13 @@ func Sign(keyring Keyring, body []byte, at time.Time) (string, error) {
 		sb.WriteString(hashing.Hex(hmachasher.NewHMACSHA256Hasher(key), payload))
 	}
 
-	return sb.String(), nil
+	return sb.String()
 }
 
-// Verify checks a SignatureHeader value against body under keyring, and is what
-// a receiver calls on receipt.
+// Verify checks a v1 SignatureHeader value against body under keyring, and is
+// what a receiver holding bytes rather than a request calls on receipt. It
+// accepts v1 only: a v2 signature covers a request, and there is none here to
+// check it against.
 //
 // It ships with the signer on purpose. Verification is where these schemes are
 // actually got wrong: receivers compare with ==, forget the timestamp check, or
@@ -94,32 +104,42 @@ func Sign(keyring Keyring, body []byte, at time.Time) (string, error) {
 // holding both an old and a new key accepts requests from either side of a
 // rotation.
 func Verify(keyring Keyring, body []byte, signature string, opts ...Option) error {
-	return verify(keyring, body, signature, newConfig(opts))
+	return verify(keyring, signature, newConfig(opts).Freshness, []string{SchemeV1},
+		func(_ string, timestamp int64) ([]byte, error) { return signingPayloadV1(timestamp, body), nil })
 }
 
-// verify is Verify against a configuration that is already resolved.
+// verify is what Verify and the Verifier object both run, so the two cannot
+// drift on what a tolerance or a clock means.
 //
-// It exists so the Verifier object can hold its config from construction rather
-// than rebuilding one — and, more to the point, rendering it back into options —
-// on every request it checks.
-func verify(keyring Keyring, body []byte, signature string, cfg *config) error {
+// accepted is the schemes the caller will take. payload renders the material a
+// scheme signs, and runs only for an accepted scheme with a fresh timestamp.
+func verify(
+	keyring Keyring,
+	signature string,
+	freshness Freshness,
+	accepted []string,
+	payload func(scheme string, timestamp int64) ([]byte, error),
+) error {
 	keys := keyring.Keys()
 	if len(keys) == 0 {
 		return ErrNoVerificationKey
 	}
 
-	scheme, timestamp, candidates, err := parseSignature(signature)
+	scheme, timestamp, candidates, err := parseSignature(signature, accepted)
 	if err != nil {
 		return err
 	}
 
 	// Checked before any HMAC is computed; see Freshness.Check for why that
 	// ordering is what keeps a replay flood cheap.
-	if err = cfg.Check(time.Unix(timestamp, 0)); err != nil {
+	if err = freshness.Check(time.Unix(timestamp, 0)); err != nil {
 		return err
 	}
 
-	payload := signingPayload(scheme, timestamp, body)
+	signed, err := payload(scheme, timestamp)
+	if err != nil {
+		return err
+	}
 
 	hashers := make([]hashing.Hasher, 0, len(keys))
 	for _, key := range keys {
@@ -128,7 +148,7 @@ func verify(keyring Keyring, body []byte, signature string, cfg *config) error {
 
 	// Every key is tried against every candidate without short-circuiting; see
 	// hmac.MatchesAny for why the loop does not break on a match.
-	if !hmachasher.MatchesAny(hashers, payload, candidates...) {
+	if !hmachasher.MatchesAny(hashers, signed, candidates...) {
 		return ErrInvalidSignature
 	}
 
@@ -144,17 +164,17 @@ const maxSignatureComponents = 16
 // candidate MACs.
 //
 // Unknown components are ignored rather than rejected, so a later scheme may add
-// one without every existing receiver failing closed on it. An unknown *scheme*
-// is rejected outright: that is a change to what the signature covers, and
+// one without every existing receiver failing closed on it. A *scheme* that is
+// not in accepted is rejected outright: it says what the signature covers, and
 // ignoring it would mean verifying v2 material under v1 rules.
-func parseSignature(signature string) (scheme string, timestamp int64, candidates [][]byte, err error) {
+func parseSignature(signature string, accepted []string) (scheme string, timestamp int64, candidates [][]byte, err error) {
 	parts := strings.Split(signature, ",")
 	if len(parts) < 2 || len(parts) > maxSignatureComponents {
 		return "", 0, nil, ErrInvalidSignature
 	}
 
 	scheme = strings.TrimSpace(parts[0])
-	if scheme != SchemeV1 {
+	if !slices.Contains(accepted, scheme) {
 		return "", 0, nil, platformerrors.Wrapf(ErrInvalidSignature, "unsupported signature scheme %q", scheme)
 	}
 

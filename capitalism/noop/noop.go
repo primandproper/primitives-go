@@ -1,8 +1,8 @@
 // Package noop holds the capitalism implementations a deployment that does not
 // bill runs, and the two are deliberately unalike.
 //
-// NewPaymentManager is loud. CreateCustomer, CreatePaymentIntent, and
-// CreateSubscription all report capitalism.ErrPaymentsDisabled rather than the
+// NewPaymentManager is loud. CreateCustomer, CreatePaymentIntent,
+// CreateSubscription, and CancelSubscription all report capitalism.ErrPaymentsDisabled rather than the
 // empty IDs and nil errors they once returned, because an empty customer ID
 // stored as though it were real is a bug that surfaces months later against a
 // provider that has never heard of the account. Its webhook handler is the
@@ -21,12 +21,15 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/primandproper/primitives-go/v2/capitalism"
+	"github.com/primandproper/primitives-go/v3/capitalism"
 )
 
-var _ capitalism.PaymentManager = (*PaymentManager)(nil)
+var (
+	_ capitalism.PaymentManager = (*PaymentManager)(nil)
+	_ capitalism.WebhookHandler = (*PaymentManager)(nil)
+)
 
-// PaymentManager is a no-op payment manager.
+// PaymentManager is a no-op payment manager and webhook handler.
 type PaymentManager struct{}
 
 // HandleEventWebhook satisfies our interface. There is no provider to have
@@ -34,16 +37,16 @@ type PaymentManager struct{}
 //
 // The nil event is the point: this manager has nothing to report, and a zero
 // capitalism.Event would tell the caller a delivery arrived carrying an unknown
-// subscription status — the same empty-value lie the other three methods stopped
+// subscription status — the same empty-value lie the other methods stopped
 // telling when they started returning capitalism.ErrPaymentsDisabled.
 func (n *PaymentManager) HandleEventWebhook(_ *http.Request) (*capitalism.Event, error) {
 	return nil, nil //nolint:nilnil // the nil event is the documented answer: nothing sent this, so there is nothing to report
 }
 
 // CreateCustomer satisfies our interface, reporting ErrPaymentsDisabled rather
-// than an empty customer ID the caller would store as if it were real.
-func (n *PaymentManager) CreateCustomer(_ context.Context, _ *capitalism.CustomerCreationInput) (string, error) {
-	return "", capitalism.ErrPaymentsDisabled
+// than an empty customer the caller would store as if it were real.
+func (n *PaymentManager) CreateCustomer(_ context.Context, _ *capitalism.CustomerCreationInput) (*capitalism.Customer, error) {
+	return nil, capitalism.ErrPaymentsDisabled
 }
 
 // CreatePaymentIntent satisfies our interface, reporting ErrPaymentsDisabled
@@ -53,14 +56,20 @@ func (n *PaymentManager) CreatePaymentIntent(_ context.Context, _ *capitalism.Pa
 }
 
 // CreateSubscription satisfies our interface, reporting ErrPaymentsDisabled
-// rather than an empty subscription ID.
-func (n *PaymentManager) CreateSubscription(_ context.Context, _ *capitalism.SubscriptionCreationInput) (string, error) {
-	return "", capitalism.ErrPaymentsDisabled
+// rather than an empty subscription.
+func (n *PaymentManager) CreateSubscription(_ context.Context, _ *capitalism.SubscriptionCreationInput) (*capitalism.Subscription, error) {
+	return nil, capitalism.ErrPaymentsDisabled
+}
+
+// CancelSubscription satisfies our interface, reporting ErrPaymentsDisabled
+// rather than claiming to have ended a subscription some provider still bills.
+func (n *PaymentManager) CancelSubscription(_ context.Context, _ string, _ *capitalism.SubscriptionCancellationOptions) (*capitalism.Subscription, error) {
+	return nil, capitalism.ErrPaymentsDisabled
 }
 
 // NewPaymentManager returns a no-op PaymentManager.
 //
-// Its webhook handler accepts and ignores; every operation that would create
+// Its webhook handler accepts and ignores; every operation that would change
 // provider-side state returns capitalism.ErrPaymentsDisabled. It is what a
 // disabled capitalism config yields, and it is deliberately loud: the previous
 // behavior — empty IDs and nil errors — reported success for payments that

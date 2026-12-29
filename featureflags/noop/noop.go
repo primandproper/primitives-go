@@ -17,7 +17,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/featureflags"
+	"github.com/primandproper/primitives-go/v3/featureflags"
 )
 
 var _ featureflags.FeatureFlagManager = (*FeatureFlagManager)(nil)
@@ -63,7 +63,12 @@ func (*FeatureFlagManager) GetObjectValue(_ context.Context, _ string, defaultVa
 	return defaultValue, nil
 }
 
-// Close implements the FeatureFlagManager interface.
+// Shutdown implements the FeatureFlagManager interface.
+func (*FeatureFlagManager) Shutdown(context.Context) error {
+	return nil
+}
+
+// Close does nothing, as Shutdown does.
 func (*FeatureFlagManager) Close() error {
 	return nil
 }

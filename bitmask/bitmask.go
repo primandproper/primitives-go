@@ -5,7 +5,7 @@ import (
 	"math/bits"
 	"strconv"
 
-	"github.com/primandproper/primitives-go/v2/errors"
+	"github.com/primandproper/primitives-go/v3/errors"
 )
 
 // Unsigned is a constraint for fixed-width unsigned integer types that can be used as bitmask values.
@@ -35,12 +35,12 @@ func FromValue[T Unsigned](value T) Bitmask[T] {
 }
 
 // Value returns the underlying integer value.
-func (b *Bitmask[T]) Value() T {
+func (b Bitmask[T]) Value() T {
 	return b.value
 }
 
 // Set returns a new Bitmask with the given flags set.
-func (b *Bitmask[T]) Set(flags ...T) Bitmask[T] {
+func (b Bitmask[T]) Set(flags ...T) Bitmask[T] {
 	v := b.value
 	for _, f := range flags {
 		v |= f
@@ -50,7 +50,7 @@ func (b *Bitmask[T]) Set(flags ...T) Bitmask[T] {
 }
 
 // Clear returns a new Bitmask with the given flags cleared.
-func (b *Bitmask[T]) Clear(flags ...T) Bitmask[T] {
+func (b Bitmask[T]) Clear(flags ...T) Bitmask[T] {
 	v := b.value
 	for _, f := range flags {
 		v &^= f
@@ -60,7 +60,7 @@ func (b *Bitmask[T]) Clear(flags ...T) Bitmask[T] {
 }
 
 // Toggle returns a new Bitmask with the given flags toggled.
-func (b *Bitmask[T]) Toggle(flags ...T) Bitmask[T] {
+func (b Bitmask[T]) Toggle(flags ...T) Bitmask[T] {
 	v := b.value
 	for _, f := range flags {
 		v ^= f
@@ -70,12 +70,12 @@ func (b *Bitmask[T]) Toggle(flags ...T) Bitmask[T] {
 }
 
 // Has reports whether the given flag is set.
-func (b *Bitmask[T]) Has(flag T) bool {
+func (b Bitmask[T]) Has(flag T) bool {
 	return flag != 0 && b.value&flag == flag
 }
 
 // HasAll reports whether all the given flags are set.
-func (b *Bitmask[T]) HasAll(flags ...T) bool {
+func (b Bitmask[T]) HasAll(flags ...T) bool {
 	var combined T
 	for _, f := range flags {
 		combined |= f
@@ -85,7 +85,7 @@ func (b *Bitmask[T]) HasAll(flags ...T) bool {
 }
 
 // HasAny reports whether any of the given flags are set.
-func (b *Bitmask[T]) HasAny(flags ...T) bool {
+func (b Bitmask[T]) HasAny(flags ...T) bool {
 	var combined T
 	for _, f := range flags {
 		combined |= f
@@ -95,27 +95,27 @@ func (b *Bitmask[T]) HasAny(flags ...T) bool {
 }
 
 // IsEmpty reports whether no flags are set.
-func (b *Bitmask[T]) IsEmpty() bool {
+func (b Bitmask[T]) IsEmpty() bool {
 	return b.value == 0
 }
 
 // Count returns the number of set bits.
-func (b *Bitmask[T]) Count() int {
+func (b Bitmask[T]) Count() int {
 	return bits.OnesCount64(uint64(b.value))
 }
 
 // Union returns a new Bitmask with the flags set in either bitmask.
-func (b *Bitmask[T]) Union(other Bitmask[T]) Bitmask[T] {
+func (b Bitmask[T]) Union(other Bitmask[T]) Bitmask[T] {
 	return Bitmask[T]{value: b.value | other.value}
 }
 
 // Intersect returns a new Bitmask with only the flags set in both bitmasks.
-func (b *Bitmask[T]) Intersect(other Bitmask[T]) Bitmask[T] {
+func (b Bitmask[T]) Intersect(other Bitmask[T]) Bitmask[T] {
 	return Bitmask[T]{value: b.value & other.value}
 }
 
 // Difference returns a new Bitmask with flags set in b but not in other.
-func (b *Bitmask[T]) Difference(other Bitmask[T]) Bitmask[T] {
+func (b Bitmask[T]) Difference(other Bitmask[T]) Bitmask[T] {
 	return Bitmask[T]{value: b.value &^ other.value}
 }
 
@@ -132,7 +132,14 @@ func (b Bitmask[T]) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON implements json.Unmarshaler by decoding a bare number into the bitmask.
+// A JSON null decodes to the empty bitmask, replacing whatever the receiver held.
 func (b *Bitmask[T]) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		b.value = 0
+
+		return nil
+	}
+
 	bitSize := bits.OnesCount64(uint64(^T(0)))
 	v, err := strconv.ParseUint(string(data), 10, bitSize)
 	if err != nil {

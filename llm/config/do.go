@@ -3,8 +3,8 @@ package llmcfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/llm"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/llm"
+	"github.com/primandproper/primitives-go/v3/observability"
 
 	"github.com/samber/do/v2"
 )

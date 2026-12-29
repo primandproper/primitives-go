@@ -16,11 +16,11 @@ package jobscfg
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	distributedlockcfg "github.com/primandproper/primitives-go/v2/distributedlock/config"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/jobs"
-	messagequeuecfg "github.com/primandproper/primitives-go/v2/messagequeue/config"
+	"github.com/primandproper/primitives-go/v3/database"
+	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/jobs"
+	messagequeuecfg "github.com/primandproper/primitives-go/v3/messagequeue/config"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -40,9 +40,14 @@ type PoolConfig struct {
 
 var _ validation.ValidatableWithContext = (*PoolConfig)(nil)
 
-// EnsureDefaults fills in zero fields.
-func (cfg *PoolConfig) EnsureDefaults() {
-	cfg.Pool.EnsureDefaults()
+// WithDefaults returns a copy of cfg with the worker pool's and the queue's
+// defaults applied.
+// It never modifies cfg.
+func (cfg PoolConfig) WithDefaults() PoolConfig {
+	cfg.Pool = cfg.Pool.WithDefaults()
+	cfg.Queue = cfg.Queue.WithDefaults()
+
+	return cfg
 }
 
 // ValidateWithContext validates a PoolConfig struct.
@@ -50,16 +55,21 @@ func (cfg *PoolConfig) EnsureDefaults() {
 // The nested config is validated through a validation.By closure because ozzo
 // dereferences a struct-value field before checking ValidatableWithContext, so
 // it would otherwise be skipped.
+//
+// It validates cfg with its defaults applied.
 func (cfg *PoolConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Pool, validation.By(func(any) error {
-			return cfg.Pool.ValidateWithContext(ctx)
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Pool, validation.By(func(any) error {
+			return resolved.Pool.ValidateWithContext(ctx)
 		})),
 	)
 }
 
 // NewPool builds a Pool from configuration, including the consumer it reads
-// from.
+// from. The Pool owns the provider behind that consumer, and closes it, and with
+// it the broker client, when its Run returns.
 //
 // Explicit options run after the config-derived ones, so a caller can still
 // override anything.
@@ -76,13 +86,15 @@ func NewPool(
 		return nil, errors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating jobs pool config")
 	}
 
-	provider, err := messagequeuecfg.NewConsumerProvider(ctx, &cfg.Queue,
+	provider, err := messagequeuecfg.NewConsumerProvider(ctx, &resolved.Queue,
 		messagequeuecfg.WithLogger(logger),
 		messagequeuecfg.WithTracerProvider(tracerProvider),
 		messagequeuecfg.WithMetricsProvider(metricsProvider))
@@ -90,7 +102,7 @@ func NewPool(
 		return nil, errors.Wrap(err, "building jobs consumer provider")
 	}
 
-	var base []jobs.PoolOption
+	base := []jobs.PoolOption{jobs.WithPoolOwnedProvider()}
 	if logger != nil {
 		base = append(base, jobs.WithPoolLogger(logger))
 	}
@@ -101,7 +113,15 @@ func NewPool(
 		base = append(base, jobs.WithPoolMetricsProvider(metricsProvider))
 	}
 
-	return jobs.NewPool(ctx, &cfg.Pool, provider, handler, append(base, o.pool...)...)
+	pool, err := jobs.NewPool(ctx, &resolved.Pool, provider, handler, append(base, o.pool...)...)
+	if err != nil {
+		// No Pool took ownership, and the caller never sees the provider.
+		provider.Close()
+
+		return nil, err
+	}
+
+	return pool, nil
 }
 
 // SchedulerConfig assembles a jobs.Scheduler from environment configuration.
@@ -120,9 +140,13 @@ type SchedulerConfig struct {
 
 var _ validation.ValidatableWithContext = (*SchedulerConfig)(nil)
 
-// EnsureDefaults fills in zero fields.
-func (cfg *SchedulerConfig) EnsureDefaults() {
-	cfg.Scheduler.EnsureDefaults()
+// WithDefaults returns a copy of cfg with the scheduler's and the locker's
+// defaults applied. It never modifies cfg.
+func (cfg SchedulerConfig) WithDefaults() SchedulerConfig {
+	cfg.Scheduler = cfg.Scheduler.WithDefaults()
+	cfg.Lock = cfg.Lock.WithDefaults()
+
+	return cfg
 }
 
 // ValidateWithContext validates a SchedulerConfig struct.
@@ -130,13 +154,17 @@ func (cfg *SchedulerConfig) EnsureDefaults() {
 // The nested config is validated through a validation.By closure because ozzo
 // dereferences a struct-value field before checking ValidatableWithContext, so
 // it would otherwise be skipped.
+//
+// It validates cfg with its defaults applied.
 func (cfg *SchedulerConfig) ValidateWithContext(ctx context.Context) error {
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Scheduler, validation.By(func(any) error {
-			return cfg.Scheduler.ValidateWithContext(ctx)
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Scheduler, validation.By(func(any) error {
+			return resolved.Scheduler.ValidateWithContext(ctx)
 		})),
-		validation.Field(&cfg.Lock, validation.By(func(any) error {
-			return cfg.Lock.ValidateWithContext(ctx)
+		validation.Field(&resolved.Lock, validation.By(func(any) error {
+			return resolved.Lock.ValidateWithContext(ctx)
 		})),
 	)
 }
@@ -161,13 +189,15 @@ func NewScheduler(
 		return nil, errors.ErrNilInputParameter
 	}
 
-	cfg.EnsureDefaults()
+	// Everything below reads the defaulted copy; the caller's config is never
+	// written.
+	resolved := cfg.WithDefaults()
 
-	if err := cfg.ValidateWithContext(ctx); err != nil {
+	if err := resolved.ValidateWithContext(ctx); err != nil {
 		return nil, errors.Wrap(err, "validating jobs scheduler config")
 	}
 
-	locker, err := distributedlockcfg.NewLocker(ctx, &cfg.Lock, db,
+	locker, err := distributedlockcfg.NewLocker(ctx, &resolved.Lock, db,
 		distributedlockcfg.WithLogger(logger),
 		distributedlockcfg.WithTracerProvider(tracerProvider),
 		distributedlockcfg.WithMetricsProvider(metricsProvider))
@@ -186,5 +216,5 @@ func NewScheduler(
 		base = append(base, jobs.WithSchedulerMetricsProvider(metricsProvider))
 	}
 
-	return jobs.NewScheduler(ctx, &cfg.Scheduler, locker, append(base, o.scheduler...)...)
+	return jobs.NewScheduler(ctx, &resolved.Scheduler, locker, append(base, o.scheduler...)...)
 }

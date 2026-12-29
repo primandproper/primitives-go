@@ -7,7 +7,7 @@ import (
 	"crypto/sha512"
 	"hash"
 
-	"github.com/primandproper/primitives-go/v2/cryptography/hashing"
+	"github.com/primandproper/primitives-go/v3/cryptography/hashing"
 )
 
 var _ hashing.Hasher = (*Hasher)(nil)

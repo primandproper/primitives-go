@@ -2,10 +2,11 @@ package static
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/authorization"
+	"github.com/primandproper/primitives-go/v3/authorization"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -32,6 +33,18 @@ func newTestResolver(t *testing.T) *Resolver {
 	must.NoError(t, err)
 
 	return r
+}
+
+// memoLen counts the entries the resolver has memoized.
+func memoLen(r *Resolver) int {
+	n := 0
+	r.memo.Range(func(any, any) bool {
+		n++
+
+		return true
+	})
+
+	return n
 }
 
 func TestNewResolver(T *testing.T) {
@@ -123,6 +136,49 @@ func TestResolver_PermissionsForRoles(T *testing.T) {
 		must.NoError(t, err)
 
 		test.True(t, forward.Equal(backward))
+	})
+
+	// The memo lives for the process's lifetime and role names arrive from the
+	// caller, so a repeated name must not mint an entry of its own.
+	T.Run("repeated roles share one memo entry", func(t *testing.T) {
+		t.Parallel()
+
+		r := newTestResolver(t)
+		want := authorization.NewPermissionSet(permRead, permWrite)
+
+		for _, roles := range [][]string{
+			{"admin"},
+			{"admin", "admin"},
+			{"admin", "admin", "admin"},
+		} {
+			set, err := r.PermissionsForRoles(t.Context(), roles...)
+			must.NoError(t, err)
+			test.True(t, set.Equal(want))
+		}
+
+		test.EqOp(t, 1, memoLen(r))
+	})
+
+	T.Run("repeats among several roles share one memo entry", func(t *testing.T) {
+		t.Parallel()
+
+		r := newTestResolver(t)
+		want := authorization.NewPermissionSet(permRead, permDelete)
+
+		for _, roles := range [][]string{
+			{"member", "auditor"},
+			{"auditor", "member", "auditor"},
+			{"member", "ghost", "member", "auditor", "ghost"},
+		} {
+			given := slices.Clone(roles)
+
+			set, err := r.PermissionsForRoles(t.Context(), roles...)
+			must.NoError(t, err)
+			test.True(t, set.Equal(want))
+			test.Eq(t, given, roles)
+		}
+
+		test.EqOp(t, 1, memoLen(r))
 	})
 
 	// Fail closed rather than fail loud: a principal still assigned a role the

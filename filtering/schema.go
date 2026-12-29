@@ -3,7 +3,7 @@ package filtering
 import (
 	"encoding/json"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
 
 	"github.com/swaggest/jsonschema-go"
 )

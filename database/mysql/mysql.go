@@ -6,11 +6,13 @@ import (
 	stderrors "errors"
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/database"
-	"github.com/primandproper/primitives-go/v2/database/dialect"
-	"github.com/primandproper/primitives-go/v2/database/internal/sqlclient"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability"
+	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/database/dialect"
+	"github.com/primandproper/primitives-go/v3/database/internal/sqlclient"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/internal/teardown"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/XSAM/otelsql"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -25,22 +27,22 @@ const (
 // Client is the primary database querying client.
 type Client struct {
 	o11y     observability.Observer
-	timeFunc func() time.Time
 	config   database.ClientConfig
+	timeFunc func() time.Time
 	readDB   *sql.DB
 	writeDB  *sql.DB
+	closing  teardown.Once
 }
 
 var (
-	_ database.Client          = (*Client)(nil)
-	_ database.RawAccess       = (*Client)(nil)
-	_ database.TxOptionsAccess = (*Client)(nil)
+	_ database.Client    = (*Client)(nil)
+	_ database.RawAccess = (*Client)(nil)
 )
 
 // NewDatabaseClient provides a new DataManager client.
 // If a metrics provider is supplied via WithMetricsProvider, the DB driver will
-// use it so SQL latency and other db.sql.* metrics are emitted (e.g.
-// db_sql_latency_milliseconds_bucket in Prometheus).
+// use it to emit the db.client.operation.duration histogram, in seconds, and the
+// db.sql.connection.* pool metrics.
 func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...Option) (*Client, error) {
 	o := newOptions(opts)
 	o11y := observability.NewObserver(tracingName, o.logger, o.tracerProvider)
@@ -55,15 +57,19 @@ func NewDatabaseClient(ctx context.Context, cfg database.ClientConfig, opts ...O
 				Value: attribute.StringValue("database"),
 			},
 		),
+		// otelsql otherwise resolves the global provider, which would send the
+		// query spans somewhere other than the provider this client was given,
+		// and would give a client built with none spans it never asked for.
+		otelsql.WithTracerProvider(tracing.EnsureTracerProvider(o.tracerProvider)),
 	}
 	if o.metricsProvider != nil {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithMeterProvider(o.metricsProvider.MeterProvider()))
 	}
 
 	// Gate raw SQL text on spans behind the config's LogQueries flag. When the
-	// config opts out (the default), suppress db.statement so query text is not
+	// config opts out (the default), suppress db.query.text so query text is not
 	// leaked into traces.
-	if lq, ok := cfg.(interface{ GetLogQueries() bool }); ok && !lq.GetLogQueries() {
+	if !cfg.GetLogQueries() {
 		otelsqlOpts = append(otelsqlOpts, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}))
 	}
 
@@ -169,16 +175,11 @@ func (q *Client) Writer() database.SQLQueryExecutor {
 	return q.writeDB
 }
 
-// WithTransaction runs fn inside a transaction on the write database, committing on a
-// nil return and rolling back on error or panic. See database.RunInTransaction.
-func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error) error {
-	return q.WithTransactionOptions(ctx, fn)
-}
-
-// WithTransactionOptions is WithTransaction configured by opts, which satisfies
-// database.TxOptionsAccess. Callers reach it through database.WithTransaction.
-func (q *Client) WithTransactionOptions(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
-	return sqlclient.WithTransaction(ctx, q.o11y, q.writeDB, q.RollbackTransaction, isRetryableConflict, fn, opts...)
+// WithTransaction runs fn inside a transaction configured by opts, committing on a nil
+// return and rolling back on error or panic. It runs on the write database, or on the
+// read database given database.ReadOnly. See database.RunInTransaction.
+func (q *Client) WithTransaction(ctx context.Context, fn func(tx database.Tx) error, opts ...database.TxOption) error {
+	return sqlclient.WithTransaction(ctx, q.o11y, q.readDB, q.writeDB, q.RollbackTransaction, isRetryableConflict, fn, opts...)
 }
 
 // errLockDeadlock is ER_LOCK_DEADLOCK: InnoDB found a lock cycle and rolled this
@@ -205,7 +206,16 @@ func isRetryableConflict(err error) bool {
 
 // Close closes the database connection.
 func (q *Client) Close() error {
-	return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	return q.Shutdown(context.Background())
+}
+
+// Shutdown is Close under the name a do container calls, and it
+// stops waiting when ctx is done. The two share one release: whichever is called
+// first performs it, and both report how it went.
+func (q *Client) Shutdown(ctx context.Context) error {
+	return q.closing.Do(ctx, func() error {
+		return sqlclient.Close(q.o11y, q.readDB, q.writeDB)
+	})
 }
 
 // IsReady returns whether the database is ready for the querier.

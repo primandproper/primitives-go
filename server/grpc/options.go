@@ -1,9 +1,11 @@
 package grpc
 
 import (
-	"github.com/primandproper/primitives-go/v2/healthcheck"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/healthcheck"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
+
+	"google.golang.org/grpc"
 )
 
 // Option configures the server this package constructs. The zero configuration
@@ -16,6 +18,7 @@ type options struct {
 	tracerProvider        tracing.Provider
 	healthRegistry        healthcheck.Registry
 	serviceName           string
+	serverOptions         []grpc.ServerOption
 	maxReceiveMessageSize int
 	maxSendMessageSize    int
 	reflection            bool
@@ -110,4 +113,27 @@ func WithMaxSendMessageSize(size int) Option {
 // interceptor of your own, and install it outermost.
 func WithoutRecovery() Option {
 	return func(o *options) { o.withoutRecovery = true }
+}
+
+// WithServerOptions passes opts to grpc.NewServer, which applies them after the
+// options NewGRPCServer derives from its config and its own defaults, so a
+// caller can override anything. It is how a server gets mutual TLS (grpc.Creds),
+// a different stream limit or keepalive policy, or connection age and idle
+// limits. Repeated uses accumulate.
+//
+// Some of grpc-go's options do not simply replace what is already set:
+//
+//   - grpc.Creds replaces the credentials built from Config's TLS files, and
+//     Config.AllowTLS12 and Config.RequirePostQuantumKeyExchange do not apply to
+//     the replacement.
+//   - grpc.KeepaliveEnforcementPolicy replaces the whole policy, so a field left
+//     unset takes grpc-go's default rather than this package's.
+//   - grpc.ChainUnaryInterceptor and grpc.ChainStreamInterceptor add to the end
+//     of the chain, but grpc.UnaryInterceptor and grpc.StreamInterceptor run
+//     ahead of all of it, outside panic recovery. Prefer NewGRPCServer's
+//     interceptor parameters.
+//   - grpc.MaxRecvMsgSize is not seen by Server.MaxReceiveMessageSize, which
+//     server/grpcweb reads. Use WithMaxReceiveMessageSize instead.
+func WithServerOptions(opts ...grpc.ServerOption) Option {
+	return func(o *options) { o.serverOptions = append(o.serverOptions, opts...) }
 }

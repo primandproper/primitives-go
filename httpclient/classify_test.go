@@ -1,14 +1,15 @@
 package httpclient
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking/partitioned"
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/ratelimiting"
-	"github.com/primandproper/primitives-go/v2/retry"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking/partitioned"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/ratelimiting"
+	"github.com/primandproper/primitives-go/v3/retry"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -56,6 +57,13 @@ func TestDefaultOutcome(T *testing.T) {
 		err := platformerrors.Wrapf(ratelimiting.ErrRateLimited, "host %q", "example.com")
 
 		test.EqOp(t, OutcomeIgnored, DefaultOutcome(nil, err))
+	})
+
+	T.Run("the caller's cancellation is ignored and its deadline is not", func(t *testing.T) {
+		t.Parallel()
+
+		test.EqOp(t, OutcomeIgnored, DefaultOutcome(nil, platformerrors.Wrap(context.Canceled, "sending request")))
+		test.EqOp(t, OutcomeFailure, DefaultOutcome(nil, platformerrors.Wrap(context.DeadlineExceeded, "sending request")))
 	})
 }
 
@@ -146,7 +154,7 @@ func TestWithOutcomeClassifier(T *testing.T) {
 		test.EqOp(t, 0, successes)
 	})
 
-	T.Run("an ignored outcome is recorded neither way", func(t *testing.T) {
+	T.Run("an ignored outcome is not held against the host", func(t *testing.T) {
 		t.Parallel()
 
 		var failures, successes int
@@ -169,7 +177,8 @@ func TestWithOutcomeClassifier(T *testing.T) {
 		must.NoError(t, resp.Body.Close())
 
 		test.EqOp(t, 0, failures)
-		test.EqOp(t, 0, successes)
+		// The breaker let the request through, so it still has to hear back.
+		test.EqOp(t, 1, successes)
 	})
 
 	T.Run("a nil classifier leaves the default in place", func(t *testing.T) {

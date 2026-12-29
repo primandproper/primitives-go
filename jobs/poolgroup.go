@@ -5,12 +5,12 @@ import (
 	"sync"
 	"time"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/messagequeue"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/messagequeue"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 const (
@@ -18,10 +18,16 @@ const (
 	poolGroupServiceName = "jobs_pool_group"
 
 	// DefaultDrainTimeout bounds the teardown of the pools that did start when a
-	// later one failed to build. Start is about to return an error and the
+	// later one failed to build, or one of them stopped at once. Start is about to return an error and the
 	// process is about to exit, so this only has to be long enough for the
 	// in-flight handlers to finish, not for a graceful drain.
 	DefaultDrainTimeout = 15 * time.Second
+
+	// DefaultStartupGrace is how long Start watches for a consumer that stops as
+	// soon as it starts. A broker that refuses a subscription does so in one
+	// round trip, so a second is ample, and it is a second added to every
+	// successful start.
+	DefaultStartupGrace = time.Second
 )
 
 // Observability keys for the PoolGroup's spans and log fields, namespaced for
@@ -91,12 +97,23 @@ type PoolGroup struct {
 	logger          logging.Logger
 	tracerProvider  tracing.Provider
 	metricsProvider metrics.Provider
+	err             error
 	deadLtr         DeadLetterFunc
+
+	// done is closed by the first pool to stop by itself, whose reason is err,
+	// or by Close. stopMu guards err, separately from mu because Start holds
+	// that one while it watches for exactly this.
+	done chan struct{}
 
 	specs []resolvedSpec
 	pools []*Pool
 
 	drainTimeout time.Duration
+	startupGrace time.Duration
+
+	stopOnce sync.Once
+
+	stopMu sync.Mutex
 
 	// started is a one-way latch rather than a "currently running" flag: Close
 	// sets it too, so a group that has been taken down stays down instead of
@@ -136,6 +153,8 @@ func NewPoolGroup(ctx context.Context, specs []PoolSpec, provider messagequeue.C
 	g := &PoolGroup{
 		provider:     provider,
 		drainTimeout: DefaultDrainTimeout,
+		startupGrace: DefaultStartupGrace,
+		done:         make(chan struct{}),
 		specs:        make([]resolvedSpec, 0, len(specs)),
 		pools:        make([]*Pool, 0, len(specs)),
 	}
@@ -186,7 +205,7 @@ func (g *PoolGroup) resolve(ctx context.Context, spec *PoolSpec) (resolvedSpec, 
 		cfg.Topic = spec.Topic
 	}
 
-	cfg.EnsureDefaults()
+	cfg = cfg.WithDefaults()
 
 	if err := cfg.ValidateWithContext(ctx); err != nil {
 		return resolvedSpec{}, platformerrors.Wrap(err, "validating job pool config")
@@ -198,6 +217,11 @@ func (g *PoolGroup) resolve(ctx context.Context, spec *PoolSpec) (resolvedSpec, 
 // Start builds a Pool per spec and begins consuming. Either every pool is
 // running when it returns nil, or none is when it returns an error.
 //
+// Running includes having kept running for a moment. Some brokers refuse a
+// subscription only once it is consumed from, so Start watches the pools for
+// WithPoolGroupStartupGrace, and a consumer that stops within it fails the start.
+// One that stops later is reported by Done.
+//
 // A pool's Run starts as soon as that pool is built rather than after the whole
 // set is, because Pool.Close waits on the goroutine Run owns: a pool that was
 // built and never run has nothing to end that wait, so closing it would block
@@ -205,7 +229,8 @@ func (g *PoolGroup) resolve(ctx context.Context, spec *PoolSpec) (resolvedSpec, 
 // is trying to stay inside of.
 //
 // ctx establishes the subscriptions and is not retained. The pools run on
-// contexts of their own, so a canceled setup context cannot stop them later.
+// contexts of their own, so a canceled setup context cannot stop them later. One
+// that ends during the grace cuts the grace short.
 func (g *PoolGroup) Start(ctx context.Context) error {
 	ctx, op := g.o11y.Begin(ctx)
 	defer op.End()
@@ -231,7 +256,19 @@ func (g *PoolGroup) Start(ctx context.Context) error {
 		g.pools = append(g.pools, pool)
 
 		//nolint:contextcheck // Pool.Run takes no context by design: tied to the start context it would stop mid-message the instant that context was canceled. Close is the stop signal.
-		go pool.Run()
+		go func() {
+			pool.Run()
+
+			if runErr := pool.Err(); runErr != nil {
+				g.stopped(platformerrors.Wrapf(runErr, "job pool for topic %q", spec.cfg.Topic))
+			}
+		}()
+	}
+
+	if err := g.watchStartup(ctx); err != nil {
+		g.drainPartialStart(ctx)
+
+		return op.Error(err, "starting job pools")
 	}
 
 	g.o11y.Logger().
@@ -240,6 +277,48 @@ func (g *PoolGroup) Start(ctx context.Context) error {
 		Info("job pools started")
 
 	return nil
+}
+
+// watchStartup waits out the startup grace, and reports a pool that stopped
+// during it.
+func (g *PoolGroup) watchStartup(ctx context.Context) error {
+	grace := time.NewTimer(g.startupGrace)
+	defer grace.Stop()
+
+	select {
+	case <-g.done:
+	case <-grace.C:
+	case <-ctx.Done():
+	}
+
+	return g.Err()
+}
+
+// stopped records why the group is no longer whole, keeping the first reason.
+// Close gives none.
+func (g *PoolGroup) stopped(err error) {
+	g.stopOnce.Do(func() {
+		g.stopMu.Lock()
+		g.err = err
+		g.stopMu.Unlock()
+
+		close(g.done)
+	})
+}
+
+// Done is closed when a pool in the group stops by itself, or when the group is
+// closed. In the first case Err has the reason and the other pools are still
+// running: whether to go on without that topic or to Close the group is the
+// owner's decision.
+func (g *PoolGroup) Done() <-chan struct{} { return g.done }
+
+// Err returns why the first pool to stop by itself did, naming its topic, and nil
+// if none has. See Pool.Err.
+func (g *PoolGroup) Err() error {
+	g.stopMu.Lock()
+	defer g.stopMu.Unlock()
+
+	return g.err
 }
 
 // poolOptions assembles the options one pool is built with: the group's, then
@@ -264,9 +343,9 @@ func (g *PoolGroup) poolOptions(spec *resolvedSpec) []PoolOption {
 }
 
 // drainPartialStart takes down the pools that did start when a later one failed
-// to build. Its failure is logged rather than returned: the caller is owed the
-// reason the group would not start, and a drain that overran on the way out is
-// an operator's problem rather than a second thing to branch on.
+// to build or to stay up. Its failure is logged rather than returned: the caller
+// is owed the reason the group would not start, and a drain that overran on the
+// way out is an operator's problem rather than a second thing to branch on.
 //
 // The context is stripped of the caller's cancellation before the bound is
 // applied. A start that failed because its context was canceled would otherwise
@@ -334,6 +413,8 @@ func (g *PoolGroup) close(ctx context.Context) error {
 	// Cleared so a second Close is the no-op it claims to be rather than a
 	// second drain of pools that are already down.
 	g.pools = nil
+
+	g.stopped(nil)
 
 	return platformerrors.Join(errs...)
 }

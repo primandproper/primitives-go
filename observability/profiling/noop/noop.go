@@ -1,5 +1,5 @@
 // Package noop is the profiling.Provider for a deployment that ships no
-// profiles. Start launches no Pyroscope agent and registers no pprof handlers,
+// profiles. It launches no Pyroscope agent and registers no pprof handlers,
 // so nothing is sampled, no HTTP surface is added to the process, and the CPU
 // and allocation cost of continuous profiling is genuinely absent rather than
 // merely unexported.
@@ -14,7 +14,7 @@ package noop
 import (
 	"context"
 
-	"github.com/primandproper/primitives-go/v2/observability/profiling"
+	"github.com/primandproper/primitives-go/v3/observability/profiling"
 )
 
 var _ profiling.Provider = (*Provider)(nil)
@@ -25,11 +25,6 @@ type Provider struct{}
 // NewProvider returns a no-op Provider.
 func NewProvider() *Provider {
 	return &Provider{}
-}
-
-// Start is a no-op.
-func (*Provider) Start(context.Context) error {
-	return nil
 }
 
 // Shutdown is a no-op.

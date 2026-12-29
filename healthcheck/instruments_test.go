@@ -5,9 +5,9 @@ import (
 	"sync"
 	"testing"
 
-	platformerrors "github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
+	platformerrors "github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -111,7 +111,7 @@ func TestCheckerRegistry_ReportsTransitionsOnce(T *testing.T) {
 
 		instruments := &recordingInstruments{}
 
-		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()))
+		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()), WithMinInterval(0))
 		must.NoError(t, err)
 
 		component := &mockChecker{name: "database"}
@@ -153,7 +153,7 @@ func TestCheckerRegistry_ReportsTransitionsOnce(T *testing.T) {
 
 		instruments := &recordingInstruments{}
 
-		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()))
+		registry, err := NewRegistry(WithMetricsProvider(instruments.provider()), WithMinInterval(0))
 		must.NoError(t, err)
 
 		failure := platformerrors.New("connection refused")

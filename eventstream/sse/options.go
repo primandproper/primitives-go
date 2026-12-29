@@ -3,9 +3,10 @@ package sse
 import (
 	"time"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 )
 
 // Option configures the Upgrader this package constructs. The zero
@@ -15,9 +16,10 @@ import (
 type Option func(*options)
 
 type options struct {
-	logger         logging.Logger
-	tracerProvider tracing.Provider
-	reconnectDelay ReconnectDelay
+	logger          logging.Logger
+	tracerProvider  tracing.Provider
+	metricsProvider metrics.Provider
+	reconnectDelay  ReconnectDelay
 }
 
 func newOptions(opts []Option) *options {
@@ -42,6 +44,12 @@ func WithLogger(logger logging.Logger) Option {
 // WithTracerProvider attaches a tracer provider.
 func WithTracerProvider(tracerProvider tracing.Provider) Option {
 	return func(o *options) { o.tracerProvider = tracerProvider }
+}
+
+// WithMetricsProvider attaches a metrics provider, which counts the streams closed
+// because their client fell too far behind. An absent provider records nothing.
+func WithMetricsProvider(metricsProvider metrics.Provider) Option {
+	return func(o *options) { o.metricsProvider = metricsProvider }
 }
 
 // minReconnectDelay is the shortest reconnect delay the wire format can carry.

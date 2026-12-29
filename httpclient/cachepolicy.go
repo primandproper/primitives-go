@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,10 @@ import (
 // cached POST is a request the server never saw, and no configuration makes
 // that acceptable.
 var cacheableMethods = []string{http.MethodGet, http.MethodHead}
+
+// invalidatingMethods are the methods whose success makes a stored copy of the
+// resource suspect, per RFC 9111 section 4.4.
+var invalidatingMethods = []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 
 // cacheableStatuses are the statuses worth storing: RFC 9110's heuristically
 // cacheable set, minus the ones whose bodies say more about the request that
@@ -231,7 +236,16 @@ func (t *cacheTransport) freshUntil(header http.Header, cc cacheControl, receive
 	default:
 	}
 
-	if expires, err := http.ParseTime(header.Get("Expires")); err == nil {
+	// Presence is what matters, not parseability. Origins send "0" and "-1" to
+	// mean "do not cache", and RFC 9111 section 5.3 requires any invalid date to
+	// be read as one in the past. Falling through to the configured TTL would
+	// treat a refusal as silence.
+	if len(header.Values("Expires")) > 0 {
+		expires, err := http.ParseTime(header.Get("Expires"))
+		if err != nil {
+			return time.Time{}
+		}
+
 		return expires
 	}
 
@@ -240,4 +254,67 @@ func (t *cacheTransport) freshUntil(header http.Header, cc cacheControl, receive
 	}
 
 	return time.Time{}
+}
+
+// invalidates reports whether this exchange changed the resource it addressed:
+// an unsafe method, answered with a 2xx or a 3xx. An error response is the
+// origin saying the write did not happen, so what is stored still stands.
+func invalidates(req *http.Request, resp *http.Response) bool {
+	return slices.Contains(invalidatingMethods, req.Method) &&
+		resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusBadRequest
+}
+
+// invalidatedURLs lists what a successful write makes suspect: the URL written
+// to, and whatever Location and Content-Location name on the same origin. The
+// origin restriction is RFC 9111's, and it is what stops one host from evicting
+// another's entries.
+func invalidatedURLs(req *http.Request, resp *http.Response) []*url.URL {
+	urls := []*url.URL{req.URL}
+
+	for _, name := range []string{"Location", "Content-Location"} {
+		value := resp.Header.Get(name)
+		if value == "" {
+			continue
+		}
+
+		if named, err := req.URL.Parse(value); err == nil && sameOrigin(named, req.URL) {
+			urls = append(urls, named)
+		}
+	}
+
+	return urls
+}
+
+// targetURL reduces a URL to what the origin is actually asked for, so that a
+// read and the write that invalidates it agree on what they addressed however
+// each was spelled. The fragment and the userinfo never appear in a request
+// line, host names are case-insensitive, and a scheme's default port and an
+// empty path have equivalent spellings.
+func targetURL(u *url.URL) *url.URL {
+	target := *u
+	target.User = nil
+	target.Fragment, target.RawFragment = "", ""
+	target.Scheme = strings.ToLower(target.Scheme)
+	target.Host = strings.ToLower(target.Host)
+
+	switch target.Scheme {
+	case "http":
+		target.Host = strings.TrimSuffix(target.Host, ":80")
+	case "https":
+		target.Host = strings.TrimSuffix(target.Host, ":443")
+	default:
+	}
+
+	if target.Path == "" {
+		target.Path = "/"
+	}
+
+	return &target
+}
+
+// sameOrigin reports whether two URLs share a scheme, host, and port.
+func sameOrigin(a, b *url.URL) bool {
+	left, right := targetURL(a), targetURL(b)
+
+	return left.Scheme == right.Scheme && left.Host == right.Host
 }

@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/primandproper/primitives-go/v2/encoding"
-	httpx "github.com/primandproper/primitives-go/v2/errors/http"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/tracing"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	httpx "github.com/primandproper/primitives-go/v3/errors/http"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/tracing"
 
 	"github.com/swaggest/openapi-go/openapi3"
 	"go.opentelemetry.io/otel/trace"
@@ -56,6 +56,21 @@ type (
 	//
 	// Use must be called before Handle (many muxes, chi included, forbid adding
 	// global middleware after routes are registered).
+	//
+	// Every implementation answers requests that match no route the same way:
+	//
+	//   - HEAD on a path with a GET route and no HEAD route runs the GET handler,
+	//     and the response has no body.
+	//   - A method the path has no route for is a 405, whose Allow header lists the
+	//     methods it does have. OPTIONS is no exception, except for a CORS
+	//     preflight, which the CORS middleware answers.
+	//   - Paths match exactly. A trailing slash, a doubled slash, a dot segment or
+	//     a difference in case makes a different path, which is a 404 unless it is
+	//     registered. Nothing is redirected.
+	//   - Percent-escaping does not make a different path, except that an escaped
+	//     slash is not a separator. "/café" is served for "/caf%C3%A9".
+	//
+	// routing/backends/internal/conformance holds this module's backends to it.
 	Backend interface {
 		// Handle registers handler for method at pattern. pattern uses the
 		// "/users/{id}" placeholder syntax (already stripped of any type
@@ -235,13 +250,11 @@ func WithErrorClassifier(classifier ErrorClassifier) RouterOption {
 // WithDefaultMaxRequestBody bounds the request body every route will read, in
 // bytes, for routes that do not set their own with WithMaxRequestBody.
 //
-// Unset, there is no Router-wide bound and each route decides — which for all
-// but a RawBody route means no bound at all, as it always has. The reason to set
-// one is that the alternative is enforcing it in the encoder, where it is one
-// number for every endpoint the service has: the upload route and the login
-// route get the same ceiling, and it has to be the upload route's.
+// Unset, it is DefaultMaxRequestBody. A request over the bound is answered 413.
 //
-// A value of zero or less is no bound.
+// A value of zero or less is no bound, on every route that does not set its own.
+// Prefer raising the bound on the route that needs it: with none, any client can
+// have the service buffer as much as it cares to send.
 func WithDefaultMaxRequestBody(n int64) RouterOption {
 	return func(c *routerConfig) { c.maxRequestBody = n }
 }
@@ -265,7 +278,7 @@ func New(
 	enc encoding.ServerEncoderDecoder,
 	opts ...RouterOption,
 ) *Router {
-	cfg := routerConfig{title: "API", version: "0.0.0", envelope: true}
+	cfg := routerConfig{title: "API", version: "0.0.0", envelope: true, maxRequestBody: DefaultMaxRequestBody}
 	for _, o := range opts {
 		if o != nil {
 			o(&cfg)
@@ -325,6 +338,19 @@ func (r *Router) encoderFor(contentType encoding.ContentType) encoding.ServerEnc
 	}
 
 	return r.encoders.get(contentType)
+}
+
+// decodedContentType is the media type a decoded request body is documented under
+// when the route does not name one: the encoder's own, since that is what the
+// Router will decode. An encoder that does not report one is documented as JSON.
+func (r *Router) decodedContentType() string {
+	if enc, ok := r.enc.(interface{ ContentType() encoding.ContentType }); ok {
+		if contentType := enc.ContentType(); contentType != "" {
+			return contentType.String()
+		}
+	}
+
+	return jsonContentType
 }
 
 // errorDescription is what every recorded request failure is described as,
@@ -417,10 +443,10 @@ func (r *Router) recordError(ctx context.Context, op observability.Operation, er
 // Error() string: the wrapped cause is for the operation record, not for the
 // client.
 //
-// A binding failure is normally sent as the status its code maps to. The one
-// exception is a body over the route's limit, which is a 413: an ErrorEncoder
-// that wants to answer it the same way finds an *http.MaxBytesError in the
-// chain.
+// A binding failure is normally sent as the status its code maps to, so a request
+// in a content type the encoder does not accept is a 415. The one exception is a
+// body over the route's limit, which is a 413: an ErrorEncoder that wants to
+// answer it the same way finds an *http.MaxBytesError in the chain.
 func DefaultErrorBody(ctx context.Context, err error) (status int, body any) {
 	if be, ok := errors.AsType[*bindError](err); ok {
 		return be.httpStatus(), httpx.NewAPIErrorResponse(be.msg, be.code, detailsFromCtx(ctx))

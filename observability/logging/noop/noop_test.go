@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -66,16 +66,6 @@ func TestLogger_Error(T *testing.T) {
 		t.Parallel()
 
 		test.NotPanic(t, func() { NewLogger().Error("something failed", errors.New("err")) })
-	})
-}
-
-func TestLogger_SetRequestIDFunc(T *testing.T) {
-	T.Parallel()
-
-	T.Run("does not panic", func(t *testing.T) {
-		t.Parallel()
-
-		test.NotPanic(t, func() { NewLogger().SetRequestIDFunc(func(*http.Request) string { return "" }) })
 	})
 }
 

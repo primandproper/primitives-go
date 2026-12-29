@@ -15,12 +15,11 @@ import (
 	"context"
 	"slices"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/observability/logging"
-	"github.com/primandproper/primitives-go/v2/observability/metrics"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	"github.com/primandproper/primitives-go/v2/observability/metrics/otelgrpc"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/observability/metrics"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/observability/metrics/otelgrpc"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -54,9 +53,7 @@ type (
 
 // NewMetricsProvider provides a metrics provider.
 func (c *Config) NewMetricsProvider(ctx context.Context, opts ...Option) (metrics.Provider, error) {
-	// EnsureLogger, not the raw option: the logger is optional now, and the
-	// otelgrpc provider logs what it set up.
-	logger := logging.EnsureLogger(newOptions(opts).logger)
+	logger := newOptions(opts).logger
 
 	if c == nil {
 		return nil, errors.ErrNilInputParameter
@@ -80,7 +77,7 @@ func (c *Config) NewMetricsProvider(ctx context.Context, opts ...Option) (metric
 
 	switch provider {
 	case ProviderOtel:
-		p, providerErr := otelgrpc.NewMetricsProvider(ctx, logger, c.ServiceName, c.Otel)
+		p, providerErr := otelgrpc.NewMetricsProvider(ctx, c.Otel, otelgrpc.WithLogger(logger), otelgrpc.WithServiceName(c.ServiceName))
 		if providerErr != nil {
 			return nil, providerErr
 		}
@@ -97,6 +94,12 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 
 // ValidateWithContext validates the config struct.
 func (c *Config) ValidateWithContext(ctx context.Context) error {
+	// Validate a shallow copy: releasing the unconfigured sub-configs below is
+	// a reading of the config, not a change the caller asked for, and a
+	// validator that rewrote its input changed what a later Render* wrote out.
+	copied := *c
+	c = &copied
+
 	// Release the sub-configs env parsing's ",init" allocated and nothing filled
 	// in, so the Nil rules below read "the operator configured this" rather than
 	// "env parsing ran".

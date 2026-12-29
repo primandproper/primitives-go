@@ -7,20 +7,23 @@ import (
 	"io"
 	"testing"
 
-	"github.com/primandproper/primitives-go/v2/circuitbreaking"
-	circuitbreakingmock "github.com/primandproper/primitives-go/v2/circuitbreaking/mock"
-	"github.com/primandproper/primitives-go/v2/circuitbreaking/noop"
-	"github.com/primandproper/primitives-go/v2/observability"
-	"github.com/primandproper/primitives-go/v2/observability/keys"
-	metricsmock "github.com/primandproper/primitives-go/v2/observability/metrics/mock"
-	metricsnoop "github.com/primandproper/primitives-go/v2/observability/metrics/noop"
-	"github.com/primandproper/primitives-go/v2/uploads"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking"
+	circuitbreakingmock "github.com/primandproper/primitives-go/v3/circuitbreaking/mock"
+	"github.com/primandproper/primitives-go/v3/circuitbreaking/noop"
+	"github.com/primandproper/primitives-go/v3/observability"
+	"github.com/primandproper/primitives-go/v3/observability/keys"
+	metricsmock "github.com/primandproper/primitives-go/v3/observability/metrics/mock"
+	metricsnoop "github.com/primandproper/primitives-go/v3/observability/metrics/noop"
+	"github.com/primandproper/primitives-go/v3/uploads"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	s3v2 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"go.opentelemetry.io/otel/metric"
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/memblob"
+	"gocloud.dev/blob/s3blob"
 	"gocloud.dev/gcerrors"
 )
 
@@ -37,6 +40,25 @@ func newTestUploader(t *testing.T, b *blob.Bucket, obs observability.Observer, c
 		circuitBreaker: cb,
 		instruments:    instruments,
 	}
+}
+
+// newFailingBucket returns a bucket whose every operation fails as an outage would, with an error
+// gocloud has no code for.
+func newFailingBucket(t *testing.T) *blob.Bucket {
+	t.Helper()
+
+	client := s3v2.New(s3v2.Options{
+		Region:  "us-east-1",
+		Retryer: aws.NopRetryer{},
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New("credentials are unavailable")
+		}),
+	})
+
+	b, err := s3blob.OpenBucketV2(t.Context(), client, "failing", nil)
+	must.NoError(t, err)
+
+	return b
 }
 
 func readAll(t *testing.T, r io.ReadCloser) []byte {
@@ -178,8 +200,7 @@ func TestUploader_Save(T *testing.T) {
 			FailedFunc:        func() {},
 		}
 
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		obs := observability.NewRecordingObserver()
 		u := newTestUploader(t, b, obs, cb)
@@ -539,18 +560,21 @@ func TestUploader_SignedURL(T *testing.T) {
 		test.EqOp(t, "", signedURL)
 	})
 
-	T.Run("an unsupported refusal touches neither side of the breaker", func(t *testing.T) {
+	T.Run("an unsupported refusal is not held against the breaker", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		// FailedFunc and SucceededFunc are deliberately unset: the mock panics if either is called.
-		cb := &circuitbreakingmock.CircuitBreakerMock{CannotProceedFunc: func() bool { return false }}
+		// FailedFunc is deliberately unset: the mock panics if it is called.
+		cb := &circuitbreakingmock.CircuitBreakerMock{
+			CannotProceedFunc: func() bool { return false },
+			SucceededFunc:     func() {},
+		}
 		u := newTestUploader(t, memblob.OpenBucket(&memblob.Options{}), observability.NewObserverForTest(t.Name()), cb)
 
 		_, err := u.SignedURL(ctx, "greeting.txt", nil)
 		test.ErrorIs(t, err, uploads.ErrSigningUnsupported)
-		test.SliceEmpty(t, cb.FailedCalls())
-		test.SliceEmpty(t, cb.SucceededCalls())
+		// The breaker let the call through, so it still has to hear back.
+		test.SliceLen(t, 1, cb.SucceededCalls())
 	})
 
 	T.Run("repeated unsupported refusals do not open the breaker", func(t *testing.T) {
@@ -599,8 +623,7 @@ func TestUploader_SignedURL(T *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },
@@ -695,8 +718,7 @@ func TestUploader_Exists_error(T *testing.T) {
 		t.Parallel()
 
 		ctx := t.Context()
-		b := memblob.OpenBucket(&memblob.Options{})
-		must.NoError(t, b.Close())
+		b := newFailingBucket(t)
 
 		cb := &circuitbreakingmock.CircuitBreakerMock{
 			CannotProceedFunc: func() bool { return false },

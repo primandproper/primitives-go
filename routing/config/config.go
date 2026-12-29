@@ -10,15 +10,17 @@ package routingcfg
 import (
 	"context"
 	"slices"
+	"time"
 
-	"github.com/primandproper/primitives-go/v2/config/cfgnorm"
-	"github.com/primandproper/primitives-go/v2/encoding"
-	"github.com/primandproper/primitives-go/v2/errors"
-	"github.com/primandproper/primitives-go/v2/routing"
-	"github.com/primandproper/primitives-go/v2/routing/backends/chi"
-	"github.com/primandproper/primitives-go/v2/routing/backends/gin"
-	"github.com/primandproper/primitives-go/v2/routing/backends/httprouter"
-	"github.com/primandproper/primitives-go/v2/routing/backends/stdlib"
+	"github.com/primandproper/primitives-go/v3/config"
+	"github.com/primandproper/primitives-go/v3/config/cfgnorm"
+	"github.com/primandproper/primitives-go/v3/encoding"
+	"github.com/primandproper/primitives-go/v3/errors"
+	"github.com/primandproper/primitives-go/v3/routing"
+	"github.com/primandproper/primitives-go/v3/routing/backends/chi"
+	"github.com/primandproper/primitives-go/v3/routing/backends/gin"
+	"github.com/primandproper/primitives-go/v3/routing/backends/httprouter"
+	"github.com/primandproper/primitives-go/v3/routing/backends/stdlib"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
@@ -34,15 +36,93 @@ const (
 	ProviderGin = "gin"
 )
 
+// DefaultHSTSMaxAge is the HSTS lifetime when security headers are enabled and
+// none is configured.
+const DefaultHSTSMaxAge = 365 * 24 * time.Hour
+
 // Config configures our router.
 type Config struct {
 	_ struct{} `json:"-" yaml:"-"`
+
+	// MaxRequestBody bounds, in bytes, the request body of every route that does
+	// not set its own bound. Nil means routing.DefaultMaxRequestBody, and zero
+	// means no bound.
+	MaxRequestBody *int64 `env:"MAX_REQUEST_BODY" json:"maxRequestBody,omitempty" yaml:"maxRequestBody,omitempty"`
+
+	// RequestTimeout is how long a request may run before its context is
+	// cancelled, on every route without a routing.RequestTimeout of its own. Nil
+	// means routing.DefaultRequestTimeout, and zero means no timeout. The
+	// server's write timeout is separate, and has to be longer than this.
+	RequestTimeout *config.Duration `env:"REQUEST_TIMEOUT" json:"requestTimeout,omitempty" yaml:"requestTimeout,omitempty"`
 
 	Chi        *chi.Config        `env:",init"    envPrefix:"CHI_"          json:"chiConfig,omitempty"        yaml:"chiConfig,omitempty"`
 	Stdlib     *stdlib.Config     `env:",init"    envPrefix:"STDLIB_"       json:"stdlibConfig,omitempty"     yaml:"stdlibConfig,omitempty"`
 	HTTPRouter *httprouter.Config `env:",init"    envPrefix:"HTTPROUTER_"   json:"httpRouterConfig,omitempty" yaml:"httpRouterConfig,omitempty"`
 	Gin        *gin.Config        `env:",init"    envPrefix:"GIN_"          json:"ginConfig,omitempty"        yaml:"ginConfig,omitempty"`
 	Provider   string             `env:"PROVIDER" json:"provider,omitempty" yaml:"provider,omitempty"`
+
+	// SecurityHeaders sets browser protections on every response. Off by default.
+	SecurityHeaders SecurityHeadersConfig `envPrefix:"SECURITY_HEADERS_" json:"securityHeaders,omitzero" yaml:"securityHeaders,omitempty"`
+
+	// TrustedProxyHops is how many proxies in front of the server append to
+	// X-Forwarded-For. 0, the default, ignores forwarding headers. See the
+	// routing package's docs for choosing a value.
+	TrustedProxyHops int `env:"TRUSTED_PROXY_HOPS" json:"trustedProxyHops,omitempty" yaml:"trustedProxyHops,omitempty"`
+}
+
+// SecurityHeadersConfig configures the response headers that tell a browser to
+// restrict what it does with a response.
+type SecurityHeadersConfig struct {
+	_ struct{} `json:"-" yaml:"-"`
+
+	// HSTSMaxAge is how long a browser refuses plain HTTP for the host after
+	// seeing it over HTTPS. Nil means DefaultHSTSMaxAge, and zero sends no
+	// Strict-Transport-Security header.
+	HSTSMaxAge *config.Duration `env:"HSTS_MAX_AGE" json:"hstsMaxAge,omitempty" yaml:"hstsMaxAge,omitempty"`
+
+	// FrameOptions is DENY or SAMEORIGIN. Empty means DENY.
+	FrameOptions string `env:"FRAME_OPTIONS" json:"frameOptions,omitempty" yaml:"frameOptions,omitempty"`
+
+	// HSTSIncludeSubdomains extends HSTS to every subdomain of the host, all of
+	// which then have to serve HTTPS.
+	HSTSIncludeSubdomains bool `env:"HSTS_INCLUDE_SUBDOMAINS" json:"hstsIncludeSubdomains,omitempty" yaml:"hstsIncludeSubdomains,omitempty"`
+
+	// Enabled turns the headers on. The other fields do nothing without it.
+	Enabled bool `env:"ENABLED" json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+var _ validation.ValidatableWithContext = (*SecurityHeadersConfig)(nil)
+
+// WithDefaults returns a copy of cfg with every unset field given its default.
+func (cfg SecurityHeadersConfig) WithDefaults() SecurityHeadersConfig {
+	if cfg.HSTSMaxAge == nil {
+		cfg.HSTSMaxAge = new(config.Duration(DefaultHSTSMaxAge))
+	}
+
+	if cfg.FrameOptions == "" {
+		cfg.FrameOptions = routing.FrameOptionsDeny
+	}
+
+	return cfg
+}
+
+// ValidateWithContext validates cfg with its defaults applied.
+func (cfg *SecurityHeadersConfig) ValidateWithContext(ctx context.Context) error {
+	resolved := cfg.WithDefaults()
+
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.HSTSMaxAge, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.FrameOptions, validation.In(routing.FrameOptionsDeny, routing.FrameOptionsSameOrigin)),
+	)
+}
+
+// headers is what cfg asks for, once defaulted.
+func (cfg *SecurityHeadersConfig) headers() routing.SecurityHeaders {
+	return routing.SecurityHeaders{
+		FrameOptions:          cfg.FrameOptions,
+		HSTSMaxAge:            cfg.HSTSMaxAge.Duration(),
+		HSTSIncludeSubdomains: cfg.HSTSIncludeSubdomains,
+	}
 }
 
 // providers are every backend this package implements. Validation and NewBackend
@@ -51,7 +131,22 @@ var providers = []string{ProviderChi, ProviderStdlib, ProviderHTTPRouter, Provid
 
 var _ validation.ValidatableWithContext = (*Config)(nil)
 
-// ValidateWithContext validates a router config struct.
+// WithDefaults returns a copy of cfg with every unset field given its default.
+func (cfg Config) WithDefaults() Config {
+	if cfg.MaxRequestBody == nil {
+		cfg.MaxRequestBody = new(routing.DefaultMaxRequestBody)
+	}
+
+	if cfg.RequestTimeout == nil {
+		cfg.RequestTimeout = new(config.Duration(routing.DefaultRequestTimeout))
+	}
+
+	cfg.SecurityHeaders = cfg.SecurityHeaders.WithDefaults()
+
+	return cfg
+}
+
+// ValidateWithContext validates a router config struct with its defaults applied.
 //
 // Provider is Required as well as constrained: ozzo's In skips empty values, so
 // without it an unset provider validated cleanly and then matched no dispatch
@@ -66,22 +161,27 @@ var _ validation.ValidatableWithContext = (*Config)(nil)
 // validates any non-nil pointer to a Validatable once a field's rules have run,
 // and `env:",init"` leaves all four non-nil.
 func (cfg *Config) ValidateWithContext(ctx context.Context) error {
-	provider := cfgnorm.Provider(cfg.Provider)
+	resolved := cfg.WithDefaults()
+	provider := cfgnorm.Provider(resolved.Provider)
 
-	return validation.ValidateStructWithContext(ctx, cfg,
-		validation.Field(&cfg.Provider, validation.Required, validation.By(func(any) error {
+	return validation.ValidateStructWithContext(ctx, &resolved,
+		validation.Field(&resolved.Provider, validation.Required, validation.By(func(any) error {
 			// Checked normalized, matching dispatch. Dispatch itself compared
 			// the raw string, so "Chi" reached neither.
 			if !slices.Contains(providers, provider) {
-				return errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", cfg.Provider)
+				return errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", resolved.Provider)
 			}
 
 			return nil
 		})),
-		validation.Field(&cfg.Chi, validation.Skip.When(provider != ProviderChi), validation.Required),
-		validation.Field(&cfg.Stdlib, validation.Skip.When(provider != ProviderStdlib), validation.Required),
-		validation.Field(&cfg.HTTPRouter, validation.Skip.When(provider != ProviderHTTPRouter), validation.Required),
-		validation.Field(&cfg.Gin, validation.Skip.When(provider != ProviderGin), validation.Required),
+		validation.Field(&resolved.TrustedProxyHops, validation.Min(0)),
+		validation.Field(&resolved.MaxRequestBody, validation.Min(int64(0))),
+		validation.Field(&resolved.RequestTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&resolved.SecurityHeaders, validation.By(func(any) error { return resolved.SecurityHeaders.ValidateWithContext(ctx) })),
+		validation.Field(&resolved.Chi, validation.Skip.When(provider != ProviderChi), validation.Required),
+		validation.Field(&resolved.Stdlib, validation.Skip.When(provider != ProviderStdlib), validation.Required),
+		validation.Field(&resolved.HTTPRouter, validation.Skip.When(provider != ProviderHTTPRouter), validation.Required),
+		validation.Field(&resolved.Gin, validation.Skip.When(provider != ProviderGin), validation.Required),
 	)
 }
 
@@ -95,7 +195,9 @@ func NewBackend(ctx context.Context, cfg *Config, opts ...Option) (routing.Backe
 		return nil, errors.ErrNilInputParameter
 	}
 
-	provider, err := cfgnorm.SelectProvider(cfg.Provider, providers, "routing provider")
+	resolved := cfg.WithDefaults()
+
+	provider, err := cfgnorm.SelectProvider(resolved.Provider, providers, "routing provider")
 	if err != nil {
 		return nil, err
 	}
@@ -104,22 +206,69 @@ func NewBackend(ctx context.Context, cfg *Config, opts ...Option) (routing.Backe
 		return nil, errors.Wrap(err, "validating routing config")
 	}
 
+	requestTimeout := resolved.RequestTimeout.Duration()
+
 	switch provider {
 	case ProviderChi:
-		return chi.NewBackend(cfg.Chi, chi.WithLogger(logger), chi.WithTracerProvider(tracerProvider), chi.WithMetricsProvider(metricProvider)), nil
+		backendOpts := []chi.Option{
+			chi.WithLogger(logger),
+			chi.WithTracerProvider(tracerProvider),
+			chi.WithMetricsProvider(metricProvider),
+			chi.WithTrustedProxyHops(resolved.TrustedProxyHops),
+			chi.WithRequestTimeout(requestTimeout),
+		}
+		if resolved.SecurityHeaders.Enabled {
+			backendOpts = append(backendOpts, chi.WithSecurityHeaders(resolved.SecurityHeaders.headers()))
+		}
+
+		return chi.NewBackend(resolved.Chi, backendOpts...), nil
 	case ProviderStdlib:
-		return stdlib.NewBackend(cfg.Stdlib, stdlib.WithLogger(logger), stdlib.WithTracerProvider(tracerProvider), stdlib.WithMetricsProvider(metricProvider)), nil
+		backendOpts := []stdlib.Option{
+			stdlib.WithLogger(logger),
+			stdlib.WithTracerProvider(tracerProvider),
+			stdlib.WithMetricsProvider(metricProvider),
+			stdlib.WithTrustedProxyHops(resolved.TrustedProxyHops),
+			stdlib.WithRequestTimeout(requestTimeout),
+		}
+		if resolved.SecurityHeaders.Enabled {
+			backendOpts = append(backendOpts, stdlib.WithSecurityHeaders(resolved.SecurityHeaders.headers()))
+		}
+
+		return stdlib.NewBackend(resolved.Stdlib, backendOpts...), nil
 	case ProviderHTTPRouter:
-		return httprouter.NewBackend(cfg.HTTPRouter, httprouter.WithLogger(logger), httprouter.WithTracerProvider(tracerProvider), httprouter.WithMetricsProvider(metricProvider)), nil
+		backendOpts := []httprouter.Option{
+			httprouter.WithLogger(logger),
+			httprouter.WithTracerProvider(tracerProvider),
+			httprouter.WithMetricsProvider(metricProvider),
+			httprouter.WithTrustedProxyHops(resolved.TrustedProxyHops),
+			httprouter.WithRequestTimeout(requestTimeout),
+		}
+		if resolved.SecurityHeaders.Enabled {
+			backendOpts = append(backendOpts, httprouter.WithSecurityHeaders(resolved.SecurityHeaders.headers()))
+		}
+
+		return httprouter.NewBackend(resolved.HTTPRouter, backendOpts...), nil
 	case ProviderGin:
-		return gin.NewBackend(cfg.Gin, gin.WithLogger(logger), gin.WithTracerProvider(tracerProvider), gin.WithMetricsProvider(metricProvider)), nil
+		backendOpts := []gin.Option{
+			gin.WithLogger(logger),
+			gin.WithTracerProvider(tracerProvider),
+			gin.WithMetricsProvider(metricProvider),
+			gin.WithTrustedProxyHops(resolved.TrustedProxyHops),
+			gin.WithRequestTimeout(requestTimeout),
+		}
+		if resolved.SecurityHeaders.Enabled {
+			backendOpts = append(backendOpts, gin.WithSecurityHeaders(resolved.SecurityHeaders.headers()))
+		}
+
+		return gin.NewBackend(resolved.Gin, backendOpts...), nil
 	default:
-		return nil, errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", cfg.Provider)
+		return nil, errors.Wrapf(errors.ErrUnknownProvider, "routing provider %q", resolved.Provider)
 	}
 }
 
 // NewRouter provides a fully-wired *routing.Router from a routing config: it
-// selects the backend by provider and layers the declarative Router on top.
+// selects the backend by provider and layers the declarative Router on top,
+// bounding request bodies at cfg.MaxRequestBody.
 func NewRouter(
 	ctx context.Context,
 	cfg *Config,
@@ -133,7 +282,13 @@ func NewRouter(
 		return nil, err
 	}
 
-	routerOpts := append([]routing.RouterOption{routing.WithLogger(o.logger), routing.WithTracerProvider(o.tracerProvider)}, o.router...)
+	resolved := cfg.WithDefaults()
+
+	routerOpts := append([]routing.RouterOption{
+		routing.WithLogger(o.logger),
+		routing.WithTracerProvider(o.tracerProvider),
+		routing.WithDefaultMaxRequestBody(*resolved.MaxRequestBody),
+	}, o.router...)
 
 	return routing.New(backend, enc, routerOpts...), nil
 }

@@ -123,7 +123,9 @@ type Client struct {
 
 	// RedirectURIs are the exact URIs this client may receive an authorization
 	// code at. Matched exactly, byte for byte, as OAuth 2.1 requires: no
-	// prefix matching, no wildcard, no ignored query string.
+	// prefix matching, no wildcard, no ignored query string. The one exception
+	// is the port of an http URI on 127.0.0.1 or [::1], which a request may
+	// vary (RFC 8252 §7.3).
 	RedirectURIs []string
 
 	// GrantTypes and ResponseTypes are what the registration asked for,
@@ -136,6 +138,16 @@ type Client struct {
 	// silently narrowing hands back a token that looks like the one that was
 	// asked for and is not.
 	Scopes []string
+
+	// DynamicallyRegistered reports whether this client created itself through
+	// /register, which anybody may do. RegisterHandler sets it; a client a
+	// deployment seeds leaves it false.
+	//
+	// It is what DefaultClientTrust decides on, so a store has to persist it,
+	// and false is the trusting answer. A store adding it to records that
+	// already exist has to mark the ones that came through /register, or every
+	// one of them is trusted as though a deployment had seeded it.
+	DynamicallyRegistered bool
 }
 
 // Public reports whether this client holds no secret.
@@ -198,11 +210,6 @@ type AuthorizationCode struct {
 	// CodeChallenge is the S256 challenge the code is bound to. Never empty —
 	// PKCE is mandatory.
 	CodeChallenge string
-
-	// Nonce is echoed into the token record for an OpenID-shaped caller that
-	// wants it. This package does not issue ID tokens and does not interpret
-	// it.
-	Nonce string
 
 	Subject Subject
 
@@ -323,9 +330,20 @@ type RefreshToken struct {
 	// use: a second exchange is a replay.
 	RedeemedAt time.Time
 
-	// RevokedAt is when this token was revoked, whether individually through
-	// /revoke or as part of its family.
+	// RevokedAt is when this token was revoked. A refresh token is only ever
+	// revoked with its family — by /revoke, by reuse detection, or by its
+	// client's registration ending.
 	RevokedAt time.Time
+
+	// FamilyIssuedAt is when the family this token belongs to was first
+	// issued: the redemption of the authorization code that started it.
+	//
+	// It is copied unchanged onto every successor, which is what lets
+	// WithMaxSessionLifetime bound a family however often it rotates. Each
+	// token's own ExpiresAt slides forward with every rotation; this does not.
+	// A record carrying none — written by hand, or before the field existed —
+	// is treated as having started at its own IssuedAt.
+	FamilyIssuedAt time.Time
 
 	Hash     string
 	ClientID string

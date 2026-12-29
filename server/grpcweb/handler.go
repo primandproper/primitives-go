@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/primandproper/primitives-go/v2/observability/logging"
+	"github.com/primandproper/primitives-go/v3/observability/logging"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
