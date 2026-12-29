@@ -60,7 +60,8 @@ type ScopedLocker interface {
 	// returned to the caller.
 	//
 	// fn's context carries the held lock's fencing token, which
-	// TokenFromContext reads. The same holds for TryWithLock.
+	// TokenFromContext reads. The same holds for TryWithLock. The token is zero
+	// where the lock has none, as with WithoutFencing.
 	WithLock(ctx context.Context, key string, fn func(ctx context.Context) error) error
 	// TryWithLock never waits: if the lock is currently held elsewhere it
 	// returns (false, nil) without running fn. Otherwise it runs fn under the
@@ -102,6 +103,19 @@ func WithScopedLockTTL(ttl time.Duration) ScopedOption {
 func WithAutoRefresh() ScopedOption {
 	return func(s *PollingScopedLocker) {
 		s.autoRefresh = true
+	}
+}
+
+// WithoutFencing takes locks through AcquireUnfenced where the wrapped Locker is
+// an UnfencedLocker, so that locking a key leaves nothing behind in the backend.
+// Any other Locker is acquired from as usual.
+//
+// It suits a caller that locks an unbounded set of keys and never reads the
+// token. fn must not use TokenFromContext: under an UnfencedLocker the token it
+// reports is always zero.
+func WithoutFencing() ScopedOption {
+	return func(s *PollingScopedLocker) {
+		s.unfenced = true
 	}
 }
 
@@ -216,6 +230,7 @@ type PollingScopedLocker struct {
 	maxPollInterval time.Duration
 	pollBackoff     float64
 	autoRefresh     bool
+	unfenced        bool
 }
 
 // grow advances the contended wait toward maxPollInterval. It is computed
@@ -341,7 +356,7 @@ func (s *PollingScopedLocker) WithLock(ctx context.Context, key string, fn func(
 	wait := s.pollInterval
 	for {
 		leasedAt := s.clock.Now()
-		held, err := s.locker.Acquire(ctx, key, s.ttl)
+		held, err := s.acquire(ctx, key)
 		if err == nil {
 			if polls > 0 {
 				s.contendCounter.Add(ctx, 1)
@@ -383,7 +398,7 @@ func (s *PollingScopedLocker) TryWithLock(ctx context.Context, key string, fn fu
 	defer op.Time(ctx, s.clock, s.latencyHist)()
 
 	leasedAt := s.clock.Now()
-	held, err := s.locker.Acquire(ctx, key, s.ttl)
+	held, err := s.acquire(ctx, key)
 	if stderrors.Is(err, ErrLockNotAcquired) {
 		s.contendCounter.Add(ctx, 1)
 
@@ -398,6 +413,18 @@ func (s *PollingScopedLocker) TryWithLock(ctx context.Context, key string, fn fu
 	s.acquireCounter.Add(ctx, 1)
 
 	return true, s.run(ctx, op, held, leasedAt, fn)
+}
+
+// acquire makes one attempt at the lock, without a fencing token if
+// WithoutFencing asked for that and the wrapped Locker offers it.
+func (s *PollingScopedLocker) acquire(ctx context.Context, key string) (Lock, error) {
+	if s.unfenced {
+		if unfenced, ok := s.locker.(UnfencedLocker); ok {
+			return unfenced.AcquireUnfenced(ctx, key, s.ttl)
+		}
+	}
+
+	return s.locker.Acquire(ctx, key, s.ttl)
 }
 
 // run executes fn and releases held afterward, panics included. The release

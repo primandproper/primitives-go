@@ -71,7 +71,7 @@ func newRedisManager(
 	locker, err := dlredis.NewRedisLocker(&dlredis.Config{Addresses: []string{address}, KeyPrefix: prefix + "lock:"}, nil)
 	must.NoError(tb, err)
 
-	scoped, err := distributedlock.NewScopedLocker(locker)
+	scoped, err := distributedlock.NewScopedLocker(locker, distributedlock.WithoutFencing())
 	must.NoError(tb, err)
 
 	m, err := NewManager(store, scoped, opts...)
