@@ -16,6 +16,7 @@ import (
 	cachecfg "github.com/primandproper/primitives-go/v3/cache/config"
 	"github.com/primandproper/primitives-go/v3/config"
 	"github.com/primandproper/primitives-go/v3/database"
+	"github.com/primandproper/primitives-go/v3/distributedlock"
 	distributedlockcfg "github.com/primandproper/primitives-go/v3/distributedlock/config"
 	"github.com/primandproper/primitives-go/v3/errors"
 	"github.com/primandproper/primitives-go/v3/idempotency"
@@ -149,7 +150,10 @@ func NewManager[T any](
 		return nil, errors.Wrap(err, "building idempotency record store")
 	}
 
+	// Clients choose the keys and the Manager never reads a fencing token, so a
+	// locker that keeps a counter per key would grow without bound.
 	locker, err := distributedlockcfg.NewScopedLocker(ctx, &resolved.Lock, db,
+		distributedlockcfg.WithScopedOptions(distributedlock.WithoutFencing()),
 		distributedlockcfg.WithLogger(o.logger),
 		distributedlockcfg.WithTracerProvider(o.tracerProvider),
 		distributedlockcfg.WithMetricsProvider(o.metricsProvider))

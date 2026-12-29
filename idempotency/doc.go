@@ -226,9 +226,9 @@ covers the ordinary timeout-then-retry case — but two genuinely concurrent
 requests can both claim and both execute. The locker argument is required and
 has no default so that nobody arrives there by accident.
 
-The redis locker keeps a fencing counter for every distinct lock key and never
-expires it, so with it each idempotency key leaves one small key in Redis for
-good. See distributedlock/redis before pairing it with an unbounded key space.
+A Manager never reads a fencing token. When wrapping a locker by hand rather
+than through idempotency/config, pass distributedlock.WithoutFencing to
+NewScopedLocker, as that package does.
 
 # Watching it
 

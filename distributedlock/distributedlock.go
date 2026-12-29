@@ -54,7 +54,8 @@ type (
 	// something behind in the backend for every key, and which can take a lock
 	// without one. A caller that locks an unbounded set of keys and never reads
 	// Token should prefer it where a Locker offers it. Only the redis provider
-	// does; the others keep nothing per key.
+	// does; the others keep nothing per key. A ScopedLocker takes its locks this
+	// way when built with WithoutFencing.
 	UnfencedLocker interface {
 		Locker
 		// AcquireUnfenced is Acquire without a fencing token: the handle's Token
