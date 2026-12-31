@@ -13,8 +13,24 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+// slowRate refills one request every 100 seconds. A test expecting a refusal
+// needs a window that outlasts any stall between two calls. A window of a second
+// or less does not: it can slide while a loaded machine is still making the next
+// call, and the limiter then rightly allows the request.
+const slowRate = 0.01
+
+// ageEntriesScript moves every entry in a window back by ARGV[1] milliseconds,
+// which is what the limiter sees once that much time has passed.
+const ageEntriesScript = `
+local members = redis.call('ZRANGE', KEYS[1], 0, -1)
+for _, member in ipairs(members) do
+    redis.call('ZINCRBY', KEYS[1], -tonumber(ARGV[1]), member)
+end
+return #members
+`
+
 // newContainerBackedLimiter stands up a Redis and returns a limiter over it.
-func newContainerBackedLimiter(t *testing.T, requestsPerSec float64, burstSize int) ratelimiting.RateLimiter {
+func newContainerBackedLimiter(t *testing.T, requestsPerSec float64, burstSize int) *RateLimiter {
 	t.Helper()
 
 	return newNamedLimiter(t, redistest.Address(t, redistest.Start(t)), "test", requestsPerSec, burstSize)
@@ -47,7 +63,7 @@ func TestRateLimiter_Container(T *testing.T) {
 	T.Run("allows up to the burst and then refuses", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := newContainerBackedLimiter(t, 1, 3)
+		limiter := newContainerBackedLimiter(t, slowRate, 3)
 
 		for range 3 {
 			decision, err := limiter.Allow(t.Context(), "burst-key")
@@ -63,7 +79,7 @@ func TestRateLimiter_Container(T *testing.T) {
 	T.Run("keeps keys independent", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := newContainerBackedLimiter(t, 1, 1)
+		limiter := newContainerBackedLimiter(t, slowRate, 1)
 
 		decision, err := limiter.Allow(t.Context(), "key-a")
 		must.NoError(t, err)
@@ -81,9 +97,9 @@ func TestRateLimiter_Container(T *testing.T) {
 	T.Run("estimates the wait for a saturated window", func(t *testing.T) {
 		t.Parallel()
 
-		// One per second with a burst of one: the entry just written falls out
-		// of the window roughly a second from now.
-		limiter := newContainerBackedLimiter(t, 1, 1)
+		// One per 100 seconds with a burst of one: the entry just written falls
+		// out of the window at most 100 seconds from now.
+		limiter := newContainerBackedLimiter(t, slowRate, 1)
 
 		decision, err := limiter.Allow(t.Context(), "hint-key")
 		must.NoError(t, err)
@@ -95,7 +111,7 @@ func TestRateLimiter_Container(T *testing.T) {
 
 		delay := decision.RetryAfter
 		test.Greater(t, time.Duration(0), delay)
-		test.LessEq(t, time.Second, delay)
+		test.LessEq(t, 100*time.Second, delay)
 	})
 
 	T.Run("charges a request its cost", func(t *testing.T) {
@@ -196,7 +212,7 @@ func TestRateLimiter_Container(T *testing.T) {
 	T.Run("lets a refused key back in once its window slides", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := newContainerBackedLimiter(t, 20, 1)
+		limiter := newContainerBackedLimiter(t, slowRate, 1)
 
 		decision, err := limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
@@ -206,11 +222,15 @@ func TestRateLimiter_Container(T *testing.T) {
 		must.NoError(t, err)
 		must.False(t, decision.Allowed)
 
-		delay := decision.RetryAfter
-
-		// The hint is documented as a floor, so waiting it out plus a margin is
-		// what a client honoring it would do.
-		time.Sleep(delay + 50*time.Millisecond)
+		// Age the window by exactly the hint rather than sleeping it out: a
+		// window short enough to sleep through is short enough to slide before
+		// the refusal above.
+		aged, err := limiter.client.Eval(t.Context(), ageEntriesScript,
+			[]string{limiter.redisKey("sliding-key")},
+			decision.RetryAfter.Milliseconds(),
+		).Int64()
+		must.NoError(t, err)
+		must.EqOp(t, 1, aged)
 
 		decision, err = limiter.Allow(t.Context(), "sliding-key")
 		must.NoError(t, err)
